@@ -420,6 +420,10 @@ function nmea2000input(
       })
     ]
   } else {
+    // Native (canboat) sources: each command bridges the gateway to canboat
+    // PLAIN/FAST CSV on stdout, which the downstream N2kAnalyzer decodes.
+    // Where toChildProcess is set, the same CSV format is accepted on stdin
+    // for outbound PGNs (encoded by canboatjs in execute.ts).
     let command: string
     let args: string[]
     let toChildProcess: string | undefined
@@ -432,16 +436,38 @@ function nmea2000input(
       ]
       toChildProcess = 'nmea2000out'
     } else if (subOptions.type === 'canbus') {
-      // The pipe needs a shell; the interface reaches it as "$1", never as
-      // part of the script.
-      command = 'sh'
+      // canboat's socketcan-serial rather than candump|candump2analyzer:
+      // same decode path, but bidirectional — it claims an address and
+      // accepts outbound PGNs on stdin, which the candump pipeline cannot.
+      // -u/-m mirror the uniqueNumber/mfgCode settings the canboatjs
+      // SocketCAN option honors.
+      command = 'socketcan-serial'
       args = [
-        '-c',
-        'candump "$1" | candump2analyzer',
-        'sh',
+        ...(subOptions.uniqueNumber
+          ? ['-u', String(Number(subOptions.uniqueNumber))]
+          : []),
+        ...(subOptions.mfgCode
+          ? ['-m', String(Number(subOptions.mfgCode))]
+          : []),
         String(subOptions.interface)
       ]
-      toChildProcess = undefined
+      toChildProcess = 'nmea2000out'
+    } else if (subOptions.type === 'ikonvert') {
+      command = 'ikonvert-serial'
+      args = [
+        '-s',
+        String(subOptions.baudrate ?? 230400),
+        String(subOptions.device)
+      ]
+      toChildProcess = 'nmea2000out'
+    } else if (subOptions.type === 'maretron-ipg') {
+      const password = (subOptions as { password?: string }).password
+      command = 'maretron-ipg'
+      args = [
+        ...(password ? [`--password=${password}`] : []),
+        `tcp://${subOptions.host}:${subOptions.port ?? 6543}`
+      ]
+      toChildProcess = 'nmea2000out'
     } else {
       throw new Error(`unknown NMEA2000 type ${subOptions.type}`)
     }
