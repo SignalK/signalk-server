@@ -447,7 +447,7 @@ function nmea2000input(
     }
     let command: string
     let args: string[]
-    let toChildProcess: string | undefined
+    let toChildProcess: string | false | undefined
     if (subOptions.type === 'ngt-1') {
       command = 'actisense-serial'
       args = [
@@ -462,12 +462,15 @@ function nmea2000input(
       // accepts outbound PGNs on stdin, which the candump pipeline cannot.
       // -u/-m mirror the uniqueNumber/mfgCode settings the canboatjs
       // SocketCAN option honors.
+      // Absence, not falsiness: 0 is a valid manufacturer code (the
+      // form offers it as "Internal") and a valid unique number.
+      const hasValue = (v: unknown) => v !== undefined && v !== null && v !== ''
       command = 'socketcan-serial'
       args = [
-        ...(subOptions.uniqueNumber
+        ...(hasValue(subOptions.uniqueNumber)
           ? ['-u', safeNum(subOptions.uniqueNumber, 'unique number')]
           : []),
-        ...(subOptions.mfgCode
+        ...(hasValue(subOptions.mfgCode)
           ? ['-m', safeNum(subOptions.mfgCode, 'manufacturer code')]
           : []),
         safeArg(subOptions.interface, 'interface')
@@ -499,8 +502,9 @@ function nmea2000input(
       ]
       toChildProcess = 'nmea2000out'
     } else if (subOptions.type === 'ydwg02-udp') {
-      // The YDWG-02's UDP mode is receive-only — no stdin wiring, so
-      // the admin UI never reports transmit activity for it.
+      // The YDWG-02's UDP mode is receive-only: `false` disables the
+      // child's stdin wiring outright, so no plugin's outbound PGN can
+      // reach a gateway that cannot transmit.
       command = 'canboat'
       args = [
         'interface',
@@ -508,6 +512,7 @@ function nmea2000input(
         'ydwg',
         `udp://${safeNum(subOptions.port ?? 1457, 'port')}`
       ]
+      toChildProcess = false
     } else if (subOptions.type === 'navlink2') {
       command = 'canboat'
       args = [
