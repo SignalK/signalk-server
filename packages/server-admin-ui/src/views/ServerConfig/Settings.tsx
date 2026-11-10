@@ -78,6 +78,10 @@ const OptionDescriptions: Record<string, React.ReactNode> = {
       </a>
     </>
   ),
+  restoreOwnData:
+    "Keep own vessel's latest values over a restart or reboot. Saved when the server stops cleanly. Not kept after a power cut.",
+  restoreOtherVessels:
+    "Also keep AIS and other vessels. Vessels older than the maximum age of inactive vessels' data are not restored.",
   ssl: "Server's built-in SSL (HTTPS) support",
   httpAlongsideSsl:
     'With SSL on, keep serving plain HTTP on the HTTP port instead of redirecting to HTTPS. For devices that cannot trust the certificate, such as chartplotters (MFDs). Traffic on that port, logins included, is not encrypted.'
@@ -338,8 +342,19 @@ const ServerSettings: React.FC = () => {
                 {settings.options &&
                   Object.keys(settings.options).map((name) => {
                     const description = OptionDescriptions[name]
+                    const disabled =
+                      name === 'restoreOtherVessels' &&
+                      !settings.options?.restoreOwnData
                     return (
-                      <div key={name} className="mb-2">
+                      <div
+                        key={name}
+                        className="mb-2"
+                        style={
+                          disabled
+                            ? { opacity: DISABLED_ROW_OPACITY }
+                            : undefined
+                        }
+                      >
                         <div className="d-flex align-items-center">
                           <Form.Label
                             style={{ marginRight: '15px', marginBottom: 0 }}
@@ -352,6 +367,7 @@ const ServerSettings: React.FC = () => {
                               className="switch-input"
                               onChange={handleOptionChange}
                               checked={settings.options?.[name] || false}
+                              disabled={disabled}
                               aria-labelledby={`option-label-${name}`}
                               aria-describedby={
                                 description
