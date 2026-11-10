@@ -61,20 +61,34 @@ Make sure sidecars are always regenerated together with the files they accompany
 
 ## Dynamic Webapps Provided by a Plugin
 
-A plugin can publish several standalone webapps without creating additional npm
-packages. Each entry belongs to that plugin, with its URL under
-`/plugins/<pluginId>/webapps/<id>/`. Reusing an id updates the same entry.
+A normally installed webapp module adds an entry to the Webapps list and serves
+its files automatically, usually from the package's `public` directory, at
+`/<package-name>/`.
 
-The plugin serves its pages and icons through its router, with the appropriate
-access permissions. The registration API publishes metadata, not page content.
+A plugin can register multiple webapps at runtime. Each one appears as a
+separate entry in the Webapps list, linking to `/plugins/<pluginId>/webapps/<id>/`.
+The plugin needs neither the `signalk-webapp` keyword nor a default webapp.
+
+Registration does not serve files. The plugin must handle each URL and its
+resources through `registerWithRouter()` with the appropriate access permissions.
 See the {@link @signalk/server-api!ServerAPI.registerWebapp | registration contract}
-for input rules, lifecycle behavior and an example.
+for a code example, input rules and lifecycle behavior.
 
-Entries appear in the existing webapp list APIs, using the registering package's
-version, license and author. Existing npm webapps are unchanged. Entries can be
-withdrawn individually and are removed automatically when the plugin stops,
-including a failed start. No restart is needed; reopen or refresh the Webapps
-page to fetch the updated list.
+If the plugin also provides a normal webapp, its `public/webapps/<id>/` directory
+is served at `/<package-name>/webapps/<id>/`, separate from the dynamic route.
+
+Reusing an id updates the same entry. Entries use the registering package's
+version, license and author. They can be withdrawn individually and are removed
+when the plugin stops, including a failed start. No server restart is needed;
+reopen or refresh the Webapps page to fetch the updated list.
+
+### Example: Navico MFD apps
+
+The [Navico MFD Apps prototype](https://github.com/macjl/signalk-navico-mfd-app)
+registers one webapp for each app it discovers on the network. With no apps
+discovered, the plugin has no entries in the Webapps list. If it discovers two
+apps, the list shows two entries. When an app stops announcing itself, the
+plugin removes its entry after a timeout.
 
 ## Application Data: Storing Webapp Data on the Server
 
