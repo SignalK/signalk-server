@@ -9,7 +9,9 @@ vi.mock('../../store', () => ({
   useLoginStatus: () => store.loginStatus,
   useRestarting: () => false,
   useRestartRequired: () => false,
-  useBackpressureWarning: () => false
+  useBackpressureWarning: () => false,
+  useRestartDialog: () => null,
+  useStore: { getState: () => ({ setRestartDialog: () => undefined }) }
 }))
 
 // Opens the mobile dropdown too, so both the desktop and the mobile items
