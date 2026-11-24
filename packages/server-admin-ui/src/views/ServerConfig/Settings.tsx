@@ -233,13 +233,20 @@ const ServerSettings: React.FC = () => {
   const handleSaveSettings = useCallback(() => {
     // The page edits only the enforcement switch. The other staleness values
     // it was sent would overwrite any change made elsewhere since it loaded.
-    const { staleness, ...rest } = settings
-    const body = staleness
-      ? {
-          ...rest,
-          staleness: { enforceDataTimeouts: staleness.enforceDataTimeouts }
-        }
-      : rest
+    const { staleness, courseApi, notifications, ...rest } = settings
+    const body = {
+      ...rest,
+      staleness: staleness && {
+        enforceDataTimeouts: staleness.enforceDataTimeouts
+      },
+      // Leave mistyped saved flags untouched until the user changes them.
+      courseApi:
+        typeof courseApi?.apiOnly === 'boolean' ? courseApi : undefined,
+      notifications:
+        typeof notifications?.manageNotifications === 'boolean'
+          ? notifications
+          : undefined
+    }
     fetch(`${window.serverRoutesPrefix}/settings`, {
       method: 'PUT',
       headers: {
@@ -588,7 +595,7 @@ const ServerSettings: React.FC = () => {
                       id="apiOnly"
                       className="switch-input"
                       onChange={handleCourseApiChange}
-                      checked={settings.courseApi?.apiOnly || false}
+                      checked={Boolean(settings.courseApi?.apiOnly)}
                     />
                     <span
                       className="switch-label"
@@ -625,7 +632,7 @@ const ServerSettings: React.FC = () => {
                       className="switch-input"
                       onChange={handleNotificationsChange}
                       checked={
-                        settings.notifications?.manageNotifications ?? true
+                        settings.notifications?.manageNotifications !== false
                       }
                     />
                     <span

@@ -24,7 +24,9 @@ interface FetchCall {
   init?: RequestInit
 }
 
-function stubFetch(): FetchCall[] {
+function stubFetch(
+  settings: Record<string, unknown> = LOADED_SETTINGS
+): FetchCall[] {
   const calls: FetchCall[] = []
   vi.stubGlobal('serverRoutesPrefix', '/skServer')
   vi.stubGlobal(
@@ -33,7 +35,7 @@ function stubFetch(): FetchCall[] {
       calls.push({ url, init })
       const body =
         url === '/skServer/settings'
-          ? LOADED_SETTINGS
+          ? settings
           : url.includes('logfiles')
             ? []
             : {}
@@ -85,6 +87,54 @@ describe('Settings save', () => {
       expect(put).to.not.equal(undefined)
       const body = JSON.parse(String(put!.init!.body))
       expect(body.staleness).to.deep.equal({ enforceDataTimeouts: true })
+    })
+  })
+
+  it('saves unrelated edits without replaying mistyped switches, then accepts corrections', async () => {
+    const calls = stubFetch({
+      ...LOADED_SETTINGS,
+      port: '3000',
+      courseApi: { apiOnly: 'false' },
+      notifications: { manageNotifications: 'false' }
+    })
+    render(
+      <MemoryRouter>
+        <Settings />
+      </MemoryRouter>
+    )
+    const port = await screen.findByDisplayValue('3000')
+    const card = within(port.closest('.card') as HTMLElement)
+    const buttons = card.getAllByRole('button', { name: /save/i })
+    const save = buttons[buttons.length - 1]!
+    const submit = () => {
+      calls.length = 0
+      fireEvent.click(save)
+      const put = calls.find(
+        (c) => c.url === '/skServer/settings' && c.init?.method === 'PUT'
+      )
+      return JSON.parse(String(put?.init?.body))
+    }
+
+    fireEvent.change(port, { target: { value: '3001' } })
+    const body = submit()
+    expect(body.port).to.equal('3001')
+    expect(body).not.to.have.property('courseApi')
+    expect(body).not.to.have.property('notifications')
+
+    const apiOnly = card.getByRole('checkbox', { name: /api only mode/i })
+    fireEvent.click(apiOnly)
+    const partial = submit()
+    expect(partial.courseApi).to.deep.equal({ apiOnly: false })
+    expect(partial).not.to.have.property('notifications')
+
+    fireEvent.click(apiOnly)
+    fireEvent.click(
+      card.getByRole('checkbox', { name: /manage notifications/i })
+    )
+    const corrected = submit()
+    expect(corrected.courseApi).to.deep.equal({ apiOnly: true })
+    expect(corrected.notifications).to.deep.equal({
+      manageNotifications: false
     })
   })
 })
