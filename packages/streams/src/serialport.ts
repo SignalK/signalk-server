@@ -1,6 +1,7 @@
 import { execSync } from 'child_process'
 import { Transform, TransformCallback } from 'stream'
 import shellescape from 'any-shell-escape'
+import BoundedLineParser from './bounded-line-parser'
 import type { CreateDebug, DebugLogger } from './types'
 
 interface SerialStreamOptions {
@@ -21,6 +22,10 @@ interface SerialStreamOptions {
   createDebug?: CreateDebug
 }
 
+// Most bytes buffered without a newline: far above any NMEA sentence but
+// still holding a long Signal K delta.
+export const MAX_LINE_LENGTH = 64 * 1024
+
 export default class SerialStream extends Transform {
   private readonly options: SerialStreamOptions
   private readonly debug: DebugLogger
@@ -30,6 +35,7 @@ export default class SerialStream extends Transform {
   private isFirstError = true
   private readonly maxPendingWrites: number
   private reconnectTimeout: ReturnType<typeof setTimeout> | null = null
+  private lineOverflowReported = false
 
   constructor(options: SerialStreamOptions) {
     super()
@@ -106,8 +112,6 @@ export default class SerialStream extends Transform {
     }
 
     const { SerialPort } = require('serialport') as typeof import('serialport')
-    const { ReadlineParser } =
-      require('@serialport/parser-readline') as typeof import('@serialport/parser-readline')
 
     this.serial = new SerialPort({
       path: this.options.device,
@@ -121,7 +125,10 @@ export default class SerialStream extends Transform {
         `Connected to ${this.options.device}`
       )
       this.isFirstError = true
-      const parser = new ReadlineParser()
+      this.lineOverflowReported = false
+      const parser = new BoundedLineParser(MAX_LINE_LENGTH, () =>
+        this.reportLineOverflow()
+      )
       this.serial!.pipe(parser).pipe(this)
     })
 
@@ -168,8 +175,28 @@ export default class SerialStream extends Transform {
     encoding: BufferEncoding,
     done: TransformCallback
   ): void {
+    if (this.lineOverflowReported) {
+      this.lineOverflowReported = false
+      this.options.app.setProviderStatus(
+        this.options.providerId,
+        `Connected to ${this.options.device}`
+      )
+    }
     this.push(chunk)
     done()
+  }
+
+  // Reported once per run of garbage so a continuous stream does not flood
+  // the provider status.
+  private reportLineOverflow(): void {
+    if (this.lineOverflowReported) {
+      return
+    }
+    this.lineOverflowReported = true
+    this.options.app.setProviderError(
+      this.options.providerId,
+      `No line delimiter received from ${this.options.device} within ${MAX_LINE_LENGTH} bytes, discarding data. Check wiring and baud rate.`
+    )
   }
 
   // The retry message is the last error before the port reopens, so it

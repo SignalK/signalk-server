@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import { EventEmitter } from 'events'
 import { SerialPortMock, SerialPortMockOpenOptions } from 'serialport'
-import SerialStream from './serialport'
+import SerialStream, { MAX_LINE_LENGTH } from './serialport'
 import { createMockApp, createDebugStub } from './test-helpers'
 
 type LoadFn = (
@@ -224,5 +224,88 @@ describe('SerialStream provider status', () => {
     await settle()
 
     expect(reports.slice(reportCount)).to.deep.equal([])
+  })
+
+  describe('line length limit', () => {
+    const SENTENCE = '$GPGLL,5958.13,N,02325.01,E,121022,A,A*4F'
+
+    async function connect() {
+      SerialPortMock.binding.createPort(DEVICE)
+      const { app, reports, waitFor } = createRecordingApp()
+      const serial = startStream(app)
+      const lines: string[] = []
+      serial.on('data', (chunk: Buffer | string) => lines.push(String(chunk)))
+      await waitFor(isConnected)
+      return { reports, waitFor, lines }
+    }
+
+    const sendGarbage = (length: number) =>
+      lastPort().port!.emitData(Buffer.alloc(length, 0xaf))
+
+    it('drops garbage beyond the limit and passes the next sentence', async () => {
+      const { lines } = await connect()
+
+      sendGarbage(4 * MAX_LINE_LENGTH)
+      lastPort().port!.emitData(`\n${SENTENCE}\n`)
+      await settle()
+
+      expect(lines.length).to.be.greaterThan(0)
+      expect(Math.max(...lines.map((l) => l.length))).to.be.at.most(
+        MAX_LINE_LENGTH
+      )
+      expect(lines[lines.length - 1]).to.equal(SENTENCE)
+    })
+
+    it('reports a provider error when no line delimiter arrives', async () => {
+      const { reports, waitFor } = await connect()
+
+      sendGarbage(2 * MAX_LINE_LENGTH)
+      await waitFor((r) => r.type === 'error')
+
+      expect(reports[reports.length - 1]?.msg).to.include(
+        'No line delimiter received'
+      )
+    })
+
+    it('reports the overflow once and recovers on the next line', async () => {
+      const { reports, waitFor, lines } = await connect()
+
+      sendGarbage(2 * MAX_LINE_LENGTH)
+      sendGarbage(2 * MAX_LINE_LENGTH)
+      await waitFor((r) => r.type === 'error')
+      lastPort().port!.emitData(`\n${SENTENCE}\n`)
+      await waitFor(() => reports.filter(isConnected).length === 2)
+      await settle()
+
+      expect(reports.filter((r) => r.type === 'error')).to.have.length(1)
+      expect(lines[lines.length - 1]).to.equal(SENTENCE)
+    })
+
+    it('reports an overflow again after reconnecting', async function () {
+      this.timeout(5000)
+      const { reports, waitFor } = await connect()
+      const overflowCount = () =>
+        reports.filter(
+          (r) => r.type === 'error' && r.msg.includes('No line delimiter')
+        ).length
+
+      sendGarbage(2 * MAX_LINE_LENGTH)
+      await waitFor(() => overflowCount() === 1)
+      lastPort()._disconnected(new Error('device unplugged'))
+      await waitFor(() => reports.filter(isConnected).length === 2)
+      sendGarbage(2 * MAX_LINE_LENGTH)
+      await waitFor(() => overflowCount() === 2)
+
+      expect(overflowCount()).to.equal(2)
+    })
+
+    it('passes sentences through unchanged', async () => {
+      const { lines } = await connect()
+
+      lastPort().port!.emitData(`${SENTENCE}\n${SENTENCE}\n`)
+      await settle()
+
+      expect(lines).to.deep.equal([SENTENCE, SENTENCE])
+    })
   })
 })
