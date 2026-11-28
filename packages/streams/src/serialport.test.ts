@@ -242,18 +242,14 @@ describe('SerialStream provider status', () => {
     const sendGarbage = (length: number) =>
       lastPort().port!.emitData(Buffer.alloc(length, 0xaf))
 
-    it('drops garbage beyond the limit and passes the next sentence', async () => {
+    it('drops garbage beyond the limit and passes only the next sentence', async () => {
       const { lines } = await connect()
 
       sendGarbage(4 * MAX_LINE_LENGTH)
-      lastPort().port!.emitData(`\n${SENTENCE}\n`)
+      lastPort().port!.emitData(`tail\n${SENTENCE}\n`)
       await settle()
 
-      expect(lines.length).to.be.greaterThan(0)
-      expect(Math.max(...lines.map((l) => l.length))).to.be.at.most(
-        MAX_LINE_LENGTH
-      )
-      expect(lines[lines.length - 1]).to.equal(SENTENCE)
+      expect(lines).to.deep.equal([SENTENCE])
     })
 
     it('reports a provider error when no line delimiter arrives', async () => {

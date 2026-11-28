@@ -4,14 +4,16 @@ const NEWLINE = 0x0a
 
 /**
  * Splits a byte stream on `\n` into utf8 strings, without the line ending.
- * Once more than `maxLineLength` bytes are pending without a newline they are
- * discarded and `onOverflow` is called, so a stream that never ends a line
- * (wrong baud rate, miswired talker) cannot grow the buffer without bound.
+ * A line longer than `maxLineLength` bytes is never passed on: it is discarded
+ * up to its terminating newline and `onOverflow` is called once for it. This
+ * also keeps a stream that never ends a line (wrong baud rate, miswired
+ * talker) from growing the buffer without bound.
  */
 export default class BoundedLineParser extends Transform {
   private readonly maxLineLength: number
   private readonly onOverflow: () => void
   private pending: Buffer = Buffer.alloc(0)
+  private discarding = false
 
   constructor(maxLineLength: number, onOverflow: () => void) {
     super({ encoding: 'utf8' })
@@ -27,11 +29,20 @@ export default class BoundedLineParser extends Transform {
     let data = Buffer.concat([this.pending, chunk])
     let position: number
     while ((position = data.indexOf(NEWLINE)) !== -1) {
-      this.push(data.subarray(0, position))
+      if (this.discarding) {
+        this.discarding = false
+      } else if (position > this.maxLineLength) {
+        this.onOverflow()
+      } else {
+        this.push(data.subarray(0, position))
+      }
       data = data.subarray(position + 1)
     }
-    if (data.length > this.maxLineLength) {
+    if (this.discarding) {
       data = Buffer.alloc(0)
+    } else if (data.length > this.maxLineLength) {
+      data = Buffer.alloc(0)
+      this.discarding = true
       this.onOverflow()
     }
     this.pending = data
@@ -39,7 +50,9 @@ export default class BoundedLineParser extends Transform {
   }
 
   _flush(done: TransformCallback): void {
-    this.push(this.pending)
+    if (!this.discarding) {
+      this.push(this.pending)
+    }
     this.pending = Buffer.alloc(0)
     done()
   }
