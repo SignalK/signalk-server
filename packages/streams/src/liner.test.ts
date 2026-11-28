@@ -66,4 +66,62 @@ describe('Liner', () => {
       done()
     })
   })
+
+  describe('line overflow', () => {
+    let consoleErrors: unknown[][]
+    const originalConsoleError = console.error
+
+    beforeEach(() => {
+      consoleErrors = []
+      console.error = (...args: unknown[]) => {
+        consoleErrors.push(args)
+      }
+    })
+
+    afterEach(() => {
+      console.error = originalConsoleError
+    })
+
+    it('calls onLineOverflow instead of logging to the console', (done) => {
+      let overflows = 0
+      const liner = new Liner({ onLineOverflow: () => overflows++ })
+      const results: string[] = []
+      liner.on('data', (d: string) => results.push(d))
+      liner.write('x'.repeat(2100))
+      liner.write('\nnormal\n')
+      liner.end()
+      liner.on('finish', () => {
+        expect(overflows).to.equal(1)
+        expect(consoleErrors).to.have.length(0)
+        expect(results).to.deep.equal(['', 'normal'])
+        done()
+      })
+    })
+
+    it('logs to the console when no onLineOverflow is given', (done) => {
+      const liner = new Liner()
+      liner.on('data', () => undefined)
+      liner.write('x'.repeat(2100))
+      liner.end()
+      liner.on('finish', () => {
+        expect(consoleErrors).to.have.length(1)
+        expect(String(consoleErrors[0]![0])).to.include(
+          'lines longer than 2048 chars'
+        )
+        done()
+      })
+    })
+
+    it('does not call onLineOverflow for a partial line within the limit', (done) => {
+      let overflows = 0
+      const liner = new Liner({ onLineOverflow: () => overflows++ })
+      liner.on('data', () => undefined)
+      liner.write('x'.repeat(2048))
+      liner.end()
+      liner.on('finish', () => {
+        expect(overflows).to.equal(0)
+        done()
+      })
+    })
+  })
 })

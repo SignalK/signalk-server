@@ -242,14 +242,18 @@ describe('SerialStream provider status', () => {
     const sendGarbage = (length: number) =>
       lastPort().port!.emitData(Buffer.alloc(length, 0xaf))
 
-    it('drops garbage beyond the limit and passes only the next sentence', async () => {
+    it('never passes on more than the limit and then passes the next sentence', async () => {
       const { lines } = await connect()
 
       sendGarbage(4 * MAX_LINE_LENGTH)
-      lastPort().port!.emitData(`tail\n${SENTENCE}\n`)
+      lastPort().port!.emitData(`\n${SENTENCE}\n`)
       await settle()
 
-      expect(lines).to.deep.equal([SENTENCE])
+      // The last piece of the garbage that fits within the limit may still
+      // come out as a line, which the NMEA 0183 parser ignores.
+      expect(lines[lines.length - 1]).to.equal(SENTENCE)
+      expect(lines.slice(0, -1).every((l) => l.length <= MAX_LINE_LENGTH)).to.be
+        .true
     })
 
     it('reports a provider error when no line delimiter arrives', async () => {

@@ -1,7 +1,7 @@
 import { execSync } from 'child_process'
 import { Transform, TransformCallback } from 'stream'
 import shellescape from 'any-shell-escape'
-import BoundedLineParser from './bounded-line-parser'
+import Liner from './liner'
 import type { CreateDebug, DebugLogger } from './types'
 
 interface SerialStreamOptions {
@@ -22,9 +22,9 @@ interface SerialStreamOptions {
   createDebug?: CreateDebug
 }
 
-// Most bytes buffered without a newline: far above any NMEA sentence but
-// still holding a long Signal K delta.
-export const MAX_LINE_LENGTH = 64 * 1024
+// Longest partial line Liner keeps while waiting for a newline; it discards
+// anything beyond this, so keep the two in step.
+export const MAX_LINE_LENGTH = 2048
 
 export default class SerialStream extends Transform {
   private readonly options: SerialStreamOptions
@@ -126,9 +126,9 @@ export default class SerialStream extends Transform {
       )
       this.isFirstError = true
       this.lineOverflowReported = false
-      const parser = new BoundedLineParser(MAX_LINE_LENGTH, () =>
-        this.reportLineOverflow()
-      )
+      const parser = new Liner({
+        onLineOverflow: () => this.reportLineOverflow()
+      })
       this.serial!.pipe(parser).pipe(this)
     })
 
@@ -195,7 +195,7 @@ export default class SerialStream extends Transform {
     this.lineOverflowReported = true
     this.options.app.setProviderError(
       this.options.providerId,
-      `No line delimiter received from ${this.options.device} within ${MAX_LINE_LENGTH} bytes, discarding data. Check wiring and baud rate.`
+      `No line delimiter received from ${this.options.device} within ${MAX_LINE_LENGTH} characters, discarding data. Check wiring and baud rate.`
     )
   }
 
