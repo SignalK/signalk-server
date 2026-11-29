@@ -281,6 +281,28 @@ describe('SerialStream provider status', () => {
       expect(lines[lines.length - 1]).to.equal(SENTENCE)
     })
 
+    it('keeps the error when a complete line precedes the overflow in the same chunk', async () => {
+      const { reports, waitFor, lines } = await connect()
+
+      // The mock port hands data on in 1024-byte pieces; push the chunk into
+      // the stream directly so Liner sees it as one, like a fast real port.
+      lastPort().push(Buffer.from(`normal\n${'x'.repeat(MAX_LINE_LENGTH + 1)}`))
+      await waitFor((r) => r.type === 'error')
+      await settle()
+
+      expect(lines).to.deep.equal(['normal'])
+      expect(reports[reports.length - 1]?.type).to.equal('error')
+      expect(reports[reports.length - 1]?.msg).to.include(
+        'No line delimiter received'
+      )
+
+      lastPort().port!.emitData(`\n${SENTENCE}\n`)
+      await waitFor(() => reports.filter(isConnected).length === 2)
+      expect(reports[reports.length - 1]?.msg).to.equal(
+        `Connected to ${DEVICE}`
+      )
+    })
+
     it('reports an overflow again after reconnecting', async function () {
       this.timeout(5000)
       const { reports, waitFor } = await connect()

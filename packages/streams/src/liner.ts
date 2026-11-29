@@ -34,6 +34,12 @@ export default class Liner extends Transform {
     const lines = data.split(this.lineSeparator)
     this.lastLineData = lines.splice(lines.length - 1, 1)[0] ?? null
 
+    // Complete lines go out first so a consumer sees them before the overflow
+    // report and does not take them for data that arrived after the garbage.
+    for (const line of lines) {
+      this.push(line)
+    }
+
     if (this.lastLineData && this.lastLineData.length > 2048) {
       if (this.onLineOverflow) {
         this.onLineOverflow()
@@ -43,10 +49,6 @@ export default class Liner extends Transform {
         )
       }
       this.lastLineData = ''
-    }
-
-    for (const line of lines) {
-      this.push(line)
     }
 
     done()

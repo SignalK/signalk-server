@@ -98,6 +98,14 @@ describe('Liner', () => {
       })
     })
 
+    it('calls onLineOverflow only after the complete lines of the chunk are out', () => {
+      const events: string[] = []
+      const liner = new Liner({ onLineOverflow: () => events.push('overflow') })
+      liner.on('data', (d: string) => events.push(d))
+      liner.write(`normal\n${'x'.repeat(2049)}`)
+      expect(events).to.deep.equal(['normal', 'overflow'])
+    })
+
     it('logs to the console when no onLineOverflow is given', (done) => {
       const liner = new Liner()
       liner.on('data', () => undefined)
