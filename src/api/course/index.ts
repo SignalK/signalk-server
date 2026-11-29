@@ -148,6 +148,7 @@ export class CourseApi {
   private courseInfo: CourseInfo = { ...NO_COURSE_INFO }
 
   private store: Store
+  private autoAdvanceSaves: Promise<void> = Promise.resolve()
   private cmdSource: CommandSource | null = null // source which set the destination
   private unsubscribes: Unsubscribes = []
   private externalNavTimer: ReturnType<typeof setTimeout> | null = null
@@ -879,26 +880,17 @@ export class CourseApi {
           res.status(400).json(Responses.invalid)
           return
         }
-        const previous = this.courseInfo.autoAdvance
-        this.courseInfo.autoAdvance = req.body.value
-        // A destination from an NMEA source is never saved, so it does not
-        // come back as the course after a restart.
-        const saved = this.isAPICmdSource()
-          ? this.courseInfo
-          : {
-              ...NO_COURSE_INFO,
-              arrivalCircle: this.courseInfo.arrivalCircle,
-              autoAdvance: this.courseInfo.autoAdvance
-            }
+        // Saves run one at a time, so a failed one restores exactly the mode
+        // that was saved before it.
+        const save = this.autoAdvanceSaves.then(() =>
+          this.saveAutoAdvance(req.body.value)
+        )
+        this.autoAdvanceSaves = save.catch(() => undefined)
         try {
-          await this.store.write(saved)
+          await save
           res.status(200).json(Responses.ok)
         } catch (error) {
           debug(error)
-          // A later request may have set another mode meanwhile, which stands
-          if (this.courseInfo.autoAdvance === req.body.value) {
-            this.courseInfo.autoAdvance = previous
-          }
           res.status(500).json({
             state: 'FAILED',
             statusCode: 500,
@@ -1623,6 +1615,26 @@ export class CourseApi {
         console.log('Course API: Unable to persist destination details!')
         debug(error)
       })
+    }
+  }
+
+  private async saveAutoAdvance(value: AutoAdvance): Promise<void> {
+    const previous = this.courseInfo.autoAdvance
+    this.courseInfo.autoAdvance = value
+    // A destination from an NMEA source is never saved, so it does not
+    // come back as the course after a restart.
+    const saved = this.isAPICmdSource()
+      ? this.courseInfo
+      : {
+          ...NO_COURSE_INFO,
+          arrivalCircle: this.courseInfo.arrivalCircle,
+          autoAdvance: value
+        }
+    try {
+      await this.store.write(saved)
+    } catch (error) {
+      this.courseInfo.autoAdvance = previous
+      throw error
     }
   }
 
