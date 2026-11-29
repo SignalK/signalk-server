@@ -12,7 +12,8 @@ import {
   ALARM_STATE,
   ALARM_METHOD,
   PathValue,
-  ActiveRoute
+  ActiveRoute,
+  AutoAdvance
 } from '@signalk/server-api'
 import { Application, Request, Response } from 'express'
 import { NotificationMgr, Watcher, WatchEvent } from './alarms'
@@ -32,19 +33,16 @@ interface CourseAppConfig {
   calculations: {
     method: CalcMethodType
   }
-  autoAdvance: AutoAdvance
 }
 
-// When a followed route moves on to its next point: on entering the arrival
-// circle, on passing the line through the point perpendicular to the leg,
-// on whichever comes first, or never.
-const AUTO_ADVANCE_MODES = [
+const AUTO_ADVANCE_MODES: ReadonlySet<unknown> = new Set<AutoAdvance>([
   'off',
   'arrivalCircle',
   'perpendicular',
   'either'
-] as const
-type AutoAdvance = (typeof AUTO_ADVANCE_MODES)[number]
+])
+// The Course API's default, used until it has been read.
+const DEFAULT_AUTO_ADVANCE: AutoAdvance = 'either'
 
 type CalcMethodType = 'GreatCircle' | 'Rhumbline'
 
@@ -57,8 +55,7 @@ const DEFAULT_CONFIG: CourseAppConfig = {
   },
   calculations: {
     method: 'GreatCircle'
-  },
-  autoAdvance: 'either'
+  }
 }
 
 const CONFIG_SCHEMA = {
@@ -96,20 +93,6 @@ const CONFIG_SCHEMA = {
           enum: ['GreatCircle', 'Rhumbline']
         }
       }
-    },
-    autoAdvance: {
-      type: 'string',
-      title: 'Advance an active route to its next point',
-      description:
-        'The route moves on by itself at every point but the last, with no notification there.',
-      default: DEFAULT_CONFIG.autoAdvance,
-      enum: AUTO_ADVANCE_MODES,
-      enumNames: [
-        'Never',
-        'On entering the arrival circle',
-        'On passing the perpendicular',
-        'On whichever comes first'
-      ]
     }
   }
 }
@@ -204,6 +187,9 @@ module.exports = (server: CourseComputerApp): Plugin => {
   // The destination the arrival watchers last measured against.
   let watchedDestination: string | undefined
 
+  // When the route moves on, as set through the Course API.
+  let autoAdvance: AutoAdvance = DEFAULT_AUTO_ADVANCE
+
   // ******** REQUIRED PLUGIN DEFINITION *******
   const plugin: Plugin = {
     id: 'course-provider',
@@ -212,12 +198,6 @@ module.exports = (server: CourseComputerApp): Plugin => {
     uiSchema: () => CONFIG_UISCHEMA,
     start: (options: CourseAppConfig) => {
       doStartup(options)
-    },
-    // Lets a chart plotter tell whether it has to move the route on itself.
-    registerWithRouter: (router) => {
-      router.access('readonly').get('/autoAdvance', (_req, res) => {
-        res.json({ value: config?.autoAdvance ?? DEFAULT_CONFIG.autoAdvance })
-      })
     },
     stop: () => {
       doShutdown()
@@ -237,10 +217,7 @@ module.exports = (server: CourseComputerApp): Plugin => {
     calculations: {
       ...DEFAULT_CONFIG.calculations,
       ...options.calculations
-    },
-    autoAdvance: AUTO_ADVANCE_MODES.includes(options.autoAdvance as AutoAdvance)
-      ? (options.autoAdvance as AutoAdvance)
-      : DEFAULT_CONFIG.autoAdvance
+    }
   })
 
   let config: CourseAppConfig
@@ -263,8 +240,10 @@ module.exports = (server: CourseComputerApp): Plugin => {
       advancedFrom = undefined
       courseRoute = null
       watchedDestination = undefined
+      autoAdvance = DEFAULT_AUTO_ADVANCE
       resetCaches()
 
+      readAutoAdvance()
       initSubscriptions(SRC_PATHS)
       // setup routes
       initEndpoints()
@@ -342,8 +321,10 @@ module.exports = (server: CourseComputerApp): Plugin => {
                 )
               }
               srcPaths[p] = v.value
+              readAutoAdvance()
               calc()
             } else if (p === PATH_ACTIVE_ROUTE) {
+              readAutoAdvance()
               handleActiveRoute(v.value ? { ...v.value } : null).catch(() => {
                 if (server.debug.enabled) {
                   server.debug(
@@ -802,6 +783,23 @@ module.exports = (server: CourseComputerApp): Plugin => {
 
   // ********* Route advance *****************
 
+  // The Course API publishes no delta for the setting, so it is read when a
+  // route is selected and with each position; a change applies from the
+  // next position on.
+  const readAutoAdvance = () => {
+    server
+      .getCourse()
+      .then((course) => {
+        const mode: unknown = course?.autoAdvance
+        if (AUTO_ADVANCE_MODES.has(mode)) {
+          autoAdvance = mode as AutoAdvance
+        }
+      })
+      .catch((error: Error) => {
+        server.debug(`Reading autoAdvance failed: ${error.message}`)
+      })
+  }
+
   const routePointKey = (
     route: ActiveRoute | null | undefined
   ): string | undefined =>
@@ -816,7 +814,7 @@ module.exports = (server: CourseComputerApp): Plugin => {
 
   const advancesFromNextPoint = (): boolean => {
     const route = followedRoute()
-    const mode = config.autoAdvance
+    const mode = autoAdvance
     return (
       route !== undefined &&
       route.pointIndex + 1 < route.pointTotal &&
@@ -832,7 +830,7 @@ module.exports = (server: CourseComputerApp): Plugin => {
       distance >= 0 &&
       watchArrival.rangeMax > 0 &&
       distance <= watchArrival.rangeMax
-    switch (config.autoAdvance) {
+    switch (autoAdvance) {
       case 'arrivalCircle':
         return inCircle
       case 'perpendicular':

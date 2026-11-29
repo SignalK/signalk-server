@@ -28,11 +28,13 @@ While a route is followed, these notifications are raised only at its last point
 - **GreatCircle (default)**: populates values using _GreatCircle_ calculations.
 - **Rhumbline**: populates values using _Rhumbline_ calculations.
 
-**Route advance:** when an active route moves on to its next point by itself.
+## Route advance
 
-- **On whichever comes first (default)**: on entering the arrival circle or on passing the perpendicular.
-- **On entering the arrival circle**: never with an arrival circle of 0.
-- **On passing the perpendicular**
-- **Never**: the route moves on only when a user or another application selects the next point.
+The plugin moves an active route on to its next point when the vessel arrives at the current one, never from the last point. When it does is the Course API's `autoAdvance` setting (`PUT /signalk/v2/api/vessels/self/navigation/course/autoAdvance`, read back in `GET .../navigation/course`):
 
-The plugin advances through the Course API, by starting the route again at its next point. Chart plotters can read the setting at `/plugins/course-provider/autoAdvance` (`{ "value": "either" }`) to know whether they need to move the route on themselves.
+- **`either` (default)**: on entering the arrival circle or on passing the perpendicular, whichever comes first.
+- **`arrivalCircle`**: on entering the arrival circle, never with an arrival circle of 0.
+- **`perpendicular`**: on passing the perpendicular.
+- **`off`**: the route moves on only when a user or another application selects the next point.
+
+The plugin advances through the Course API, by starting the route again at its next point.

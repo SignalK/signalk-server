@@ -47,6 +47,8 @@ interface StartOptions {
   activateRoute?: (dest: unknown) => Promise<void>
   /** The server's resourcesApi.getResource(). */
   getResource?: (type: string, id: string) => Promise<unknown>
+  /** What the server's getCourse() answers. */
+  course?: () => unknown
 }
 
 // Stub `calcs`/`parseSKPaths` so the dispatcher can run inline without
@@ -90,8 +92,6 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       start: (options: any) => void
       stop: () => void
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      registerWithRouter: (router: any) => void
     }
 
   let capturedDeltaCallback: DeltaCallback | null = null
@@ -103,7 +103,7 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
     setPluginError: spy(),
     handleMessage: spy(),
     getSelfPath: spy(() => null),
-    getCourse: spy(() => Promise.resolve(null)),
+    getCourse: spy(() => Promise.resolve(opts.course?.() ?? null)),
     activateRoute: spy(opts.activateRoute ?? (() => Promise.resolve())),
     get: spy(),
     subscriptionmanager: {
@@ -680,8 +680,11 @@ describe('route advance', () => {
       passedPerpendicular?: boolean
       activateRoute?: (dest: unknown) => Promise<void>
       route?: string
+      autoAdvance?: string
     } = {}
   ) => {
+    let autoAdvance = opts.autoAdvance
+    let selected: ReturnType<typeof courseDelta>['updates'][number] | undefined
     let held = false
     const calcs = {
       gc: { distance: opts.distance ?? 20 },
@@ -697,7 +700,18 @@ describe('route advance', () => {
           : Promise.resolve({
               feature: { geometry: { coordinates: ROUTES[id] } }
             }),
-      calcsReturn: calcs
+      calcsReturn: calcs,
+      // The course as the Course API serves it, matching what was selected;
+      // none before that, as on a server with no course yet.
+      course: () =>
+        autoAdvance && selected
+          ? {
+              autoAdvance,
+              activeRoute: selected?.values[0]?.value ?? null,
+              nextPoint: selected?.values[1]?.value ?? null,
+              previousPoint: null
+            }
+          : null
     })
     started.deltaCallback({
       updates: [
@@ -705,7 +719,9 @@ describe('route advance', () => {
       ]
     })
     const select = async (id: string | null, index = 0) => {
-      started.deltaCallback(courseDelta(id, index))
+      const delta = courseDelta(id, index)
+      selected = delta.updates[0]
+      started.deltaCallback(delta)
       await settle()
     }
     await select(opts.route ?? 'r1', pointIndex)
@@ -721,7 +737,11 @@ describe('route advance', () => {
     const hold = () => {
       held = true
     }
-    return { ...started, position, select, hold }
+    // Sets the mode through the Course API.
+    const setAutoAdvance = (mode: string) => {
+      autoAdvance = mode
+    }
+    return { ...started, position, select, hold, setAutoAdvance }
   }
 
   it('moves on from an intermediate point once, without notifications', async () => {
@@ -750,7 +770,7 @@ describe('route advance', () => {
 
   it('leaves the route alone and notifies when switched off', async () => {
     const { server, position, stop } = await follow(0, {
-      startArgs: { autoAdvance: 'off' }
+      autoAdvance: 'off'
     })
     await position()
 
@@ -764,7 +784,7 @@ describe('route advance', () => {
 
   it('waits for the arrival circle in arrivalCircle mode', async () => {
     const { server, position, stop } = await follow(0, {
-      startArgs: { autoAdvance: 'arrivalCircle' },
+      autoAdvance: 'arrivalCircle',
       distance: 80
     })
     await position()
@@ -953,24 +973,18 @@ describe('route advance', () => {
     stop()
   })
 
-  it('tells chart plotters the configured mode', () => {
-    const { plugin, stop } = startPluginCapturingDelta({
-      startArgs: { autoAdvance: 'perpendicular' }
+  it('follows the mode set through the Course API', async () => {
+    const { server, position, setAutoAdvance, stop } = await follow(0, {
+      autoAdvance: 'off'
     })
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const routes: Record<string, (req: any, res: any) => void> = {}
-    plugin.registerWithRouter({
-      access: (level: string) => ({
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        get: (path: string, handler: (req: any, res: any) => void) => {
-          routes[`${level} ${path}`] = handler
-        }
-      })
-    })
-    const json = spy()
-    routes['readonly /autoAdvance']!({}, { json })
+    await position(60)
+    setAutoAdvance('either')
+    await position(60)
+    await position()
 
-    expect(json.lastCall).to.deep.equal([{ value: 'perpendicular' }])
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: HREF, pointIndex: 1, reverse: false }]
+    ])
     stop()
   })
 })
