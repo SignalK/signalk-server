@@ -20,6 +20,7 @@ import {
   ActiveRoute,
   RouteDestination,
   CourseInfo,
+  AutoAdvance,
   COURSE_POINT_TYPES,
   Delta,
   hasValues,
@@ -70,10 +71,22 @@ interface CommandSource {
   msg?: string
   path?: string
 }
+const AUTO_ADVANCE_MODES: ReadonlySet<unknown> = new Set<AutoAdvance>([
+  'off',
+  'arrivalCircle',
+  'perpendicular',
+  'either'
+])
+const DEFAULT_AUTO_ADVANCE: AutoAdvance = 'either'
+
+const isAutoAdvance = (value: unknown): value is AutoAdvance =>
+  AUTO_ADVANCE_MODES.has(value)
+
 const NO_COURSE_INFO: CourseInfo = {
   startTime: null,
   targetArrivalTime: null,
   arrivalCircle: 0,
+  autoAdvance: DEFAULT_AUTO_ADVANCE,
   activeRoute: null,
   nextPoint: null,
   previousPoint: null
@@ -132,7 +145,7 @@ const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
 
 export class CourseApi {
-  private courseInfo = NO_COURSE_INFO
+  private courseInfo: CourseInfo = { ...NO_COURSE_INFO }
 
   private store: Store
   private cmdSource: CommandSource | null = null // source which set the destination
@@ -157,7 +170,13 @@ export class CourseApi {
       try {
         storeData = await this.store.read()
         debug('Found persisted course data')
-        this.courseInfo = await this.validateCourseInfo(storeData)
+        // The setting holds whether or not a course was saved with it.
+        this.courseInfo = {
+          ...(await this.validateCourseInfo(storeData)),
+          autoAdvance: isAutoAdvance(storeData.autoAdvance)
+            ? storeData.autoAdvance
+            : DEFAULT_AUTO_ADVANCE
+        }
         this.cmdSource = this.courseInfo.nextPoint ? API_CMD_SRC : null
       } catch (_error) {
         debug('No persisted course data (using default)')
@@ -620,7 +639,8 @@ export class CourseApi {
     this.clearExternalNavigationState()
     this.courseInfo = {
       ...NO_COURSE_INFO,
-      arrivalCircle: this.courseInfo.arrivalCircle
+      arrivalCircle: this.courseInfo.arrivalCircle,
+      autoAdvance: this.courseInfo.autoAdvance
     }
     this.cmdSource = null
     this.emitCourseInfo(!persistState)
@@ -843,6 +863,42 @@ export class CourseApi {
           res.status(200).json(Responses.ok)
         } else {
           res.status(400).json(Responses.invalid)
+        }
+      }
+    )
+
+    this.app.put(
+      `${COURSE_API_PATH}/autoAdvance`,
+      async (req: Request, res: Response) => {
+        debug(`** ${req.method} ${req.path}`)
+        if (!this.updateAllowed(req)) {
+          res.status(403).json(Responses.unauthorised)
+          return
+        }
+        if (!isAutoAdvance(req.body.value)) {
+          res.status(400).json(Responses.invalid)
+          return
+        }
+        this.courseInfo.autoAdvance = req.body.value
+        // A destination from an NMEA source is never saved, so it does not
+        // come back as the course after a restart.
+        const saved = this.isAPICmdSource()
+          ? this.courseInfo
+          : {
+              ...NO_COURSE_INFO,
+              arrivalCircle: this.courseInfo.arrivalCircle,
+              autoAdvance: this.courseInfo.autoAdvance
+            }
+        try {
+          await this.store.write(saved)
+          res.status(200).json(Responses.ok)
+        } catch (error) {
+          debug(error)
+          res.status(500).json({
+            state: 'FAILED',
+            statusCode: 500,
+            message: 'Unable to save the setting.'
+          })
         }
       }
     )
