@@ -20,16 +20,16 @@ async function main() {
   )
   try {
     if (ssl) {
-      for (let i = 0; !server.app.redirectServer && i < 100; i++) {
+      for (let i = 0; !server.app.secondaryServer && i < 100; i++) {
         await delay(10)
       }
-      if (!server.app.redirectServer) throw new Error('Redirect did not start')
+      if (!server.app.secondaryServer) throw new Error('Redirect did not start')
     }
     console.log(
       'LISTENERS',
       JSON.stringify({
         primary: server.app.server.address(),
-        redirect: server.app.redirectServer?.address()
+        redirect: server.app.secondaryServer?.address()
       })
     )
   } finally {
