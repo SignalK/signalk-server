@@ -149,9 +149,11 @@ export class CourseApi {
 
   private store: Store
   private cmdSource: CommandSource | null = null // source which set the destination
-  // Counts changes of destination, so a request that waited for a resource
-  // can tell that a newer one changed the course meanwhile.
-  private courseRevision = 0
+  // Course commands are numbered as they start; the course in effect is the
+  // one set by the command numbered lastCommitted. A command that waited for
+  // a resource applies only if no later-started command has applied meanwhile.
+  private lastStarted = 0
+  private lastCommitted = 0
   private unsubscribes: Unsubscribes = []
   private externalNavTimer: ReturnType<typeof setTimeout> | null = null
   private externalNavLastUpdate = 0
@@ -623,7 +625,7 @@ export class CourseApi {
     }
     this.courseInfo.activeRoute = null
     this.courseInfo.startTime = new Date().toISOString()
-    this.courseRevision++
+    this.markCourseChanged()
     this.emitCourseInfo(true, 'activeRoute', 'nextPoint', 'previousPoint')
   }
 
@@ -638,30 +640,38 @@ export class CourseApi {
    * the REST DELETE, and an unsaved clear brings the old course back on restart
    */
   async clearDestination(persistState = true): Promise<void> {
+    this.resetCourse(persistState)
+    this.markCourseChanged()
+  }
+
+  private resetCourse(persistState: boolean) {
     this.clearExternalNavigationState()
     this.courseInfo = {
       ...NO_COURSE_INFO,
       arrivalCircle: this.courseInfo.arrivalCircle
     }
     this.cmdSource = null
-    this.courseRevision++
     this.emitCourseInfo(!persistState)
   }
 
+  private markCourseChanged() {
+    this.lastCommitted = ++this.lastStarted
+  }
+
   /**
-   * Awaits a lookup outside the Course API and fails when a newer request
-   * changed the course meanwhile, so a stale result is never applied.
-   * A lookup that passes takes the revision for its caller: the caller
-   * resumes a microtask later, and another lookup finishing in the same
-   * turn must not pass on the revision it is about to replace.
+   * Awaits a lookup outside the Course API for a course command and fails
+   * when a command started after it has changed the course meanwhile, so the
+   * command started last wins. A lookup that passes applies for its caller
+   * at once: the caller resumes a microtask later, and an earlier-started
+   * lookup finishing in the same turn must not pass as well.
    */
   private async assertCourseUnchanged<T>(fn: () => Promise<T>): Promise<T> {
-    const revision = this.courseRevision
+    const command = ++this.lastStarted
     const result = await fn()
-    if (revision !== this.courseRevision) {
+    if (command < this.lastCommitted) {
       throw new CourseChangedError()
     }
-    this.courseRevision++
+    this.lastCommitted = command
     return result
   }
 
@@ -1144,7 +1154,6 @@ export class CourseApi {
             )
           }
         }
-        this.courseRevision++
         this.emitCourseInfo()
         res.status(200).json(Responses.ok)
       }
@@ -1234,10 +1243,9 @@ export class CourseApi {
     }
 
     if (this.isSourceChange(src)) {
-      this.clearDestination(true)
+      this.resetCourse(true)
     }
     this.courseInfo = newCourse
-    this.courseRevision++
     this.cmdSource = src
     this.clearExternalNavigationState()
     return true
@@ -1323,10 +1331,12 @@ export class CourseApi {
     }
 
     if (this.isSourceChange(src)) {
-      this.clearDestination(true)
+      this.resetCourse(true)
+    }
+    if (!('href' in dest)) {
+      this.markCourseChanged()
     }
     this.courseInfo = newCourse
-    this.courseRevision++
     this.cmdSource = src
     this.clearExternalNavigationState()
     if (isExternalCmdSource(src)) {
