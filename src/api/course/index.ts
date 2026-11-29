@@ -228,7 +228,8 @@ export class CourseApi {
           console.log(`Course API: Subscribe failed: ${err}`)
         },
         (msg: Delta) => {
-          this.processResourceDeltas(msg)
+          // A newer course leaves the rest of the delta about a stale destination
+          this.processResourceDeltas(msg).catch(ignoreCourseChange)
         }
       )
       resolve()
@@ -262,7 +263,7 @@ export class CourseApi {
                 const href = this.courseInfo.activeRoute.href
                 const rte = await this.assertCourseUnchanged(() =>
                   this.getRoute(href)
-                ).catch(ignoreCourseChange)
+                )
                 if (rte) {
                   this.courseInfo.activeRoute.name = rte.name as string
                   this.courseInfo.activeRoute.pointTotal =
@@ -313,7 +314,7 @@ export class CourseApi {
                   refType as SignalKResourceType,
                   h[2]
                 )
-              ).catch(ignoreCourseChange)
+              )
               if (r && isValidCoordinate(r.feature.geometry.coordinates)) {
                 ;(this.courseInfo.nextPoint as NextPreviousPoint).position = {
                   latitude: r.feature.geometry.coordinates[1],
