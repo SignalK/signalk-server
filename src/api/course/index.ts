@@ -879,6 +879,7 @@ export class CourseApi {
           res.status(400).json(Responses.invalid)
           return
         }
+        const previous = this.courseInfo.autoAdvance
         this.courseInfo.autoAdvance = req.body.value
         // A destination from an NMEA source is never saved, so it does not
         // come back as the course after a restart.
@@ -894,6 +895,10 @@ export class CourseApi {
           res.status(200).json(Responses.ok)
         } catch (error) {
           debug(error)
+          // A later request may have set another mode meanwhile, which stands
+          if (this.courseInfo.autoAdvance === req.body.value) {
+            this.courseInfo.autoAdvance = previous
+          }
           res.status(500).json({
             state: 'FAILED',
             statusCode: 500,
