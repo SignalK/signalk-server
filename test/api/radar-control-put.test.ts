@@ -291,7 +291,12 @@ describe('Radar API: mutation response shape', () => {
         headers: { 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body)
       })
-    return { put: call('PUT'), post: call('POST'), get: call('GET') }
+    return {
+      put: call('PUT'),
+      post: call('POST'),
+      get: call('GET'),
+      delete: call('DELETE')
+    }
   }
 
   it('answers a set control with the request response', async () => {
@@ -357,9 +362,7 @@ describe('Radar API: mutation response shape', () => {
     const body = await res.json()
 
     const documentedSuccess = Object.keys(
-      radarApiDoc.paths[
-        '/signalk/v2/api/vessels/self/radars/{radar_id}/targets'
-      ].post.responses
+      radarApiDoc.paths['/{radar_id}/targets'].post.responses
     ).filter((status) => status.startsWith('2'))
     const schema = radarApiDoc.components.schemas.AcquireTargetResponse
 
@@ -369,6 +372,39 @@ describe('Radar API: mutation response shape', () => {
     expect(Object.keys(body)).to.include.members(schema.required)
     expect(schema.properties.state.enum).to.include(body.state)
     expect(schema.properties.statusCode.enum).to.include(body.statusCode)
+  })
+
+  // Swagger UI sends "Try it out" requests to the server URL followed by the
+  // path key, so every documented operation has to land on a route the API
+  // serves: the keys are relative to the server URL, not full paths.
+  it('documents every operation under a path the server answers', async () => {
+    const { get, put, post, delete: del } = await start({})
+    const send = { get, put, post, delete: del } as Record<
+      string,
+      (path: string, body?: unknown) => Promise<Response>
+    >
+    const serverUrl = radarApiDoc.servers[0].url
+    const operations = Object.entries(radarApiDoc.paths).flatMap(
+      ([key, item]) =>
+        Object.keys(item)
+          .filter((method) => method in send)
+          .map((method) => ({ key, method }))
+    )
+    expect(operations).to.not.be.empty
+
+    for (const { key, method } of operations) {
+      const path = `${serverUrl}${key === '/' ? '' : key}`
+        .replace('{radar_id}', 'nosuchradar')
+        .replace('{control_id}', 'gain')
+        .replace('{target_id}', '1')
+      const res = await send[method](path, method === 'get' ? undefined : {})
+      const type = res.headers.get('content-type') ?? ''
+
+      expect(
+        type,
+        `${method.toUpperCase()} ${path} reached no route`
+      ).to.include('application/json')
+    }
   })
 
   // Reads answer failure in the same shape as writes. They used to answer
