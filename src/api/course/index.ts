@@ -651,6 +651,9 @@ export class CourseApi {
   /**
    * Awaits a lookup outside the Course API and fails when a newer request
    * changed the course meanwhile, so a stale result is never applied.
+   * A lookup that passes takes the revision for its caller: the caller
+   * resumes a microtask later, and another lookup finishing in the same
+   * turn must not pass on the revision it is about to replace.
    */
   private async assertCourseUnchanged<T>(fn: () => Promise<T>): Promise<T> {
     const revision = this.courseRevision
@@ -658,6 +661,7 @@ export class CourseApi {
     if (revision !== this.courseRevision) {
       throw new CourseChangedError()
     }
+    this.courseRevision++
     return result
   }
 
