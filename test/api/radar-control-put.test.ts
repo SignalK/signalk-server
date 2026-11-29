@@ -392,17 +392,29 @@ describe('Radar API: mutation response shape', () => {
     )
     expect(operations).to.not.be.empty
 
+    // `GET /interfaces` is documented, but the core API has no route for it: the
+    // request falls through to `GET /:id`.
+    const notRoutedByCore = new Set(['GET /interfaces'])
+
     for (const { key, method } of operations) {
       const path = `${serverUrl}${key === '/' ? '' : key}`
         .replace('{radar_id}', 'nosuchradar')
         .replace('{control_id}', 'gain')
         .replace('{target_id}', '1')
       const res = await send[method](path, method === 'get' ? undefined : {})
-      const type = res.headers.get('content-type') ?? ''
+      const label = `${method.toUpperCase()} ${path}`
 
+      if (!key.includes('{')) {
+        if (!notRoutedByCore.has(`${method.toUpperCase()} ${key}`)) {
+          expect(res.status, `${label} is not served`).to.equal(200)
+        }
+        continue
+      }
+      // A radar that does not exist is answered with a JSON error, while a path
+      // no route matches gets Express's HTML 404.
       expect(
-        type,
-        `${method.toUpperCase()} ${path} reached no route`
+        res.headers.get('content-type') ?? '',
+        `${label} reached no route`
       ).to.include('application/json')
     }
   })
