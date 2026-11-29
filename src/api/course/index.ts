@@ -131,7 +131,18 @@ const orderExternalNavigationValues = (values: PathValue[]) => [
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
 
-const COURSE_CHANGED = 'The course changed while this request was pending'
+class CourseChangedError extends Error {
+  constructor() {
+    super('The course changed while this request was pending')
+  }
+}
+
+const ignoreCourseChange = (err: unknown): undefined => {
+  if (err instanceof CourseChangedError) {
+    return undefined
+  }
+  throw err
+}
 
 export class CourseApi {
   private courseInfo = NO_COURSE_INFO
@@ -248,11 +259,11 @@ export class CourseApi {
           if (ref === pathValue.path) {
             if (refType === 'routes') {
               if (this.courseInfo.activeRoute) {
-                const revision = this.courseRevision
-                const rte = await this.getRoute(
-                  this.courseInfo.activeRoute.href
-                )
-                if (rte && revision === this.courseRevision) {
+                const href = this.courseInfo.activeRoute.href
+                const rte = await this.assertCourseUnchanged(() =>
+                  this.getRoute(href)
+                ).catch(ignoreCourseChange)
+                if (rte) {
                   this.courseInfo.activeRoute.name = rte.name as string
                   this.courseInfo.activeRoute.pointTotal =
                     rte.feature.geometry.coordinates.length
@@ -297,16 +308,13 @@ export class CourseApi {
                 }
               }
             } else {
-              const revision = this.courseRevision
-              const r: any = await this.resourcesApi.getResource(
-                refType as SignalKResourceType,
-                h[2]
-              )
-              if (
-                r &&
-                revision === this.courseRevision &&
-                isValidCoordinate(r.feature.geometry.coordinates)
-              ) {
+              const r: any = await this.assertCourseUnchanged(() =>
+                this.resourcesApi.getResource(
+                  refType as SignalKResourceType,
+                  h[2]
+                )
+              ).catch(ignoreCourseChange)
+              if (r && isValidCoordinate(r.feature.geometry.coordinates)) {
                 ;(this.courseInfo.nextPoint as NextPreviousPoint).position = {
                   latitude: r.feature.geometry.coordinates[1],
                   longitude: r.feature.geometry.coordinates[0]
@@ -639,10 +647,17 @@ export class CourseApi {
     this.emitCourseInfo(!persistState)
   }
 
-  private assertCourseUnchanged(revision: number) {
+  /**
+   * Awaits a lookup outside the Course API and fails when a newer request
+   * changed the course meanwhile, so a stale result is never applied.
+   */
+  private async assertCourseUnchanged<T>(fn: () => Promise<T>): Promise<T> {
+    const revision = this.courseRevision
+    const result = await fn()
     if (revision !== this.courseRevision) {
-      throw new Error(COURSE_CHANGED)
+      throw new CourseChangedError()
     }
+    return result
   }
 
   /** Start the current leg at the vessel position (exposed to plugins) */
@@ -994,18 +1009,23 @@ export class CourseApi {
           res.status(400).json(Responses.invalid)
           return
         }
-        const revision = this.courseRevision
-        const rte = await this.getRoute(this.courseInfo.activeRoute.href)
-        if (!rte) {
-          res.status(400).json(Responses.invalid)
-          return
-        }
-        if (revision !== this.courseRevision) {
+        const href = this.courseInfo.activeRoute.href
+        let rte: Route | undefined
+        try {
+          rte = await this.assertCourseUnchanged(() => this.getRoute(href))
+        } catch (err) {
+          if (!(err instanceof CourseChangedError)) {
+            throw err
+          }
           res.status(400).json({
             state: 'FAILED',
             statusCode: 400,
-            message: COURSE_CHANGED
+            message: err.message
           })
+          return
+        }
+        if (!rte) {
+          res.status(400).json(Responses.invalid)
           return
         }
 
@@ -1138,12 +1158,11 @@ export class CourseApi {
     route: RouteDestination,
     src: CommandSource = API_CMD_SRC
   ): Promise<boolean> {
-    const revision = this.courseRevision
     const { href, reverse } = route
     let rte: any
 
     if (href) {
-      rte = await this.getRoute(href)
+      rte = await this.assertCourseUnchanged(() => this.getRoute(href))
       if (!rte) {
         throw new Error(
           `** Could not retrieve route information for ${route.href}`
@@ -1209,7 +1228,6 @@ export class CourseApi {
       }
     }
 
-    this.assertCourseUnchanged(revision)
     if (this.isSourceChange(src)) {
       this.clearDestination(true)
     }
@@ -1224,7 +1242,6 @@ export class CourseApi {
     dest: PointDestination & { arrivalCircle?: number },
     src: CommandSource = API_CMD_SRC
   ): Promise<boolean> {
-    const revision = this.courseRevision
     const newCourse: CourseInfo = { ...this.courseInfo }
 
     newCourse.startTime = new Date().toISOString()
@@ -1239,9 +1256,8 @@ export class CourseApi {
         debug.enabled && debug(`fetching ${JSON.stringify(typedHref)}`)
         // fetch waypoint resource details
         try {
-          const r = (await this.resourcesApi.getResource(
-            typedHref.type,
-            typedHref.id
+          const r = (await this.assertCourseUnchanged(() =>
+            this.resourcesApi.getResource(typedHref.type, typedHref.id)
           )) as Waypoint
           if (isValidCoordinate(r.feature.geometry.coordinates)) {
             newCourse.nextPoint = {
@@ -1257,7 +1273,10 @@ export class CourseApi {
           } else {
             throw new Error(`Invalid waypoint coordinate data! (${dest.href})`)
           }
-        } catch (_err) {
+        } catch (err) {
+          if (err instanceof CourseChangedError) {
+            throw err
+          }
           throw new Error(`Error retrieving and validating ${dest.href}`)
         }
       } else {
@@ -1298,7 +1317,6 @@ export class CourseApi {
       throw new Error(`Error: Unable to retrieve vessel position!`)
     }
 
-    this.assertCourseUnchanged(revision)
     if (this.isSourceChange(src)) {
       this.clearDestination(true)
     }
