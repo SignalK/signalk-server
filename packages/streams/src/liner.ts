@@ -10,6 +10,9 @@ interface LinerOptions {
   [key: string]: unknown
 }
 
+/** Longest partial line kept while waiting for a line terminator. */
+export const MAX_LINE_LENGTH = 2048
+
 export default class Liner extends Transform {
   private readonly lineSeparator: string
   private readonly onLineOverflow?: () => void
@@ -40,12 +43,12 @@ export default class Liner extends Transform {
       this.push(line)
     }
 
-    if (this.lastLineData && this.lastLineData.length > 2048) {
+    if (this.lastLineData && this.lastLineData.length > MAX_LINE_LENGTH) {
       if (this.onLineOverflow) {
         this.onLineOverflow()
       } else {
         console.error(
-          'Are you sure you are using the correct line terminator? Not going to handle lines longer than 2048 chars.'
+          `Are you sure you are using the correct line terminator? Not going to handle lines longer than ${MAX_LINE_LENGTH} chars.`
         )
       }
       this.lastLineData = ''

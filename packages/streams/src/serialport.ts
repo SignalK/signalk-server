@@ -1,7 +1,7 @@
 import { execSync } from 'child_process'
 import { Transform, TransformCallback } from 'stream'
 import shellescape from 'any-shell-escape'
-import Liner from './liner'
+import Liner, { MAX_LINE_LENGTH } from './liner'
 import type { CreateDebug, DebugLogger } from './types'
 
 interface SerialStreamOptions {
@@ -21,10 +21,6 @@ interface SerialStreamOptions {
   reconnect?: boolean
   createDebug?: CreateDebug
 }
-
-// Longest partial line Liner keeps while waiting for a newline; it discards
-// anything beyond this, so keep the two in step.
-export const MAX_LINE_LENGTH = 2048
 
 export default class SerialStream extends Transform {
   private readonly options: SerialStreamOptions

@@ -1,7 +1,8 @@
 import { expect } from 'chai'
 import { EventEmitter } from 'events'
 import { SerialPortMock, SerialPortMockOpenOptions } from 'serialport'
-import SerialStream, { MAX_LINE_LENGTH } from './serialport'
+import SerialStream from './serialport'
+import { MAX_LINE_LENGTH } from './liner'
 import { createMockApp, createDebugStub } from './test-helpers'
 
 type LoadFn = (
