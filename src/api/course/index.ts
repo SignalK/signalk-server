@@ -1324,6 +1324,8 @@ export class CourseApi {
     if (this.isSourceChange(src)) {
       this.clearDestination(true)
     }
+    // An autoAdvance change made while the waypoint lookup was pending stands
+    newCourse.autoAdvance = this.courseInfo.autoAdvance
     this.courseInfo = newCourse
     this.cmdSource = src
     this.clearExternalNavigationState()
