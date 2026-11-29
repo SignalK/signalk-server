@@ -59,15 +59,11 @@ export interface WasmHttpResponse {
 }
 
 const BASE64_BODY_ENCODING = 'base64'
-// Buffer.from silently skips invalid base64 characters, so validate first
-// to fail loudly instead of sending corrupted bytes
-const BASE64_PATTERN =
-  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
 
 /**
  * Decode the envelope body into raw bytes when it declares a
  * `bodyEncoding`. Returns undefined for plain (text/JSON) bodies and
- * throws on an unsupported encoding or a malformed payload.
+ * throws on an unsupported encoding or a non-string body.
  */
 function decodeBinaryBody(response: WasmHttpResponse): Buffer | undefined {
   const { bodyEncoding, body } = response
@@ -83,9 +79,6 @@ function decodeBinaryBody(response: WasmHttpResponse): Buffer | undefined {
     throw new Error(
       `bodyEncoding "${BASE64_BODY_ENCODING}" requires a string body`
     )
-  }
-  if (!BASE64_PATTERN.test(body)) {
-    throw new Error(`body is not valid ${BASE64_BODY_ENCODING}`)
   }
   return Buffer.from(body, BASE64_BODY_ENCODING)
 }

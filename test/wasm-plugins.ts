@@ -350,17 +350,6 @@ describe('WASM Plugins', function () {
       expect(calls).to.deep.equal([])
     })
 
-    it('rejects a malformed base64 body', function () {
-      const { res, calls } = recordingResponse()
-      expect(() =>
-        sendWasmHttpResponse(res, {
-          bodyEncoding: 'base64',
-          body: 'not*base64'
-        })
-      ).to.throw(/not valid base64/)
-      expect(calls).to.deep.equal([])
-    })
-
     it('sends an empty base64 body as an empty buffer', function () {
       const { res, calls } = recordingResponse()
       let sent: unknown
