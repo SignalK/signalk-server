@@ -863,13 +863,19 @@ module.exports = function (
     apiLimiter,
     (req: Request, res: Response) => {
       queryRequest(req.params.id)
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        .then((reply: any) => {
-          res.json(reply)
-        })
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        .catch((err: any) => {
-          console.log(err)
+        .then(
+          (reply) => {
+            res.json(reply)
+          },
+          (err: Error) => {
+            res.status(404)
+            res
+              .type('text/plain')
+              .send(`Unable to check request: ${err.message}`)
+          }
+        )
+        .catch((err: Error) => {
+          console.error(err)
           res.status(500)
           res.type('text/plain').send(`Unable to check request: ${err.message}`)
         })
