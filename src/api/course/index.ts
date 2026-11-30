@@ -149,6 +149,7 @@ export class CourseApi {
 
   private store: Store
   private courseWrites: Promise<void> = Promise.resolve()
+  private autoAdvanceSet = false
   private cmdSource: CommandSource | null = null // source which set the destination
   private unsubscribes: Unsubscribes = []
   private externalNavTimer: ReturnType<typeof setTimeout> | null = null
@@ -167,31 +168,7 @@ export class CourseApi {
     return new Promise<void>(async (resolve) => {
       this.initCourseRoutes()
 
-      let storeData
-      try {
-        storeData = await this.store.read()
-        debug('Found persisted course data')
-        // The settings hold whether or not a course was saved with them.
-        const course = await this.validateCourseInfo(storeData)
-        this.courseInfo = {
-          ...course,
-          arrivalCircle: this.isValidArrivalCircle(storeData.arrivalCircle)
-            ? storeData.arrivalCircle
-            : course.arrivalCircle,
-          autoAdvance: isAutoAdvance(storeData.autoAdvance)
-            ? storeData.autoAdvance
-            : DEFAULT_AUTO_ADVANCE
-        }
-        this.cmdSource = this.courseInfo.nextPoint ? API_CMD_SRC : null
-      } catch (_error) {
-        debug('No persisted course data (using default)')
-      }
-      debug(
-        '** courseInfo **',
-        this.courseInfo,
-        '** cmdSource **',
-        this.cmdSource
-      )
+      await this.restoreCourse()
       if (this.courseInfo.nextPoint) {
         this.emitCourseInfo(true)
       }
@@ -705,6 +682,37 @@ export class CourseApi {
     return _.get((this.app.signalk as any).self, 'navigation.position')
   }
 
+  private async restoreCourse() {
+    try {
+      const storeData = await this.store.read()
+      debug('Found persisted course data')
+      // The settings hold whether or not a course was saved with them.
+      const course = await this.validateCourseInfo(storeData)
+      this.courseInfo = {
+        ...course,
+        arrivalCircle: this.isValidArrivalCircle(storeData.arrivalCircle)
+          ? storeData.arrivalCircle
+          : course.arrivalCircle,
+        // The route is open while the saved course is checked, so a mode
+        // set meanwhile is newer than the saved one.
+        autoAdvance: this.autoAdvanceSet
+          ? this.courseInfo.autoAdvance
+          : isAutoAdvance(storeData.autoAdvance)
+            ? storeData.autoAdvance
+            : DEFAULT_AUTO_ADVANCE
+      }
+      this.cmdSource = this.courseInfo.nextPoint ? API_CMD_SRC : null
+    } catch (_error) {
+      debug('No persisted course data (using default)')
+    }
+    debug(
+      '** courseInfo **',
+      this.courseInfo,
+      '** cmdSource **',
+      this.cmdSource
+    )
+  }
+
   private async validateCourseInfo(info: CourseInfo) {
     if (
       !hasAllProperties(info, ['activeRoute', 'nextPoint', 'previousPoint'])
@@ -904,6 +912,7 @@ export class CourseApi {
                 },
           () => {
             this.courseInfo.autoAdvance = value
+            this.autoAdvanceSet = true
           }
         )
         try {

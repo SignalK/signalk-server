@@ -1107,6 +1107,52 @@ describe('Course Api', () => {
     expect(course.autoAdvance).to.equal('off')
   })
 
+  it('keeps an autoAdvance set while the saved course is checked', async function () {
+    const { server, selfGetJson, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const courseApi = server.app.courseApi as any
+    await mkdir(path.dirname(courseFile()), { recursive: true })
+    await writeFile(
+      courseFile(),
+      JSON.stringify({
+        startTime: new Date().toISOString(),
+        targetArrivalTime: null,
+        arrivalCircle: 0,
+        autoAdvance: 'off',
+        activeRoute: null,
+        nextPoint: {
+          href: '/resources/waypoints/ac3a3b2d-07e8-4f25-92bc-98e7c92f7f1a',
+          position: { latitude: 60.1699, longitude: 24.9384 },
+          type: 'Waypoint'
+        },
+        previousPoint: null
+      })
+    )
+    const getResource = courseApi.resourcesApi.getResource
+    let failLookup: (error: Error) => void = () => undefined
+    const lookupStarted = new Promise<void>((started) => {
+      courseApi.resourcesApi.getResource = () =>
+        new Promise((_resolve, reject) => {
+          failLookup = reject
+          started()
+        })
+    })
+
+    const restored = courseApi.restoreCourse()
+    await lookupStarted
+    await selfPut('navigation/course/autoAdvance', {
+      value: 'perpendicular'
+    }).then((response) => response.status.should.equal(200))
+    failLookup(new Error('Resource not found'))
+    await restored
+
+    const data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('perpendicular')
+
+    courseApi.resourcesApi.getResource = getResource
+    stop()
+  })
+
   it('drops a persisted destination with an invalid position', async function () {
     const first = await startServer()
     await first.stop()
