@@ -149,7 +149,7 @@ export class CourseApi {
 
   private store: Store
   private courseWrites: Promise<void> = Promise.resolve()
-  private autoAdvanceSet = false
+  private restored: Promise<void> = Promise.resolve()
   private cmdSource: CommandSource | null = null // source which set the destination
   private unsubscribes: Unsubscribes = []
   private externalNavTimer: ReturnType<typeof setTimeout> | null = null
@@ -168,7 +168,8 @@ export class CourseApi {
     return new Promise<void>(async (resolve) => {
       this.initCourseRoutes()
 
-      await this.restoreCourse()
+      this.restored = this.restoreCourse()
+      await this.restored
       if (this.courseInfo.nextPoint) {
         this.emitCourseInfo(true)
       }
@@ -693,13 +694,9 @@ export class CourseApi {
         arrivalCircle: this.isValidArrivalCircle(storeData.arrivalCircle)
           ? storeData.arrivalCircle
           : course.arrivalCircle,
-        // The route is open while the saved course is checked, so a mode
-        // set meanwhile is newer than the saved one.
-        autoAdvance: this.autoAdvanceSet
-          ? this.courseInfo.autoAdvance
-          : isAutoAdvance(storeData.autoAdvance)
-            ? storeData.autoAdvance
-            : DEFAULT_AUTO_ADVANCE
+        autoAdvance: isAutoAdvance(storeData.autoAdvance)
+          ? storeData.autoAdvance
+          : DEFAULT_AUTO_ADVANCE
       }
       this.cmdSource = this.courseInfo.nextPoint ? API_CMD_SRC : null
     } catch (_error) {
@@ -899,6 +896,9 @@ export class CourseApi {
         // The mode takes effect only once it is saved, so neither the course
         // provider nor a later course write sees a mode that fails to save.
         const value = req.body.value
+        // The route opens before the saved course is restored; a setting
+        // saved before then would save over that course.
+        await this.restored
         const save = this.writeCourse(
           () =>
             // A destination from an NMEA source is never saved, so it does
@@ -912,7 +912,6 @@ export class CourseApi {
                 },
           () => {
             this.courseInfo.autoAdvance = value
-            this.autoAdvanceSet = true
           }
         )
         try {
