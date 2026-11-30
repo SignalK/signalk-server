@@ -921,6 +921,23 @@ describe('Course Api', () => {
     expect(course.autoAdvance).to.equal('perpendicular')
   })
 
+  it('keeps the arrival circle without a course across a restart', async function () {
+    const first = await startServer()
+    await first
+      .selfPut('navigation/course/arrivalCircle', { value: 50 })
+      .then((response) => response.status.should.equal(200))
+    await first
+      .selfPut('navigation/course/autoAdvance', { value: 'off' })
+      .then((response) => response.status.should.equal(200))
+    await persistedCourse((course) => course?.autoAdvance === 'off')
+    await first.stop()
+
+    const course = await courseAfterRestart()
+    expect(course.nextPoint).to.equal(null)
+    expect(course.arrivalCircle).to.equal(50)
+    expect(course.autoAdvance).to.equal('off')
+  })
+
   it('saves autoAdvance without a destination from an NMEA source', async function () {
     const { server, selfPut, sendDelta, stop } = await startServer()
     await sendDelta('navigation.position', { latitude: 43.02, longitude: 7.84 })

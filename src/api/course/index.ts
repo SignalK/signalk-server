@@ -171,9 +171,13 @@ export class CourseApi {
       try {
         storeData = await this.store.read()
         debug('Found persisted course data')
-        // The setting holds whether or not a course was saved with it.
+        // The settings hold whether or not a course was saved with them.
+        const course = await this.validateCourseInfo(storeData)
         this.courseInfo = {
-          ...(await this.validateCourseInfo(storeData)),
+          ...course,
+          arrivalCircle: this.isValidArrivalCircle(storeData.arrivalCircle)
+            ? storeData.arrivalCircle
+            : course.arrivalCircle,
           autoAdvance: isAutoAdvance(storeData.autoAdvance)
             ? storeData.autoAdvance
             : DEFAULT_AUTO_ADVANCE
