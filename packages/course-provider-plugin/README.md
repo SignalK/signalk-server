@@ -30,11 +30,6 @@ While a route is followed, these notifications are raised only at its last point
 
 ## Route advance
 
-The plugin moves an active route on to its next point when the vessel arrives at the current one, never from the last point. When it does is the Course API's `autoAdvance` setting (`PUT /signalk/v2/api/vessels/self/navigation/course/autoAdvance`, read back in `GET .../navigation/course`):
-
-- **`either` (default)**: on entering the arrival circle or on passing the perpendicular, whichever comes first.
-- **`arrivalCircle`**: on entering the arrival circle, never with an arrival circle of 0.
-- **`perpendicular`**: on passing the perpendicular.
-- **`off`**: the route moves on only when a user or another application selects the next point.
+The plugin moves an active route on to its next point when the vessel arrives at the current one, never from the last point. What counts as arriving, or whether the route moves on by itself at all, is the Course API's `autoAdvance` setting, described in [Advancing automatically](https://github.com/SignalK/signalk-server/blob/master/docs/develop/rest-api/course_api.md#advancing-automatically).
 
 The plugin advances through the Course API, by starting the route again at its next point.
