@@ -798,13 +798,16 @@ describe('Course Api', () => {
     const store = (server.app.courseApi as any).store
     const write = store.write.bind(store)
     let failWrite: (error: Error) => void = () => undefined
-    store.write = () =>
-      new Promise((_resolve, reject) => {
-        failWrite = reject
-      })
+    const writeStarted = new Promise<void>((started) => {
+      store.write = () =>
+        new Promise((_resolve, reject) => {
+          failWrite = reject
+          started()
+        })
+    })
 
     const pending = selfPut('navigation/course/autoAdvance', { value: 'off' })
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await writeStarted
     let data = (await selfGetJson('navigation/course')) as CourseInfo
     expect(data.autoAdvance).to.equal('either')
 
@@ -876,15 +879,18 @@ describe('Course Api', () => {
         write(copy)
       )
     }
-    const releaseNext = async () => {
+    const writeHeld = async () => {
       while (held.length === 0) {
         await new Promise((resolve) => setTimeout(resolve, 10))
       }
+    }
+    const releaseNext = async () => {
+      await writeHeld()
       held.shift()?.()
     }
 
     const pending = selfPut('navigation/course/autoAdvance', { value: 'off' })
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await writeHeld()
     await courseApi.clearDestination()
     await releaseNext()
     await pending.then((response) => response.status.should.equal(200))
@@ -1072,6 +1078,33 @@ describe('Course Api', () => {
 
     const course = await courseAfterRestart()
     expect(course.nextPoint).to.equal(null)
+  })
+
+  it('keeps the settings saved with a waypoint that no longer exists', async function () {
+    const first = await startServer()
+    await first.stop()
+    await mkdir(path.dirname(courseFile()), { recursive: true })
+    await writeFile(
+      courseFile(),
+      JSON.stringify({
+        startTime: new Date().toISOString(),
+        targetArrivalTime: null,
+        arrivalCircle: 50,
+        autoAdvance: 'off',
+        activeRoute: null,
+        nextPoint: {
+          href: '/resources/waypoints/ac3a3b2d-07e8-4f25-92bc-98e7c92f7f1a',
+          position: { latitude: 60.1699, longitude: 24.9384 },
+          type: 'Waypoint'
+        },
+        previousPoint: null
+      })
+    )
+
+    const course = await courseAfterRestart()
+    expect(course.nextPoint).to.equal(null)
+    expect(course.arrivalCircle).to.equal(50)
+    expect(course.autoAdvance).to.equal('off')
   })
 
   it('drops a persisted destination with an invalid position', async function () {

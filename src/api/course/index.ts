@@ -756,11 +756,15 @@ export class CourseApi {
     if (!parsedHref) {
       return false
     }
-    const wpt = (await this.resourcesApi.getResource(
-      parsedHref.type,
-      parsedHref.id
-    )) as Waypoint
-    return wpt?.feature !== undefined
+    try {
+      const wpt = (await this.resourcesApi.getResource(
+        parsedHref.type,
+        parsedHref.id
+      )) as Waypoint
+      return wpt?.feature !== undefined
+    } catch (_error) {
+      return false
+    }
   }
 
   private updateAllowed(request: Request): boolean {
@@ -1627,7 +1631,13 @@ export class CourseApi {
     const p = typeof noSave === 'undefined' ? this.isAPICmdSource() : !noSave
     if (p) {
       debug('*** persisting state **')
-      const course = { ...this.courseInfo }
+      // The route action moves activeRoute.pointIndex in place
+      const course = {
+        ...this.courseInfo,
+        activeRoute: this.courseInfo.activeRoute && {
+          ...this.courseInfo.activeRoute
+        }
+      }
       this.writeCourse(() => ({
         ...course,
         autoAdvance: this.courseInfo.autoAdvance
