@@ -820,7 +820,8 @@ describe('Course Api', () => {
   it('keeps a later autoAdvance when an earlier save fails', async function () {
     const { server, selfGetJson, selfPut, stop } = await startServer()
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const store = (server.app.courseApi as any).store
+    const courseApi = server.app.courseApi as any
+    const store = courseApi.store
     const write = store.write.bind(store)
     let failFirst: (error: Error) => void = () => undefined
     let writes = 0
@@ -830,11 +831,23 @@ describe('Course Api', () => {
             failFirst = reject
           })
         : write(data)
+    const writeCourse = courseApi.writeCourse.bind(courseApi)
+    let queued = 0
+    courseApi.writeCourse = (...args: unknown[]) => {
+      queued++
+      return writeCourse(...args)
+    }
+    const queuedReaches = async (count: number) => {
+      while (queued < count) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    }
 
     const first = selfPut('navigation/course/autoAdvance', { value: 'off' })
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await queuedReaches(1)
     const second = selfPut('navigation/course/autoAdvance', { value: 'off' })
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await queuedReaches(2)
+    expect(writes).to.equal(1)
     failFirst(new Error('disk full'))
     await first.then((response) => response.status.should.equal(500))
     await second.then((response) => response.status.should.equal(200))
@@ -845,6 +858,7 @@ describe('Course Api', () => {
     expect(saved.autoAdvance).to.equal('off')
 
     store.write = write
+    courseApi.writeCourse = writeCourse
     stop()
   })
 
