@@ -822,19 +822,61 @@ describe('Course Api', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const store = (server.app.courseApi as any).store
     const write = store.write.bind(store)
+    let failFirst: (error: Error) => void = () => undefined
     let writes = 0
     store.write = (data: unknown) =>
-      ++writes === 1 ? Promise.reject(new Error('disk full')) : write(data)
+      ++writes === 1
+        ? new Promise((_resolve, reject) => {
+            failFirst = reject
+          })
+        : write(data)
 
-    const [first, second] = await Promise.all([
-      selfPut('navigation/course/autoAdvance', { value: 'off' }),
-      selfPut('navigation/course/autoAdvance', { value: 'off' })
-    ])
-    first.status.should.equal(500)
-    second.status.should.equal(200)
+    const first = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const second = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    failFirst(new Error('disk full'))
+    await first.then((response) => response.status.should.equal(500))
+    await second.then((response) => response.status.should.equal(200))
 
     const data = (await selfGetJson('navigation/course')) as CourseInfo
     expect(data.autoAdvance).to.equal('off')
+    const saved = JSON.parse(await readFile(courseFile(), 'utf8')) as CourseInfo
+    expect(saved.autoAdvance).to.equal('off')
+
+    store.write = write
+    stop()
+  })
+
+  it('keeps autoAdvance when the course is cleared while it saves', async function () {
+    const { server, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const courseApi = server.app.courseApi as any
+    const store = courseApi.store
+    const write = store.write.bind(store)
+    const held: Array<() => void> = []
+    // Holds each write as the store's own write would have serialised it
+    store.write = (data: unknown) => {
+      const copy = structuredClone(data)
+      return new Promise<void>((resolve) => held.push(resolve)).then(() =>
+        write(copy)
+      )
+    }
+    const releaseNext = async () => {
+      while (held.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      held.shift()?.()
+    }
+
+    const pending = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    await courseApi.clearDestination()
+    await releaseNext()
+    await pending.then((response) => response.status.should.equal(200))
+    await releaseNext()
+    await courseApi.courseWrites
+
     const saved = JSON.parse(await readFile(courseFile(), 'utf8')) as CourseInfo
     expect(saved.autoAdvance).to.equal('off')
 

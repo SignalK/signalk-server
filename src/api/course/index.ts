@@ -148,7 +148,7 @@ export class CourseApi {
   private courseInfo: CourseInfo = { ...NO_COURSE_INFO }
 
   private store: Store
-  private autoAdvanceSaves: Promise<void> = Promise.resolve()
+  private courseWrites: Promise<void> = Promise.resolve()
   private cmdSource: CommandSource | null = null // source which set the destination
   private unsubscribes: Unsubscribes = []
   private externalNavTimer: ReturnType<typeof setTimeout> | null = null
@@ -880,13 +880,24 @@ export class CourseApi {
           res.status(400).json(Responses.invalid)
           return
         }
-        // The mode takes effect once it is saved, one save at a time, so
-        // neither the course provider nor another course write sees a mode
-        // that fails to save.
-        const save = this.autoAdvanceSaves.then(() =>
-          this.saveAutoAdvance(req.body.value)
+        // The mode takes effect only once it is saved, so neither the course
+        // provider nor a later course write sees a mode that fails to save.
+        const value = req.body.value
+        const save = this.writeCourse(
+          () =>
+            // A destination from an NMEA source is never saved, so it does
+            // not come back as the course after a restart.
+            this.isAPICmdSource()
+              ? { ...this.courseInfo, autoAdvance: value }
+              : {
+                  ...NO_COURSE_INFO,
+                  arrivalCircle: this.courseInfo.arrivalCircle,
+                  autoAdvance: value
+                },
+          () => {
+            this.courseInfo.autoAdvance = value
+          }
         )
-        this.autoAdvanceSaves = save.catch(() => undefined)
         try {
           await save
           res.status(200).json(Responses.ok)
@@ -1612,25 +1623,29 @@ export class CourseApi {
     const p = typeof noSave === 'undefined' ? this.isAPICmdSource() : !noSave
     if (p) {
       debug('*** persisting state **')
-      this.store.write(this.courseInfo).catch((error) => {
+      const course = { ...this.courseInfo }
+      this.writeCourse(() => ({
+        ...course,
+        autoAdvance: this.courseInfo.autoAdvance
+      })).catch((error) => {
         console.log('Course API: Unable to persist destination details!')
         debug(error)
       })
     }
   }
 
-  private async saveAutoAdvance(value: AutoAdvance): Promise<void> {
-    // A destination from an NMEA source is never saved, so it does not
-    // come back as the course after a restart.
-    const saved = this.isAPICmdSource()
-      ? { ...this.courseInfo, autoAdvance: value }
-      : {
-          ...NO_COURSE_INFO,
-          arrivalCircle: this.courseInfo.arrivalCircle,
-          autoAdvance: value
-        }
-    await this.store.write(saved)
-    this.courseInfo.autoAdvance = value
+  // Course writes run one at a time and take autoAdvance as it is when they
+  // run, so an older write never saves over a newer mode.
+  private writeCourse(
+    snapshot: () => CourseInfo,
+    onSaved?: () => void
+  ): Promise<void> {
+    const write = this.courseWrites.then(async () => {
+      await this.store.write(snapshot())
+      onSaved?.()
+    })
+    this.courseWrites = write.catch(() => undefined)
+    return write
   }
 
   private isAPICmdSource = () => this.cmdSource?.type === API_CMD_SRC.type
