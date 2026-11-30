@@ -792,6 +792,56 @@ describe('Course Api', () => {
     stop()
   })
 
+  it('applies autoAdvance only once it is saved', async function () {
+    const { server, selfGetJson, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const store = (server.app.courseApi as any).store
+    const write = store.write.bind(store)
+    let failWrite: (error: Error) => void = () => undefined
+    store.write = () =>
+      new Promise((_resolve, reject) => {
+        failWrite = reject
+      })
+
+    const pending = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    let data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('either')
+
+    failWrite(new Error('disk full'))
+    await pending.then((response) => response.status.should.equal(500))
+    data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('either')
+
+    store.write = write
+    stop()
+  })
+
+  it('keeps a later autoAdvance when an earlier save fails', async function () {
+    const { server, selfGetJson, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const store = (server.app.courseApi as any).store
+    const write = store.write.bind(store)
+    let writes = 0
+    store.write = (data: unknown) =>
+      ++writes === 1 ? Promise.reject(new Error('disk full')) : write(data)
+
+    const [first, second] = await Promise.all([
+      selfPut('navigation/course/autoAdvance', { value: 'off' }),
+      selfPut('navigation/course/autoAdvance', { value: 'off' })
+    ])
+    first.status.should.equal(500)
+    second.status.should.equal(200)
+
+    const data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('off')
+    const saved = JSON.parse(await readFile(courseFile(), 'utf8')) as CourseInfo
+    expect(saved.autoAdvance).to.equal('off')
+
+    store.write = write
+    stop()
+  })
+
   it('keeps autoAdvance across a cleared course and a restart', async function () {
     const first = await startServer()
     await first.sendDelta('navigation.position', {

@@ -880,8 +880,9 @@ export class CourseApi {
           res.status(400).json(Responses.invalid)
           return
         }
-        // Saves run one at a time, so a failed one restores exactly the mode
-        // that was saved before it.
+        // The mode takes effect once it is saved, one save at a time, so
+        // neither the course provider nor another course write sees a mode
+        // that fails to save.
         const save = this.autoAdvanceSaves.then(() =>
           this.saveAutoAdvance(req.body.value)
         )
@@ -1619,23 +1620,17 @@ export class CourseApi {
   }
 
   private async saveAutoAdvance(value: AutoAdvance): Promise<void> {
-    const previous = this.courseInfo.autoAdvance
-    this.courseInfo.autoAdvance = value
     // A destination from an NMEA source is never saved, so it does not
     // come back as the course after a restart.
     const saved = this.isAPICmdSource()
-      ? this.courseInfo
+      ? { ...this.courseInfo, autoAdvance: value }
       : {
           ...NO_COURSE_INFO,
           arrivalCircle: this.courseInfo.arrivalCircle,
           autoAdvance: value
         }
-    try {
-      await this.store.write(saved)
-    } catch (error) {
-      this.courseInfo.autoAdvance = previous
-      throw error
-    }
+    await this.store.write(saved)
+    this.courseInfo.autoAdvance = value
   }
 
   private isAPICmdSource = () => this.cmdSource?.type === API_CMD_SRC.type
