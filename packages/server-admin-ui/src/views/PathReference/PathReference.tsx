@@ -3,8 +3,11 @@ import {
   useEffect,
   useMemo,
   useDeferredValue,
-  useCallback
+  useCallback,
+  useOptimistic,
+  startTransition
 } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { faCircleInfo } from '@fortawesome/free-solid-svg-icons/faCircleInfo'
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import Badge from 'react-bootstrap/Badge'
@@ -32,6 +35,11 @@ const STALENESS_DOCS_URL =
 // Path, Description, Update contract, Timeout, Units — the empty-state row
 // spans them all, so it has to move whenever a column is added or removed.
 const TABLE_COLUMN_COUNT = 5
+const SEARCH_PARAM = 'q'
+const GROUP_PARAM = 'group'
+const UNIT_PARAM = 'unit'
+const ALL_GROUPS = 'all'
+const ALL_UNITS = 'all'
 
 const GROUP_LABELS: Record<string, string> = {
   navigation: 'Navigation',
@@ -107,11 +115,40 @@ function toDotPath(slashPath: string): string {
 export default function PathReference() {
   const [allMeta, setAllMeta] = useState<AllMetadata | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [search, setSearch] = useState('')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [search, setOptimisticSearch] = useOptimistic(
+    searchParams.get(SEARCH_PARAM) ?? ''
+  )
   const deferredSearch = useDeferredValue(search)
-  const [groupFilter, setGroupFilter] = useState<string>('all')
+  const [groupParam, setOptimisticGroup] = useOptimistic(
+    searchParams.get(GROUP_PARAM) ?? ALL_GROUPS
+  )
+  const [unitParam, setOptimisticUnit] = useOptimistic(
+    searchParams.get(UNIT_PARAM) ?? ALL_UNITS
+  )
   const [expandedPath, setExpandedPath] = useState<string | null>(null)
   const [staleness, setStaleness] = useState<StalenessSettings | null>(null)
+
+  const updateParam = (
+    name: string,
+    value: string,
+    defaultValue: string,
+    setOptimisticValue: (value: string) => void
+  ) => {
+    startTransition(() => {
+      // Keep the controls responsive while the router transitions to the new URL.
+      setOptimisticValue(value)
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (value === defaultValue) next.delete(name)
+          else next.set(name, value)
+          return next
+        },
+        { replace: true }
+      )
+    })
+  }
 
   // Settings are admin-only; without them the fallback is named but not sized
   useEffect(() => {
@@ -180,10 +217,30 @@ export default function PathReference() {
     return Array.from(groupSet).sort()
   }, [vesselPaths])
 
+  const groupFilter = groups.includes(groupParam) ? groupParam : ALL_GROUPS
+
+  const units = useMemo(() => {
+    const unitSet = new Set<string>()
+    for (const [, meta] of vesselPaths) {
+      if (meta.units) unitSet.add(meta.units)
+    }
+    return Array.from(unitSet).sort()
+  }, [vesselPaths])
+
+  const unitFilter = units.includes(unitParam) ? unitParam : ALL_UNITS
+
+  const unitFilterSearch = (unit: string) => {
+    const next = new URLSearchParams(searchParams)
+    next.set(UNIT_PARAM, unit)
+    return `?${next}`
+  }
+
   const filtered = useMemo(() => {
     const lowerSearch = deferredSearch.toLowerCase()
     return vesselPaths.filter(([key, meta]) => {
-      if (groupFilter !== 'all' && getGroup(key) !== groupFilter) return false
+      if (groupFilter !== ALL_GROUPS && getGroup(key) !== groupFilter)
+        return false
+      if (unitFilter !== ALL_UNITS && meta.units !== unitFilter) return false
       if (!lowerSearch) return true
       const dotPath = toDotPath(key)
       return (
@@ -192,7 +249,7 @@ export default function PathReference() {
         meta.units?.toLowerCase().includes(lowerSearch)
       )
     })
-  }, [vesselPaths, deferredSearch, groupFilter])
+  }, [vesselPaths, deferredSearch, groupFilter, unitFilter])
 
   if (error) {
     return (
@@ -243,7 +300,7 @@ export default function PathReference() {
           </p>
         )}
         <Row className="mb-3">
-          <Col md={8}>
+          <Col md={6}>
             <Form.Group>
               <Form.Label htmlFor="pathSearch">Search</Form.Label>
               <Form.Control
@@ -251,22 +308,60 @@ export default function PathReference() {
                 type="text"
                 placeholder="Search paths, descriptions, or units..."
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) =>
+                  updateParam(
+                    SEARCH_PARAM,
+                    e.target.value,
+                    '',
+                    setOptimisticSearch
+                  )
+                }
               />
             </Form.Group>
           </Col>
-          <Col md={4}>
+          <Col md={3}>
             <Form.Group>
               <Form.Label htmlFor="groupFilter">Group</Form.Label>
               <Form.Select
                 id="groupFilter"
                 value={groupFilter}
-                onChange={(e) => setGroupFilter(e.target.value)}
+                onChange={(e) =>
+                  updateParam(
+                    GROUP_PARAM,
+                    e.target.value,
+                    ALL_GROUPS,
+                    setOptimisticGroup
+                  )
+                }
               >
-                <option value="all">All groups</option>
+                <option value={ALL_GROUPS}>All groups</option>
                 {groups.map((g) => (
                   <option key={g} value={g}>
                     {GROUP_LABELS[g] || g}
+                  </option>
+                ))}
+              </Form.Select>
+            </Form.Group>
+          </Col>
+          <Col md={3}>
+            <Form.Group>
+              <Form.Label htmlFor="unitFilter">Units</Form.Label>
+              <Form.Select
+                id="unitFilter"
+                value={unitFilter}
+                onChange={(e) =>
+                  updateParam(
+                    UNIT_PARAM,
+                    e.target.value,
+                    ALL_UNITS,
+                    setOptimisticUnit
+                  )
+                }
+              >
+                <option value={ALL_UNITS}>All units</option>
+                {units.map((unit) => (
+                  <option key={unit} value={unit}>
+                    {unit}
                   </option>
                 ))}
               </Form.Select>
@@ -328,7 +423,20 @@ export default function PathReference() {
                     style={{ cursor: 'pointer' }}
                   >
                     <td>
-                      <code style={{ fontSize: '0.85em' }}>{displayPath}</code>
+                      <Link
+                        to={{
+                          search: `?${new URLSearchParams({
+                            [SEARCH_PARAM]: displayPath
+                          })}`
+                        }}
+                        title="Show only this path"
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                      >
+                        <code style={{ fontSize: '0.85em' }}>
+                          {displayPath}
+                        </code>
+                      </Link>
                     </td>
                     <td>
                       <span>{meta.description}</span>
@@ -412,7 +520,17 @@ export default function PathReference() {
                       <TimeoutCell meta={meta} staleness={staleness} />
                     </td>
                     <td>
-                      {meta.units && <Badge bg="info">{meta.units}</Badge>}
+                      {meta.units && (
+                        <Link
+                          to={{ search: unitFilterSearch(meta.units) }}
+                          replace
+                          title={`Show only paths in ${meta.units}`}
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <Badge bg="info">{meta.units}</Badge>
+                        </Link>
+                      )}
                     </td>
                   </tr>
                 )
