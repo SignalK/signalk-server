@@ -800,6 +800,7 @@ describe('Display unit metadata with a legacy defaults file', function () {
       path.join(configDir, 'settings.json'),
       JSON.stringify({
         port,
+        mdns: false,
         interfaces: { plugins: false },
         useBaseDeltas: false,
         pipedProviders: []

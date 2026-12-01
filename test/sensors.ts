@@ -248,6 +248,7 @@ describe('Sensors API - gnss with a legacy defaults file', function () {
       path.join(configDir, 'settings.json'),
       JSON.stringify({
         port,
+        mdns: false,
         interfaces: { plugins: false },
         useBaseDeltas: false,
         pipedProviders: []
@@ -318,6 +319,7 @@ describe('Sensors API - gnss with a legacy defaults file and a sensor row', func
       path.join(configDir, 'settings.json'),
       JSON.stringify({
         port,
+        mdns: false,
         interfaces: { plugins: false },
         useBaseDeltas: false,
         pipedProviders: [],

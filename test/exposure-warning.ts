@@ -53,7 +53,12 @@ describe('Warning about a server without security on the internet', function () 
     port = await freeport()
     server = new Server({
       config: {
-        settings: { port, trustProxy: true, interfaces: { plugins: false } }
+        settings: {
+          port,
+          mdns: false,
+          trustProxy: true,
+          interfaces: { plugins: false }
+        }
       }
     })
     await server.start()

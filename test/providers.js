@@ -17,6 +17,7 @@ describe('Providers', (_) => {
       config: {
         settings: {
           port,
+          mdns: false,
           interfaces: {
             plugins: false
           },
