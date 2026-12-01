@@ -31,7 +31,8 @@ type SleepModule = {
 // goes unnoticed. Its own check stays silent and this one, the way it was
 // meant, takes its place. As the library reads the host's addresses, and
 // the interface mDNS goes out on, only when it starts, it restarts too when
-// either changes.
+// either changes. No restart happens while mDNS cannot go out: the library
+// would fail to find its interface and stop advertising for good.
 const SLEEP_CHECK_MS = 60 * 1000
 const SLEEP_FUDGE_MS = 5 * 1000
 const MDNS_ADDRESS = '224.0.0.251'
@@ -112,14 +113,15 @@ function hostAddresses(): string {
     .join(',')
 }
 
-// The address the host sends mDNS from. The library finds it by its own
+// The address the host sends mDNS from, '' when that cannot be told, or
+// undefined when mDNS cannot go out. The library finds it by its own
 // query and advertises that interface's addresses for the hostname.
 // Connecting a UDP socket only asks the routing table; nothing is sent.
-function mdnsSource(): Promise<string> {
+function mdnsSource(): Promise<string | undefined> {
   return new Promise((resolve) => {
     let socket: dgram.Socket | undefined
     let done = false
-    const finish = (address: string) => {
+    const finish = (address: string | undefined) => {
       if (done) return
       done = true
       try {
@@ -134,9 +136,16 @@ function mdnsSource(): Promise<string> {
       socket = udp
       udp.unref()
       udp.once('error', () => finish(''))
-      udp.connect(MDNS_PORT, MDNS_ADDRESS, () => {
+      // A failed connect, which finds no usable route, comes to this
+      // callback rather than as an 'error' event.
+      udp.connect(MDNS_PORT, MDNS_ADDRESS, (error?: Error) => {
+        if (error) {
+          finish(undefined)
+          return
+        }
         try {
-          finish(udp.address().address)
+          const { address } = udp.address()
+          finish(address === '0.0.0.0' ? undefined : address)
         } catch {
           finish('')
         }
@@ -145,11 +154,6 @@ function mdnsSource(): Promise<string> {
       finish('')
     }
   })
-}
-
-async function networkState(): Promise<string> {
-  const addresses = hostAddresses()
-  return `${addresses} from ${await mdnsSource()}`
 }
 
 function patchSleepDetection() {
@@ -175,24 +179,38 @@ function patchSleepDetection() {
 
   let last = Date.now()
   let network: string | undefined
-  void networkState().then((state) => {
-    network = state
-  })
-  setInterval(() => {
-    const now = Date.now()
-    const late = now - last > SLEEP_CHECK_MS + SLEEP_FUDGE_MS
-    last = now
-    if (late) {
-      debug.enabled && debug('Woke from sleep, restarting mDNS')
+  let source = ''
+  let woke = false
+  const check = async () => {
+    const addresses = hostAddresses()
+    const found = await mdnsSource()
+    if (found === undefined) return
+    source = found || source
+    const current = `${addresses} from ${source}`
+    const changed = network !== undefined && current !== network
+    network = current
+    if (woke || changed) {
+      debug.enabled &&
+        debug(
+          woke
+            ? 'Woke from sleep, restarting mDNS'
+            : 'Host network changed, restarting mDNS'
+        )
+      woke = false
       emit('wake')
     }
-    void networkState().then((current) => {
-      if (!late && network !== undefined && current !== network) {
-        debug.enabled && debug('Host network changed, restarting mDNS')
-        emit('wake')
-      }
-      network = current
+  }
+  const runCheck = () =>
+    check().catch((error) => {
+      debug.enabled && debug(`Unable to check the network for mDNS: ${error}`)
     })
+
+  void runCheck()
+  setInterval(() => {
+    const now = Date.now()
+    if (now - last > SLEEP_CHECK_MS + SLEEP_FUDGE_MS) woke = true
+    last = now
+    void runCheck()
   }, SLEEP_CHECK_MS).unref()
 
   sleep.__signalkPatched = true
