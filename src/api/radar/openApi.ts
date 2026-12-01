@@ -20,6 +20,7 @@ export const radarApiDoc = {
       'Furuno, Raymarine, and Garmin radar systems. Provides endpoints for discovering radars, ' +
       'reading and setting control values, and accessing radar data via WebSocket streams.'
   },
+  servers: [{ url: '/signalk/v2/api/vessels/self/radars' }],
   tags: [
     { name: 'Radars', description: 'Radar discovery and capabilities' },
     { name: 'Controls', description: 'Read and modify radar control settings' },
@@ -378,7 +379,7 @@ export const radarApiDoc = {
     }
   },
   paths: {
-    '/signalk/v2/api/vessels/self/radars': {
+    '/': {
       get: {
         tags: ['Radars'],
         summary: 'List all active radars',
@@ -413,7 +414,7 @@ export const radarApiDoc = {
         }
       }
     },
-    '/signalk/v2/api/vessels/self/radars/{radar_id}': {
+    '/{radar_id}': {
       get: {
         tags: ['Radars'],
         summary: 'Get a single radar',
@@ -433,7 +434,7 @@ export const radarApiDoc = {
         }
       }
     },
-    '/signalk/v2/api/vessels/self/radars/interfaces': {
+    '/interfaces': {
       get: {
         tags: ['Configuration'],
         summary: 'List network interfaces',
@@ -475,7 +476,7 @@ export const radarApiDoc = {
         }
       }
     },
-    '/signalk/v2/api/vessels/self/radars/{radar_id}/capabilities': {
+    '/{radar_id}/capabilities': {
       get: {
         tags: ['Radars'],
         summary: 'Get radar capabilities',
@@ -495,7 +496,7 @@ export const radarApiDoc = {
         }
       }
     },
-    '/signalk/v2/api/vessels/self/radars/{radar_id}/controls': {
+    '/{radar_id}/controls': {
       get: {
         tags: ['Controls'],
         summary: 'Get all control values',
@@ -520,7 +521,7 @@ export const radarApiDoc = {
         }
       }
     },
-    '/signalk/v2/api/vessels/self/radars/{radar_id}/controls/{control_id}': {
+    '/{radar_id}/controls/{control_id}': {
       get: {
         tags: ['Controls'],
         summary: 'Get a single control value',
@@ -577,7 +578,7 @@ export const radarApiDoc = {
         }
       }
     },
-    '/signalk/v2/api/vessels/self/radars/{radar_id}/targets': {
+    '/{radar_id}/targets': {
       get: {
         tags: ['Targets'],
         summary: 'Get tracked targets',
@@ -632,7 +633,7 @@ export const radarApiDoc = {
         }
       }
     },
-    '/signalk/v2/api/vessels/self/radars/{radar_id}/targets/{target_id}': {
+    '/{radar_id}/targets/{target_id}': {
       delete: {
         tags: ['Targets'],
         summary: 'Cancel target tracking',
