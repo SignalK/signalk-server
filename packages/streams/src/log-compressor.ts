@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-import { constants as fsConstants, createReadStream, promises as fsp } from 'fs'
+import { constants as fsConstants, promises as fsp } from 'fs'
 import type { FileHandle } from 'fs/promises'
 import path from 'path'
 import { Transform } from 'stream'
@@ -34,14 +34,16 @@ export const STAGING_DIR_PREFIX = '.compress-'
  * The source is renamed out of the way before it is read, into a directory
  * created for this run alone: nothing can reach it by name while the copy runs,
  * and a staging copy left behind by an interrupted run is never replaced. The
- * number of bytes that went into the archive is checked against the source size
- * afterwards, so a writer that opened the file before the rename cannot have
- * its records silently left out of the archive. If anything goes wrong the
- * source is put back without ever overwriting a file that appeared in the
- * meantime, and the archive is dropped, so a failed compression never costs a
- * record. An existing archive is never overwritten either: an hourly name can
- * come round again after a clock correction, and that earlier archive is the
- * only copy of its hour.
+ * source is read through a descriptor this call holds itself, and it stays open
+ * until after the staged name is gone: the number of bytes that went into the
+ * archive is compared with that inode twice, once when the copy ends and once
+ * after removal, and anything a writer that opened the file before the rename
+ * appended is put back under the log name rather than dropped. If the copy
+ * itself went wrong the source is put back without ever overwriting a file that
+ * appeared in the meantime, and the archive is dropped, so a failed compression
+ * never costs a record. An existing archive is never overwritten either: an
+ * hourly name can come round again after a clock correction, and that earlier
+ * archive is the only copy of its hour.
  */
 export async function compressLogFile(filePath: string): Promise<string> {
   const compressedPath = `${filePath}.gz`
@@ -64,6 +66,20 @@ export async function compressLogFile(filePath: string): Promise<string> {
     await restoreSource(stagingPath, filePath, stagingDir)
     throw e
   }
+  // The copy and the size checks read through this handle instead of the path,
+  // so a writer that reaches the inode keeps being visible to the checks even
+  // after the staged name is removed.
+  let source: FileHandle
+  try {
+    source = await fsp.open(stagingPath, 'r')
+  } catch (e) {
+    // Nothing has been read, so the archive this call created is empty and can
+    // go; the source is untouched and goes back under its own name.
+    await claim.close().catch(() => undefined)
+    await fsp.unlink(compressedPath).catch(() => undefined)
+    await restoreSource(stagingPath, filePath, stagingDir)
+    throw e
+  }
   let sourceBytes = 0
   const countBytes = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
@@ -73,16 +89,17 @@ export async function compressLogFile(filePath: string): Promise<string> {
   })
   let failure: unknown
   try {
-    // The handle owns the descriptor: the stream closes it when it finishes or
-    // is destroyed, and the handle records that, so nothing closes it twice.
+    // The handle owns the archive descriptor: the stream closes it when it
+    // finishes or is destroyed, and the handle records that, so nothing closes
+    // it twice.
     await pipeline(
-      createReadStream(stagingPath),
+      source.createReadStream({ autoClose: false }),
       countBytes,
       createGzip(),
       claim.createWriteStream()
     )
-    const source = await fsp.stat(stagingPath)
-    if (source.size !== sourceBytes) {
+    const afterCopy = await fsp.stat(stagingPath)
+    if (afterCopy.size !== sourceBytes) {
       failure = new Error(
         `${stagingPath} grew while it was being compressed, keeping the source`
       )
@@ -91,15 +108,61 @@ export async function compressLogFile(filePath: string): Promise<string> {
     failure = e
   }
   if (failure !== undefined) {
+    // Closed before the source goes back: some filesystems refuse to link or
+    // rename a file that is still open.
+    await source.close().catch(() => undefined)
     // The archive was created by this call, so removing the partial copy
     // cannot touch an earlier one.
     await fsp.unlink(compressedPath).catch(() => undefined)
     await restoreSource(stagingPath, filePath, stagingDir)
     throw failure
   }
-  await fsp.unlink(stagingPath)
+  try {
+    await fsp.unlink(stagingPath)
+    // Without its name the inode is unreachable by anyone else, but appends
+    // that arrived through an already open descriptor — a clock correction
+    // makes the logger reopen an hourly name — are still readable from here.
+    const afterRemoval = await source.stat()
+    if (afterRemoval.size > sourceBytes) {
+      await keepLateRecords(source, sourceBytes, afterRemoval.size, filePath)
+    }
+  } finally {
+    await source.close().catch(() => undefined)
+  }
   await fsp.rmdir(stagingDir).catch(() => undefined)
   return compressedPath
+}
+
+/**
+ * Writes back the records that reached the staged inode after the copy stopped
+ * reading. They are not in the archive and the inode no longer has a name; the
+ * descriptor held by the compression run is the only place they can be read
+ * from, so they are appended under the log name instead of being dropped.
+ */
+async function keepLateRecords(
+  source: FileHandle,
+  from: number,
+  to: number,
+  filePath: string
+): Promise<void> {
+  const late = Buffer.alloc(to - from)
+  let filled = 0
+  while (filled < late.length) {
+    const { bytesRead } = await source.read(
+      late,
+      filled,
+      late.length - filled,
+      from + filled
+    )
+    if (bytesRead === 0) {
+      break
+    }
+    filled += bytesRead
+  }
+  await fsp.appendFile(filePath, late.subarray(0, filled))
+  console.error(
+    `Kept ${filled} bytes appended to ${filePath} after it was archived`
+  )
 }
 
 /**

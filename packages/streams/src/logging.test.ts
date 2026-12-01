@@ -370,6 +370,40 @@ describe('logging', () => {
       }
     })
 
+    it('keeps records appended after the copy read it', async () => {
+      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
+      const content = '1700000000000;N;$GPGLL,4916.45,N\n'
+      const late = '1700000000001;N;$GPGLL,4916.46,N\n'
+      fs.writeFileSync(file, content)
+
+      // A descriptor opened before the rename stands in for the logger reaching
+      // an hourly name again after a clock correction. The write is placed in
+      // the window the size check cannot see: after the copy ended, on the way
+      // to removing the staged name.
+      const writer = await fs.promises.open(file, 'a')
+      const realUnlink = fs.promises.unlink
+      let lateWritten = false
+      fs.promises.unlink = ((p: fs.PathLike) => {
+        if (!lateWritten && String(p).includes(`${path.sep}.compress-`)) {
+          lateWritten = true
+          return writer.write(late).then(() => realUnlink(p))
+        }
+        return realUnlink(p)
+      }) as typeof fs.promises.unlink
+      try {
+        const compressed = await compressLogFile(file)
+
+        expect(gunzipSync(fs.readFileSync(compressed)).toString()).to.equal(
+          content
+        )
+        expect(fs.existsSync(file)).to.equal(true)
+        expect(fs.readFileSync(file, 'utf8')).to.equal(late)
+      } finally {
+        fs.promises.unlink = realUnlink
+        await writer.close()
+      }
+    })
+
     it('leaves no archive behind when the source cannot be read and none existed', async function () {
       if (process.getuid?.() === 0) {
         this.skip()
