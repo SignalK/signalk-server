@@ -1,3 +1,5 @@
+import type { EventEmitter } from 'node:events'
+import * as os from 'node:os'
 import { createDebug } from './debug'
 
 const debug = createDebug('signalk-server:mdns-patch')
@@ -17,6 +19,19 @@ type NetworkInterfaceModule = {
     }
   }
 }
+
+type SleepModule = {
+  sleep?: EventEmitter & { __signalkPatched?: true }
+}
+
+// @astronautlabs/mdns looks for a wake from sleep once a minute, but takes a
+// check that comes on time for one and a late one for none: every
+// advertisement and query restarts about once a minute, and a real wake
+// goes unnoticed. Its own check stays silent and this one, the way it was
+// meant, takes its place. As the library reads the host's addresses only
+// when it starts, it restarts too when they change.
+const SLEEP_CHECK_MS = 60 * 1000
+const SLEEP_FUDGE_MS = 5 * 1000
 
 let patchApplied = false
 let activeConsoleFilterCount = 0
@@ -81,7 +96,61 @@ function uninstallConsoleFilter() {
   }
 }
 
+function hostAddresses(): string {
+  return Object.values(os.networkInterfaces())
+    .flat()
+    .filter(
+      (address): address is os.NetworkInterfaceInfo =>
+        address !== undefined && !address.internal
+    )
+    .map((address) => address.address)
+    .sort()
+    .join(',')
+}
+
+function patchSleepDetection() {
+  let sleepModule: SleepModule
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    sleepModule = require('@astronautlabs/mdns/dist/sleep')
+  } catch (error) {
+    debug.enabled &&
+      debug(`Unable to patch @astronautlabs/mdns sleep detection: ${error}`)
+    return
+  }
+
+  const sleep = sleepModule.sleep
+  if (!sleep || typeof sleep.emit !== 'function' || sleep.__signalkPatched) {
+    return
+  }
+
+  const emit = sleep.emit.bind(sleep)
+  sleep.emit = (event: string | symbol, ...args: unknown[]) =>
+    event === 'wake' ? false : emit(event, ...args)
+
+  let last = Date.now()
+  let addresses = hostAddresses()
+  setInterval(() => {
+    const now = Date.now()
+    const current = hostAddresses()
+    if (now - last > SLEEP_CHECK_MS + SLEEP_FUDGE_MS) {
+      debug.enabled && debug('Woke from sleep, restarting mDNS')
+      emit('wake')
+    } else if (current !== addresses) {
+      debug.enabled && debug('Host addresses changed, restarting mDNS')
+      emit('wake')
+    }
+    last = now
+    addresses = current
+  }, SLEEP_CHECK_MS).unref()
+
+  sleep.__signalkPatched = true
+}
+
 export function patchAstronautLabsMdns() {
+  patchSleepDetection()
+
   if (patchApplied) {
     return
   }
