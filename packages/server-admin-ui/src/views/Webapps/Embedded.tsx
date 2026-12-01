@@ -236,9 +236,7 @@ export default function Embedded() {
   }
 
   return (
-    <div
-      style={{ backgroundColor: 'aliceblue', minHeight: 'calc(100vh - 105px)' }}
-    >
+    <div style={{ height: 'calc(100vh - 105px)' }}>
       <WebappErrorBoundary key={moduleId} webappName={moduleId || 'Unknown'}>
         <Suspense fallback="Loading...">
           {createElement(component, {
