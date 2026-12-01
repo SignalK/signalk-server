@@ -816,16 +816,19 @@ module.exports = (theApp: any) => {
     plugin: PluginInfo,
     location: string,
     configuration: any,
-    restart: (newConfiguration: any) => void
+    restart: (newConfiguration: any) => void,
+    applyDebugSetting = true
   ) {
     debug('Starting plugin %s from %s', plugin.name, location)
     try {
       app.setPluginStatus(plugin.id, null)
 
-      if (plugin.enableDebug) {
-        app.logging.addDebug(plugin.packageName)
-      } else {
-        app.logging.removeDebug(plugin.packageName)
+      if (applyDebugSetting) {
+        if (plugin.enableDebug) {
+          app.logging.addDebug(plugin.packageName)
+        } else {
+          app.logging.removeDebug(plugin.packageName)
+        }
       }
 
       let safeConfiguration = configuration
@@ -1370,7 +1373,14 @@ module.exports = (theApp: any) => {
           console.error(err)
         } else {
           stopPlugin(plugin, 'restart').then(() => {
-            doPluginStart(app, plugin, location, newConfiguration, restart)
+            doPluginStart(
+              app,
+              plugin,
+              location,
+              newConfiguration,
+              restart,
+              false
+            )
             emitPluginsChanged()
           })
         }
@@ -1404,7 +1414,8 @@ module.exports = (theApp: any) => {
         plugin,
         location,
         startupOptions.configuration,
-        restart
+        restart,
+        !app.logging.getDebugSettings().rememberDebug
       )
     }
     plugin.enableLogging = startupOptions.enableLogging
