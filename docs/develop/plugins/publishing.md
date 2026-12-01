@@ -140,7 +140,7 @@ _Example: package.json_
 
 Plugins are installed in the user's `~/.signalk`, a separate npm project from the server. On the first start after a server update the server installs [`@signalk/server-dependencies`](https://www.npmjs.com/package/@signalk/server-dependencies) there at its own version, which moves the shared copies of the Signal K libraries it lists (`@signalk/server-api`, `@signalk/path-metadata`, `@canboat/canboatjs`, `@canboat/ts-pgns` and others) along with the server.
 
-Declare such a library in `peerDependencies` with a range that admits the server's version, such as `"@signalk/server-api": "^2.38.0"`. Your plugin then uses the shared copy and gets newer versions with server updates. A narrower range, or the library in `dependencies` at a range the shared copy does not satisfy, makes npm install a copy of your own that stays at the version it got at install time.
+Declare such a library in `peerDependencies` with a range that admits the server's version, such as `"@signalk/server-api": "^2.38.0"`. Your plugin then uses the shared copy and gets newer versions with server updates. Keep the range wide enough to admit the server's version. A narrower peer range keeps your plugin on an older shared copy, and peer ranges of two plugins that exclude each other can make App Store installs fail. A library in `dependencies` at a range the shared copy does not satisfy gets a copy of your own, which stays at the version it got at install time.
 
 ## Important: Avoid install-time scripts
 
