@@ -338,13 +338,7 @@ export function wrapEmitter(targetEmitter: EventEmitter): WrappedEmitter {
     listener: (...args: any[]) => void,
     prepend = false
   ) {
-    const listenersForEvent = (
-      eventsData[eventName] ??
-      (eventsData[eventName] = { emitters: {}, listeners: {} })
-    ).listeners
-    if (!listenersForEvent[listenerId]) {
-      listenersForEvent[listenerId] = true
-    }
+    noteListener(listenerId, eventName)
     if (!listenersByActorId[listenerId]) {
       listenersByActorId[listenerId] = []
     }
@@ -353,6 +347,16 @@ export function wrapEmitter(targetEmitter: EventEmitter): WrappedEmitter {
       tracked.unshift({ eventName, listener })
     } else {
       tracked.push({ eventName, listener })
+    }
+  }
+
+  function noteListener(listenerId: ListenerId, eventName: EventName) {
+    const listenersForEvent = (
+      eventsData[eventName] ??
+      (eventsData[eventName] = { emitters: {}, listeners: {} })
+    ).listeners
+    if (!listenersForEvent[listenerId]) {
+      listenersForEvent[listenerId] = true
     }
   }
 
@@ -426,8 +430,14 @@ export function wrapEmitter(targetEmitter: EventEmitter): WrappedEmitter {
         ...args
       )
     },
-    addListener: (eventName: EventName, listener: (...args: any[]) => void) =>
-      addListenerWithId('NO_LISTENER_ID' as ListenerId, eventName, listener),
+    // A listener added to the app itself belongs to no actor whose listeners
+    // are removed together, and the app's own removeListener would leave a
+    // tracked one reachable for good.
+    addListener: (eventName: EventName, listener: (...args: any[]) => void) => {
+      const emitter = targetAddListener(eventName, listener)
+      noteListener('NO_LISTENER_ID' as ListenerId, eventName)
+      return emitter
+    },
 
     bindMethodsById: (actorId: EventsActorId) => {
       const addListener = (
