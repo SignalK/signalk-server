@@ -417,3 +417,113 @@ describe('patchAstronautLabsMdns sleep detection', () => {
     expect(wakes()).to.equal(1)
   })
 })
+
+describe('patchAstronautLabsMdns probing', () => {
+  const originalLoad = Module._load
+  const sleepRequest = '@astronautlabs/mdns/dist/sleep'
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { Responder } = require('@astronautlabs/mdns/dist/Responder') as {
+    Responder: new (
+      intf: unknown,
+      records: unknown[],
+      bridgeable: unknown[]
+    ) => EventEmitter &
+      Record<string, unknown> & {
+        start: () => void
+        stop: () => void
+      }
+  }
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { ARecord } = require('@astronautlabs/mdns/dist/ResourceRecord') as {
+    ARecord: new (fields: { name: string; address: string }) => unknown
+  }
+  const hadOwnTransition = Object.prototype.hasOwnProperty.call(
+    Responder.prototype,
+    'transition'
+  )
+  const ownTransition = (Responder.prototype as Record<string, unknown>)
+    .transition
+
+  afterEach(() => {
+    Module._load = originalLoad
+    delete require.cache[helperModulePath]
+    if (hadOwnTransition) {
+      ;(Responder.prototype as Record<string, unknown>).transition =
+        ownTransition
+    } else {
+      delete (Responder.prototype as Record<string, unknown>).transition
+    }
+  })
+
+  function patch() {
+    // No sleep check: it is not what these tests are about.
+    Module._load = ((request, parent, isMain) =>
+      request === sleepRequest
+        ? {}
+        : originalLoad(request, parent, isMain)) as LoadFn
+    delete require.cache[helperModulePath]
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { patchAstronautLabsMdns } = require('../dist/mdnsPatch.js') as {
+      patchAstronautLabsMdns: () => void
+    }
+    patchAstronautLabsMdns()
+    patchAstronautLabsMdns()
+  }
+
+  // A responder for a hostname on an interface whose cache has the hostname
+  // or not, and whose probe finds no conflict.
+  function hostnameResponder(cached: boolean) {
+    const intf = Object.assign(new EventEmitter(), {
+      cache: { has: () => cached, hasConflictWith: () => false }
+    })
+    const responder = new Responder(
+      intf,
+      [new ARecord({ name: 'host.local.', address: '192.168.0.10' })],
+      []
+    )
+    responder.createProbe = () => {
+      const handlers: Record<string, (early: boolean) => void> = {}
+      const probe = {
+        add: () => probe,
+        bridgeable: () => probe,
+        once: (event: string, handler: (early: boolean) => void) => {
+          handlers[event] = handler
+          return probe
+        },
+        start: () => process.nextTick(() => handlers.complete(false))
+      }
+      return probe
+    }
+    responder.createMulticastResponse = () => {
+      const response = {
+        add: () => response,
+        repeat: () => response,
+        start: () => undefined
+      }
+      return response
+    }
+    let completed = 0
+    responder.on('probingComplete', () => completed++)
+    return { responder, completed: () => completed }
+  }
+
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+  it('reports a finished probe after probing in full', async () => {
+    patch()
+    const { responder, completed } = hostnameResponder(false)
+    responder.start()
+    await settle()
+    expect(completed()).to.equal(1)
+    responder.stop()
+  })
+
+  it('reports a probe skipped for cached records once', async () => {
+    patch()
+    const { responder, completed } = hostnameResponder(true)
+    responder.start()
+    await settle()
+    expect(completed()).to.equal(1)
+    responder.stop()
+  })
+})

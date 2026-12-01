@@ -25,6 +25,16 @@ type SleepModule = {
   sleep?: EventEmitter & { __signalkPatched?: true }
 }
 
+type Responder = EventEmitter & { state: string }
+
+type Transition = (this: Responder, to: string, ...args: unknown[]) => void
+
+type ResponderModule = {
+  Responder?: {
+    prototype?: { transition?: Transition & { __signalkPatched?: true } }
+  }
+}
+
 // @astronautlabs/mdns looks for a wake from sleep once a minute, but takes a
 // check that comes on time for one and a late one for none: every
 // advertisement and query restarts about once a minute, and a real wake
@@ -222,7 +232,50 @@ function patchSleepDetection() {
   sleep.__signalkPatched = true
 }
 
+// The library's responders report a finished probe only when they skip it
+// for records they have cached; dnssd, which the library ports, reports a
+// full probe as well. An advertisement starts its service once its hostname
+// is probed, so on a fresh start, with nothing cached, it would announce the
+// hostname alone.
+function patchProbingComplete() {
+  let responderModule: ResponderModule
+
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    responderModule = require('@astronautlabs/mdns/dist/Responder')
+  } catch (error) {
+    debug.enabled &&
+      debug(`Unable to patch @astronautlabs/mdns Responder: ${error}`)
+    return
+  }
+
+  const prototype = responderModule.Responder?.prototype
+  const transition = prototype?.transition
+  if (
+    !prototype ||
+    typeof transition !== 'function' ||
+    transition.__signalkPatched
+  ) {
+    return
+  }
+
+  const patched: Transition & { __signalkPatched?: true } = function (
+    this: Responder,
+    to: string,
+    ...args: unknown[]
+  ) {
+    transition.call(this, to, ...args)
+    // A skipped probe, which enters with a truthy argument, reports itself.
+    if (to === 'responding' && !args[0] && this.state === 'responding') {
+      this.emit('probingComplete')
+    }
+  }
+  patched.__signalkPatched = true
+  prototype.transition = patched
+}
+
 export function patchAstronautLabsMdns() {
+  patchProbingComplete()
   patchSleepDetection()
 
   if (patchApplied) {
