@@ -11,7 +11,7 @@ import Meta, {
   Zones
 } from './Meta'
 import type { PresetDetails, UnitDefinitions } from '../../utils/unitConversion'
-import type { ComponentProps } from 'react'
+import { useState, type ComponentProps } from 'react'
 
 type ZoneValue = ComponentProps<typeof Zones>['zones'][number]
 
@@ -239,6 +239,69 @@ const renderZones = (targetUnit?: string, zones: ZoneValue[] = []) =>
   )
 
 describe('Zones', () => {
+  it.each([
+    ['lower', 'm/s'],
+    ['upper', 'm/s'],
+    ['lower', 'kn'],
+    ['upper', 'kn']
+  ] as const)(
+    'allows clearing and replacing the %s threshold in %s without saving zero',
+    (boundary, targetUnit) => {
+      const updates = vi.fn()
+      const Editor = () => {
+        const [zones, setZones] = useState<ZoneValue[]>([
+          { lower: 10, upper: 20, state: 'alarm', message: 'High speed' }
+        ])
+        return (
+          <Zones
+            zones={zones}
+            isEditing={true}
+            setZones={(next) => {
+              updates(next)
+              setZones(next)
+            }}
+            idPrefix="test"
+            category="speed"
+            siUnit="m/s"
+            targetUnit={targetUnit}
+            unitDefinitions={DEFINITIONS}
+            presetDetails={PRESET}
+          />
+        )
+      }
+      const { container } = render(<Editor />)
+      const input = container.querySelector<HTMLInputElement>(
+        `input[id$="-${boundary}"]`
+      )!
+      fireEvent.focus(input)
+      fireEvent.change(input, { target: { value: '' } })
+      expect(input).toHaveValue(null)
+      expect(updates).not.toHaveBeenCalled()
+      fireEvent.change(input, { target: { value: '15' } })
+      expect(input).toHaveValue(15)
+      expect(updates.mock.lastCall![0][0][boundary]).to.be.closeTo(
+        targetUnit === 'kn' ? 15 * 0.514444 : 15,
+        0.000001
+      )
+      fireEvent.blur(input)
+      expect(Number(input.value)).to.be.closeTo(15, 0.0001)
+    }
+  )
+
+  it('restores the unchanged threshold when leaving an empty field', () => {
+    const { container } = renderZones('m/s', [
+      { lower: 10, upper: 20, state: 'alarm', message: 'High speed' }
+    ])
+    const input = container.querySelector<HTMLInputElement>(
+      'input[id$="-lower"]'
+    )!
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: '' } })
+    expect(input).toHaveValue(null)
+    fireEvent.blur(input)
+    expect(input).toHaveValue(10)
+  })
+
   it('edits thresholds in the path-specific override unit', () => {
     renderZones('m/s')
     expect(screen.getByLabelText('Zone unit')).toHaveValue('m/s')
