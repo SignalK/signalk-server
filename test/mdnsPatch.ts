@@ -174,6 +174,8 @@ describe('patchAstronautLabsMdns sleep detection', () => {
   // 'prohibited', or 'broken' for a socket that fails before it asks.
   let route = '192.168.0.10'
   let address = '192.168.0.10'
+  let wired = 'eth0'
+  let idle: Record<string, unknown[]> = {}
   let opened = 0
   let closed = 0
   let interval: ReturnType<typeof setInterval> | undefined
@@ -181,12 +183,15 @@ describe('patchAstronautLabsMdns sleep detection', () => {
   beforeEach(() => {
     route = '192.168.0.10'
     address = '192.168.0.10'
+    wired = 'eth0'
+    idle = {}
     opened = 0
     closed = 0
     os.networkInterfaces = () => ({
-      eth0: [{ address, internal: false }],
+      [wired]: [{ address, internal: false }],
       wlan0: [{ address: '10.0.0.5', internal: false }],
-      lo: [{ address: '127.0.0.1', internal: true }]
+      lo: [{ address: '127.0.0.1', internal: true }],
+      ...idle
     })
     dgram.createSocket = () => {
       opened++
@@ -310,6 +315,25 @@ describe('patchAstronautLabsMdns sleep detection', () => {
     expect(wakes()).to.equal(1)
     await tick()
     expect(wakes()).to.equal(1)
+  })
+
+  it('reports a wake when an address moves to another interface', async () => {
+    const { tick, wakes } = await patchedSleep()
+    await tick()
+    expect(wakes()).to.equal(0)
+    // eth0 joins a bridge, which takes over its address.
+    wired = 'br0'
+    await tick()
+    expect(wakes()).to.equal(1)
+  })
+
+  it('reports no wake when an interface without addresses comes or goes', async () => {
+    const { tick, wakes } = await patchedSleep()
+    idle = { docker0: [], lo1: [{ address: '::1', internal: true }] }
+    await tick()
+    idle = {}
+    await tick()
+    expect(wakes()).to.equal(0)
   })
 
   it('reports a wake when mDNS goes out on another interface', async () => {

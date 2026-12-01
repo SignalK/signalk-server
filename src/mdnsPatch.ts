@@ -101,16 +101,22 @@ function uninstallConsoleFilter() {
   }
 }
 
+// Each interface with its addresses, as the library advertises one
+// interface's addresses for the hostname.
 function hostAddresses(): string {
-  return Object.values(os.networkInterfaces())
-    .flat()
-    .filter(
-      (address): address is os.NetworkInterfaceInfo =>
-        address !== undefined && !address.internal
-    )
-    .map((address) => address.address)
+  return Object.entries(os.networkInterfaces())
+    .map(([name, addresses = []]) => ({
+      name,
+      addresses: addresses
+        .filter((address) => !address.internal)
+        .map((address) => address.address)
+        .sort()
+        .join(',')
+    }))
+    .filter(({ addresses }) => addresses !== '')
+    .map(({ name, addresses }) => `${name}=${addresses}`)
     .sort()
-    .join(',')
+    .join(' ')
 }
 
 // The address the host sends mDNS from, '' when that cannot be told, or
