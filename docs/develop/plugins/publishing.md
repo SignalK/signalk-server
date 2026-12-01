@@ -136,6 +136,12 @@ _Example: package.json_
 }
 ```
 
+## Signal K libraries your plugin uses
+
+Plugins are installed in the user's `~/.signalk`, a separate npm project from the server. On the first start after a server update the server installs [`@signalk/server-dependencies`](https://www.npmjs.com/package/@signalk/server-dependencies) there at its own version, which moves the shared copies of the Signal K libraries it lists (`@signalk/server-api`, `@signalk/path-metadata`, `@canboat/canboatjs`, `@canboat/ts-pgns` and others) along with the server.
+
+Declare such a library in `peerDependencies` with a range that admits the server's version, such as `"@signalk/server-api": "^2.38.0"`. Your plugin then uses the shared copy and gets newer versions with server updates. A narrower range, or the library in `dependencies` at a range the shared copy does not satisfy, makes npm install a copy of your own that stays at the version it got at install time.
+
 ## Important: Avoid install-time scripts
 
 For security reasons, the Signal K AppStore does not execute install-time lifecycle scripts when installing plugins — `preinstall`, `install`, and `postinstall` scripts in your plugin's `package.json` will not run when users install through the App Store.

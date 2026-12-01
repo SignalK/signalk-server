@@ -56,8 +56,14 @@ const {
   installModule,
   removeModule,
   stopBeforeRemove,
-  getPluginDataSize
+  getPluginDataSize,
+  installServerDependencies
 } = require('../modules')
+const {
+  bundledServerDependenciesVersion,
+  installedServerDependenciesVersion,
+  hasInstalledApps
+} = require('../plugin-dependencies')
 const {
   isTheServerModule,
   findModulesWithKeyword,
@@ -121,6 +127,12 @@ const INSTALLED_DETAIL_REFRESH_CONCURRENCY = 2
 // Entries assembled between two yields to the event loop in the store list.
 const ENTRIES_PER_YIELD = 100
 
+// Config directories this process has already brought in step with the
+// server. The server version cannot change without a new process, so a server
+// reload, which restarts the App Store while npm work of the previous App
+// Store may still be running, never installs them again.
+const librariesCheckedFor = new Set()
+
 module.exports = function (app) {
   let appStoreEventsBuilt = 0
   let appStoreEventSent = 0
@@ -166,6 +178,7 @@ module.exports = function (app) {
   }
 
   return {
+    updatePluginLibrariesAfterServerUpdate,
     start: function () {
       app.post(
         [
@@ -1779,6 +1792,69 @@ module.exports = function (app) {
     return npm || null
   }
 
+  function startNextQueued() {
+    if (!moduleInstallQueue.length) {
+      return
+    }
+    const next = moduleInstallQueue.splice(0, 1)[0]
+    if (next.serverDependencies) {
+      installServerDependenciesNow(next.serverDependencies)
+    } else if (next.isRemove) {
+      removeSKModule(next.name, next.deleteData)
+    } else {
+      installSKModule(next.name, next.version)
+    }
+  }
+
+  // Runs in the install queue, as it changes the same node_modules an App
+  // Store install does. Plugins already running keep the copies they loaded.
+  function installServerDependenciesNow(version) {
+    moduleInstalling = { output: [], isServerDependencies: true }
+    console.log(
+      `Installing @signalk/server-dependencies@${version} for plugins`
+    )
+    installServerDependencies(
+      app.config,
+      version,
+      (output) => debug.enabled && debug(`npm: ${output}`),
+      (output) => debug.enabled && debug(`npm: ${output}`),
+      (code) => {
+        moduleInstalling = undefined
+        if (code === 0) {
+          console.log(
+            'Plugin libraries follow the server now; plugins load them at the next restart'
+          )
+        } else {
+          console.error(
+            `Installing @signalk/server-dependencies failed (npm exit code ${code}); retrying at the next start`
+          )
+        }
+        startNextQueued()
+      }
+    )
+  }
+
+  function updatePluginLibrariesAfterServerUpdate() {
+    const { configPath, appPath } = app.config
+    if (configPath === appPath || librariesCheckedFor.has(configPath)) {
+      return
+    }
+    librariesCheckedFor.add(configPath)
+    const version = bundledServerDependenciesVersion()
+    if (
+      !version ||
+      version === installedServerDependenciesVersion(configPath) ||
+      !hasInstalledApps(configPath)
+    ) {
+      return
+    }
+    if (moduleInstalling) {
+      moduleInstallQueue.push({ serverDependencies: version })
+    } else {
+      installServerDependenciesNow(version)
+    }
+  }
+
   // The admin UI shows the last event it receives. Builds can finish out of
   // order, so one older than the last sent stays unsent.
   function sendAppStoreChangedEvent() {
@@ -1884,14 +1960,7 @@ module.exports = function (app) {
         delete app.providerStatus[pluginId]
       }
 
-      if (moduleInstallQueue.length) {
-        const next = moduleInstallQueue.splice(0, 1)[0]
-        if (next.isRemove) {
-          removeSKModule(next.name, next.deleteData)
-        } else {
-          installSKModule(next.name, next.version)
-        }
-      }
+      startNextQueued()
 
       evicted.then(sendAppStoreChangedEvent)
     }
