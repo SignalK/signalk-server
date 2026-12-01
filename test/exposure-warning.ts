@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import WebSocket from 'ws'
 import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
+import { serverTestConfigDirectory } from './servertestutilities'
 import { isInternetAddress, subnetsOf } from '../src/internetAddress'
 import { EXPOSURE_STATUS_ID } from '../src/exposureWarning'
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -74,6 +75,8 @@ describe('Warning about a server without security on the internet', function () 
 
   beforeEach(async function () {
     this.timeout(SERVER_START_TIMEOUT)
+    // Otherwise the server reads and writes the host's own ~/.signalk.
+    process.env.SIGNALK_NODE_CONFIG_DIR = serverTestConfigDirectory()
     port = await freeport()
     server = new Server({
       config: {
