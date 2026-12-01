@@ -404,6 +404,89 @@ describe('logging', () => {
       }
     })
 
+    it('picks up a record that lands while the last one is being placed', async () => {
+      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
+      const content = '1700000000000;N;$GPGLL,4916.45,N\n'
+      const first = '1700000000001;N;$GPGLL,4916.46,N\n'
+      const second = '1700000000002;N;$GPGLL,4916.47,N\n'
+      fs.writeFileSync(file, content)
+
+      const writer = await fs.promises.open(file, 'a')
+      const realAppend = fs.promises.appendFile
+      const realUnlink = fs.promises.unlink
+      let lateWritten = false
+      let secondWritten = false
+      fs.promises.unlink = ((p: fs.PathLike) => {
+        if (!lateWritten && String(p).includes(`${path.sep}.compress-`)) {
+          lateWritten = true
+          return writer.write(first).then(() => realUnlink(p))
+        }
+        return realUnlink(p)
+      }) as typeof fs.promises.unlink
+      // The second record arrives after the size snapshot that saw the first,
+      // i.e. inside the window a single check cannot cover.
+      fs.promises.appendFile = ((p: fs.PathLike, data: unknown) => {
+        if (!secondWritten) {
+          secondWritten = true
+          return writer.write(second).then(() => realAppend(p, data as never))
+        }
+        return realAppend(p, data as never)
+      }) as typeof fs.promises.appendFile
+      try {
+        const compressed = await compressLogFile(file)
+
+        expect(gunzipSync(fs.readFileSync(compressed)).toString()).to.equal(
+          content
+        )
+        expect(fs.readFileSync(file, 'utf8')).to.equal(first + second)
+      } finally {
+        fs.promises.unlink = realUnlink
+        fs.promises.appendFile = realAppend
+        await writer.close()
+      }
+    })
+
+    it('keeps late records in a file of their own when they cannot be placed', async () => {
+      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
+      const content = '1700000000000;N;$GPGLL,4916.45,N\n'
+      const late = '1700000000001;N;$GPGLL,4916.46,N\n'
+      fs.writeFileSync(file, content)
+
+      const writer = await fs.promises.open(file, 'a')
+      const realAppend = fs.promises.appendFile
+      const realUnlink = fs.promises.unlink
+      let lateWritten = false
+      fs.promises.unlink = ((p: fs.PathLike) => {
+        if (!lateWritten && String(p).includes(`${path.sep}.compress-`)) {
+          lateWritten = true
+          return writer.write(late).then(() => realUnlink(p))
+        }
+        return realUnlink(p)
+      }) as typeof fs.promises.unlink
+      // The log name is not appendable any more; the records must survive
+      // somewhere, because the descriptor holding them is about to close.
+      fs.promises.appendFile = (() =>
+        Promise.reject(
+          Object.assign(new Error('denied'), { code: 'EACCES' })
+        )) as typeof fs.promises.appendFile
+      try {
+        const compressed = await compressLogFile(file)
+
+        expect(gunzipSync(fs.readFileSync(compressed)).toString()).to.equal(
+          content
+        )
+        const kept = fs.readdirSync(tmpDir).filter((n) => n.includes('.late-'))
+        expect(kept).to.have.length(1)
+        expect(fs.readFileSync(path.join(tmpDir, kept[0]!), 'utf8')).to.equal(
+          late
+        )
+      } finally {
+        fs.promises.unlink = realUnlink
+        fs.promises.appendFile = realAppend
+        await writer.close()
+      }
+    })
+
     it('leaves no archive behind when the source cannot be read and none existed', async function () {
       if (process.getuid?.() === 0) {
         this.skip()

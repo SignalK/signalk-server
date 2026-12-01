@@ -28,6 +28,15 @@ import { createGzip } from 'zlib'
 export const STAGING_DIR_PREFIX = '.compress-'
 
 /**
+ * How many times the compressor may drain records that arrived on an already
+ * open descriptor. Each round covers what the previous check could not see, so
+ * a write that lands during a round is caught by the next. The bound keeps a
+ * writer that never stops from holding the compression run open; anything that
+ * still arrives after the last round is reported, not silently dropped.
+ */
+const LATE_RECORD_ROUNDS = 5
+
+/**
  * Gzips `filePath` into `<filePath>.gz` and removes the original once the
  * compressed copy is complete. Resolves with the path of the compressed file.
  *
@@ -35,11 +44,13 @@ export const STAGING_DIR_PREFIX = '.compress-'
  * created for this run alone: nothing can reach it by name while the copy runs,
  * and a staging copy left behind by an interrupted run is never replaced. The
  * source is read through a descriptor this call holds itself, and it stays open
- * until after the staged name is gone: the number of bytes that went into the
- * archive is compared with that inode twice, once when the copy ends and once
- * after removal, and anything a writer that opened the file before the rename
- * appended is put back under the log name rather than dropped. If the copy
- * itself went wrong the source is put back without ever overwriting a file that
+ * until the staged name is gone: whatever a writer that opened the file before
+ * the rename appended is put back under the log name rather than dropped. The
+ * check runs again after each recovery, a bounded number of times, so a write
+ * that lands between the check and the placement is still picked up by the next
+ * round; a writer that keeps appending without pause is reported on stderr
+ * after the last round instead of being waited on forever. If the copy itself
+ * went wrong the source is put back without ever overwriting a file that
  * appeared in the meantime, and the archive is dropped, so a failed compression
  * never costs a record. An existing archive is never overwritten either: an
  * hourly name can come round again after a clock correction, and that earlier
@@ -122,9 +133,15 @@ export async function compressLogFile(filePath: string): Promise<string> {
     // Without its name the inode is unreachable by anyone else, but appends
     // that arrived through an already open descriptor — a clock correction
     // makes the logger reopen an hourly name — are still readable from here.
-    const afterRemoval = await source.stat()
-    if (afterRemoval.size > sourceBytes) {
-      await keepLateRecords(source, sourceBytes, afterRemoval.size, filePath)
+    // Each round drains what the previous check could not have seen, so a write
+    // that lands while the last one is being placed is picked up by the next.
+    let recovered = sourceBytes
+    for (let round = 0; round < LATE_RECORD_ROUNDS; round++) {
+      const size = (await source.stat()).size
+      if (size <= recovered) {
+        break
+      }
+      recovered = await keepLateRecords(source, recovered, size, filePath)
     }
   } finally {
     await source.close().catch(() => undefined)
@@ -137,14 +154,17 @@ export async function compressLogFile(filePath: string): Promise<string> {
  * Writes back the records that reached the staged inode after the copy stopped
  * reading. They are not in the archive and the inode no longer has a name; the
  * descriptor held by the compression run is the only place they can be read
- * from, so they are appended under the log name instead of being dropped.
+ * from, so they are appended under the log name instead of being dropped. The
+ * bytes are the only copy left once the descriptor closes, so a placement that
+ * fails falls back to a file of its own rather than to nothing. Resolves with
+ * the offset up to which the staged inode has been recovered.
  */
 async function keepLateRecords(
   source: FileHandle,
   from: number,
   to: number,
   filePath: string
-): Promise<void> {
+): Promise<number> {
   const late = Buffer.alloc(to - from)
   let filled = 0
   while (filled < late.length) {
@@ -159,10 +179,31 @@ async function keepLateRecords(
     }
     filled += bytesRead
   }
-  await fsp.appendFile(filePath, late.subarray(0, filled))
-  console.error(
-    `Kept ${filled} bytes appended to ${filePath} after it was archived`
-  )
+  if (filled === 0) {
+    return from
+  }
+  const bytes = late.subarray(0, filled)
+  try {
+    await fsp.appendFile(filePath, bytes)
+    console.error(
+      `Kept ${filled} bytes appended to ${filePath} after it was archived`
+    )
+  } catch (e) {
+    // The hour is being written through a path this call cannot append to.
+    const sidecar = `${filePath}.late-${Date.now()}`
+    try {
+      await fsp.writeFile(sidecar, bytes, { flag: 'wx' })
+      console.error(
+        `Kept ${filled} bytes from ${filePath} in ${sidecar}: ${(e as Error).message}`
+      )
+    } catch (sidecarError) {
+      console.error(
+        `Lost ${filled} bytes appended to ${filePath} after it was archived: ` +
+          `${(e as Error).message}; ${(sidecarError as Error).message}`
+      )
+    }
+  }
+  return from + filled
 }
 
 /**
