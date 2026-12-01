@@ -829,6 +829,9 @@ class Server {
           )
           app.started = true
           app.stalenessEnforcer?.start()
+          // After plugins have loaded, so npm does not rewrite files they
+          // are still reading.
+          app.interfaces.appstore?.updatePluginLibrariesAfterServerUpdate?.()
           resolve(self)
         })
         const secondaryPort = getSecondaryPort(app)
