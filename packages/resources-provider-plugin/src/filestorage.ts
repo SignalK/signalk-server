@@ -1,10 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomBytes } from 'crypto'
 import { constants } from 'fs'
 import {
   access,
+  chmod,
   mkdir,
   readdir,
   readFile,
+  rename,
   stat,
   unlink,
   writeFile
@@ -25,6 +28,72 @@ export const isSafeCollectionName = (name: unknown): name is string =>
   name !== '.' &&
   name !== '..' &&
   !/[/\\\0]/.test(name)
+
+// A resource is written in full to its own file in TMP_DIR and renamed over
+// the stored file, so readers see the old or the new contents, never a part
+// of them, and a process stopped mid-write leaves the stored file as it was.
+// TMP_DIR sits inside the collection's directory, so the rename stays on one
+// file system and the directory's permissions cover the written data.
+// Listings read only files, so they pass over it, and no resource may take
+// its name.
+const TMP_DIR = '.tmp'
+const TMP_NAME_BYTES = 6
+const PERMISSION_BITS = 0o777
+
+async function replaceFile(file: string, data: string): Promise<void> {
+  const tmpDir = path.join(path.dirname(file), TMP_DIR)
+  // Not recursive: a collection directory that has gone, such as an
+  // unmounted drive, fails the write instead of being created anew.
+  await mkdir(tmpDir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error
+  })
+  const tmp = path.join(tmpDir, randomBytes(TMP_NAME_BYTES).toString('hex'))
+  try {
+    // The replacement takes the stored file's permissions, which may have
+    // been restricted on purpose. It is always created anew with them, so
+    // the new contents are never more readable than the old, and they are
+    // set again because the umask may have narrowed them.
+    const stored = await stat(file).catch(() => undefined)
+    const mode = stored && stored.mode & PERMISSION_BITS
+    await writeFile(tmp, data, { mode, flag: 'wx' })
+    if (mode !== undefined) {
+      await chmod(tmp, mode)
+    }
+    await rename(tmp, file)
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined)
+    // A file in place of TMP_DIR, a resource stored under that name before
+    // it was refused, leaves no room for temporary files, so its collection
+    // is written in place.
+    const tmpIsFile = await stat(tmpDir).then(
+      (stats) => stats.isFile(),
+      () => false
+    )
+    if (tmpIsFile) {
+      await writeFile(file, data)
+      return
+    }
+    throw error
+  }
+}
+
+// Writes and deletes of one file run in call order, so a slower earlier
+// write can never rename older contents over a newer write or a delete.
+// The stored promise never rejects; each caller sees only its own failure.
+const fileChanges = new Map<string, Promise<void>>()
+
+function inCallOrder(file: string, change: () => Promise<void>): Promise<void> {
+  const run = (fileChanges.get(file) ?? Promise.resolve()).then(change)
+  const settled: Promise<void> = run
+    .catch(() => undefined)
+    .then(() => {
+      if (fileChanges.get(file) === settled) {
+        fileChanges.delete(file)
+      }
+    })
+  fileChanges.set(file, settled)
+  return run
+}
 
 // File Resource Store Class
 export class FileStore implements IResourceStore {
@@ -121,11 +190,15 @@ export class FileStore implements IResourceStore {
   }
 
   // resolve the file for a resource id, refusing ids that would escape the
-  // resource type's directory
+  // resource type's directory or name its TMP_DIR, in any case, as file
+  // systems may ignore case
   private resourceFile(type: string, id: string): string {
     const dir = path.resolve(this.resources[type].path)
     const file = path.resolve(dir, id)
-    if (path.dirname(file) !== dir) {
+    if (
+      path.dirname(file) !== dir ||
+      path.basename(file).toLowerCase() === TMP_DIR
+    ) {
       throw new Error(`Invalid resource id ${type} ${id}`)
     }
     return file
@@ -194,6 +267,11 @@ export class FileStore implements IResourceStore {
           this.debug(`${files[f].name} is not a File => ignore.`)
           continue
         }
+        // A file named TMP_DIR cannot be read or deleted as a resource, so it
+        // is not offered as one.
+        if (files[f].name.toLowerCase() === TMP_DIR) {
+          continue
+        }
         if (count >= fcount) {
           break
         }
@@ -248,7 +326,7 @@ export class FileStore implements IResourceStore {
     if (r.value === null) {
       // delete file
       try {
-        await unlink(p)
+        await inCallOrder(p, () => unlink(p))
         this.debug(`** DELETED: ${r.type} entry ${fname} **`)
         return
       } catch (error) {
@@ -259,7 +337,8 @@ export class FileStore implements IResourceStore {
     } else {
       // add / update file
       try {
-        await writeFile(p, JSON.stringify(r.value))
+        const data = JSON.stringify(r.value)
+        await inCallOrder(p, () => replaceFile(p, data))
         this.debug(`** ${r.type} written to ${fname} **`)
         return
       } catch (error) {
