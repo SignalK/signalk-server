@@ -530,6 +530,55 @@ export function runNpm(
   })
 }
 
+// Installs @signalk/server-dependencies at the server's version in the config
+// directory. Saved exact, so a later plugin install keeps it there; npm then
+// moves every copy of its libraries that plugins share along with it.
+export function installServerDependencies(
+  config: Config,
+  version: string,
+  onData: (output: any) => any,
+  onErr: (err: Error) => any,
+  onClose: (code: number) => any
+) {
+  if (!semver.valid(version)) {
+    onErr(new Error('Invalid version: ' + version))
+    onClose(-1)
+    return
+  }
+  const opts = {
+    cwd: config.configPath,
+    shell: process.platform === 'win32'
+  }
+  // A failed spawn emits both 'error' and 'close'; the caller advances the
+  // install queue on completion, so it must complete only once.
+  let completed = false
+  const complete = (code: number) => {
+    if (!completed) {
+      completed = true
+      onClose(code)
+    }
+  }
+  const npm = spawn(
+    process.platform === 'win32' ? 'npm.cmd' : 'npm',
+    [
+      'install',
+      '--save',
+      '--save-exact',
+      '--ignore-scripts',
+      '--',
+      `@signalk/server-dependencies@${version}`
+    ],
+    opts
+  )
+  npm.stdout.on('data', onData)
+  npm.stderr.on('data', onErr)
+  npm.on('close', complete)
+  npm.on('error', (err: Error) => {
+    onErr(err)
+    complete(-1)
+  })
+}
+
 function isTheServerModule(moduleName: string, config: Config) {
   return moduleName === config.name
 }
@@ -852,6 +901,7 @@ module.exports = {
   restoreModules,
   importOrRequire,
   runNpm,
+  installServerDependencies,
   getPluginDataSize,
   resetModuleCaches
 }
