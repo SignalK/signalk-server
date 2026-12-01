@@ -89,6 +89,8 @@ import { ICallback } from './types'
 import { ServerApp, SignalKMessageHub, WithConfig } from './app'
 import { wildcardMatcher } from './wildcard'
 
+const MAX_RATE_LIMIT_WINDOW_MS = 2 ** 31 - 1
+
 const debug = createDebug('signalk-server:tokensecurity')
 
 // Callers hand over a null path, an undefined source or a source object;
@@ -746,7 +748,13 @@ function tokenSecurityFactory(
 
       const key = part.slice(0, eqIndex).trim().toLowerCase()
       const value = part.slice(eqIndex + 1).trim()
-      const parsed = Number.parseInt(value, 10)
+      const parsed = Number(value)
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) continue
+      if (
+        (key === 'windowms' || key === 'window') &&
+        parsed > MAX_RATE_LIMIT_WINDOW_MS
+      )
+        continue
 
       if ((key === 'windowms' || key === 'window') && Number.isFinite(parsed)) {
         loginWindowMs = parsed
