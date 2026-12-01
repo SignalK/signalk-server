@@ -1131,16 +1131,23 @@ describe('Course Api', () => {
     )
     const getResource = courseApi.resourcesApi.getResource
     let releaseLookup: () => void = () => undefined
-    courseApi.resourcesApi.getResource = () =>
-      new Promise((resolve) => {
-        releaseLookup = () =>
-          resolve({
-            feature: {
-              type: 'Feature',
-              geometry: { type: 'Point', coordinates: [24.9384, 60.1699] }
-            }
-          })
-      })
+    const lookupReleased = new Promise<void>((release) => {
+      releaseLookup = release
+    })
+    let lookupStarted: () => void = () => undefined
+    const lookupEntered = new Promise<void>((entered) => {
+      lookupStarted = entered
+    })
+    courseApi.resourcesApi.getResource = async () => {
+      lookupStarted()
+      await lookupReleased
+      return {
+        feature: {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [24.9384, 60.1699] }
+        }
+      }
+    }
     let restored: Promise<void> = Promise.resolve()
     const settingWaits = new Promise<void>((waiting) => {
       Object.defineProperty(courseApi, 'restored', {
@@ -1160,6 +1167,7 @@ describe('Course Api', () => {
       value: 'perpendicular'
     })
     await settingWaits
+    await lookupEntered
     releaseLookup()
     await put.then((response) => response.status.should.equal(200))
 
