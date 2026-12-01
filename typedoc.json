@@ -54,6 +54,7 @@
     "packages/course-provider-plugin",
     "packages/server-admin-ui",
     "packages/server-admin-ui-dependencies",
+    "packages/server-dependencies",
     "packages/streams",
     "packages/typedoc-theme"
   ],
