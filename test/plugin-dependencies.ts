@@ -40,13 +40,23 @@ describe('@signalk/server-dependencies', () => {
     )
   })
 
-  it('declares the server’s own range for each library the server depends on', () => {
+  // Where the server takes each shared library's range from: its own
+  // dependencies, then the workspace or library that pulls the library in.
+  const rangeSources = [
+    serverPackage,
+    readJson(path.join(repoRoot, 'packages/streams/package.json')),
+    readJson(
+      path.join(repoRoot, 'node_modules/@canboat/canboatjs/package.json')
+    )
+  ]
+
+  it('declares the server’s own range for each library', () => {
     for (const [name, range] of Object.entries(
       dependenciesPackage.dependencies
     )) {
-      if (serverPackage.dependencies[name]) {
-        expect(range, name).to.equal(serverPackage.dependencies[name])
-      }
+      const source = rangeSources.find((pkg) => pkg.dependencies?.[name])
+      expect(source, `no range source for ${name}`).to.not.equal(undefined)
+      expect(range, name).to.equal(source.dependencies[name])
     }
   })
 
