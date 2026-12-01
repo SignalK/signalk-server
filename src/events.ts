@@ -196,6 +196,21 @@ export interface WrappedEmitter {
       listener: (...args: any[]) => void
     ) => void
     on: (eventName: EventName, listener: (...args: any[]) => void) => void
+    removeListener: <T>(
+      this: T,
+      eventName: EventName,
+      listener: (...args: any[]) => void
+    ) => T
+    off: <T>(
+      this: T,
+      eventName: EventName,
+      listener: (...args: any[]) => void
+    ) => T
+    prependListener: <T>(
+      this: T,
+      eventName: EventName,
+      listener: (...args: any[]) => void
+    ) => T
   }
 
   removeAllListenersById: (actorId: EventsActorId) => void
@@ -208,6 +223,8 @@ export interface WithWrappedEmitter {
 export function wrapEmitter(targetEmitter: EventEmitter): WrappedEmitter {
   const targetAddListener = targetEmitter.addListener.bind(targetEmitter)
   const targetRemoveListener = targetEmitter.removeListener.bind(targetEmitter)
+  const targetPrependListener =
+    targetEmitter.prependListener.bind(targetEmitter)
 
   const listenersByActorId: {
     [actorId: string]: {
@@ -314,10 +331,12 @@ export function wrapEmitter(targetEmitter: EventEmitter): WrappedEmitter {
     return safeEmit(eventName, eventName, ...args)
   }
 
-  const addListenerWithId = function (
+  // Kept in the emitter's order, which its removal follows.
+  const trackListener = function (
     listenerId: ListenerId,
     eventName: EventName,
-    listener: (...args: any[]) => void
+    listener: (...args: any[]) => void,
+    prepend = false
   ) {
     const listenersForEvent = (
       eventsData[eventName] ??
@@ -329,16 +348,64 @@ export function wrapEmitter(targetEmitter: EventEmitter): WrappedEmitter {
     if (!listenersByActorId[listenerId]) {
       listenersByActorId[listenerId] = []
     }
-    listenersByActorId[listenerId].push({ eventName, listener })
-    return targetAddListener(eventName, listener)
+    const tracked = listenersByActorId[listenerId]
+    if (prepend) {
+      tracked.unshift({ eventName, listener })
+    } else {
+      tracked.push({ eventName, listener })
+    }
+  }
+
+  const addListenerWithId = function (
+    listenerId: ListenerId,
+    eventName: EventName,
+    listener: (...args: any[]) => void
+  ) {
+    const emitter = targetAddListener(eventName, listener)
+    trackListener(listenerId, eventName, listener)
+    return emitter
+  }
+
+  const removeListenerWithId = function (
+    listenerId: ListenerId,
+    eventName: EventName,
+    listener: (...args: any[]) => void
+  ) {
+    // The entry EventEmitter removes: the last one in its order, also as a
+    // once wrapper, which holds the listener it wraps. Chosen before its
+    // removeListener observers run, as they may add the listener again, and
+    // untracked after, as an invalid listener throws.
+    const tracked = listenersByActorId[listenerId] ?? []
+    let removed: (typeof tracked)[number] | undefined
+    for (let i = tracked.length - 1; i >= 0 && removed === undefined; i--) {
+      const entry = tracked[i]
+      if (
+        entry.eventName === eventName &&
+        (entry.listener === listener ||
+          (entry.listener as { listener?: unknown }).listener === listener)
+      ) {
+        removed = entry
+      }
+    }
+    targetRemoveListener(eventName, listener)
+    // An observer may have removed it from tracking meanwhile.
+    const index = removed === undefined ? -1 : tracked.indexOf(removed)
+    if (index !== -1) {
+      tracked.splice(index, 1)
+    }
   }
 
   function removeAllListenersById(actorId: EventsActorId) {
     const tracked = listenersByActorId[actorId]
     if (tracked) {
-      tracked.forEach(({ eventName, listener }) => {
-        targetRemoveListener(eventName, listener)
-      })
+      // Last first: removeListener removes the last match, and a listener
+      // also matches its once wrapper. A removeListener observer may remove
+      // others of the actor meanwhile.
+      for (const entry of [...tracked].reverse()) {
+        if (tracked.includes(entry)) {
+          targetRemoveListener(entry.eventName, entry.listener)
+        }
+      }
       delete listenersByActorId[actorId]
     }
   }
@@ -367,12 +434,35 @@ export function wrapEmitter(targetEmitter: EventEmitter): WrappedEmitter {
         eventName: EventName,
         listener: (...args: any[]) => void
       ) => addListenerWithId(actorId, eventName, listener)
+      // Bound like on: an actor's shallow copy of the app shares the
+      // emitter's listeners but not its listener count, which EventEmitter's
+      // own methods would keep on the copy.
+      const removeListener = function <T>(
+        this: T,
+        eventName: EventName,
+        listener: (...args: any[]) => void
+      ): T {
+        removeListenerWithId(actorId, eventName, listener)
+        return this
+      }
+      const prependListener = function <T>(
+        this: T,
+        eventName: EventName,
+        listener: (...args: any[]) => void
+      ): T {
+        targetPrependListener(eventName, listener)
+        trackListener(actorId, eventName, listener, true)
+        return this
+      }
       return {
         emit: function (this: any, eventName: string, ...args: any[]): boolean {
           return emitWithEmitterId(actorId, eventName as EventName, ...args)
         },
         addListener,
-        on: addListener
+        on: addListener,
+        removeListener,
+        off: removeListener,
+        prependListener
       }
     },
 
