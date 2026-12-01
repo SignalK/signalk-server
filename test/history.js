@@ -56,6 +56,7 @@ describe('History', (_) => {
       config: {
         settings: {
           port,
+          mdns: false,
           interfaces: {
             plugins: false
           }

@@ -57,7 +57,9 @@ describe('BLE GATT claims of a plugin the server stops', () => {
       JSON.stringify({ enabled: true, configuration: {} })
     )
     port = await freeport()
-    server = new Server({ config: { settings: { port } } }) as ServerHandle
+    server = new Server({
+      config: { settings: { port, mdns: false } }
+    }) as ServerHandle
     await server.start()
   })
 

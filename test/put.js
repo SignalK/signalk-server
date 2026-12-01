@@ -19,6 +19,7 @@ describe('Put Requests', () => {
       config: {
         settings: {
           port,
+          mdns: false,
           interfaces: {
             plugins: false
           }

@@ -17,6 +17,9 @@ const defaultConfig = {
     }
   },
   settings: {
+    // Test servers would advertise themselves on the LAN, under the host's
+    // own name, to every mDNS client and to a Signal K server on that host.
+    mdns: false,
     pipedProviders: [
       {
         id: 'deltaFromHttp',
