@@ -1,3 +1,4 @@
+import * as dgram from 'node:dgram'
 import type { EventEmitter } from 'node:events'
 import * as os from 'node:os'
 import { createDebug } from './debug'
@@ -28,10 +29,13 @@ type SleepModule = {
 // check that comes on time for one and a late one for none: every
 // advertisement and query restarts about once a minute, and a real wake
 // goes unnoticed. Its own check stays silent and this one, the way it was
-// meant, takes its place. As the library reads the host's addresses only
-// when it starts, it restarts too when they change.
+// meant, takes its place. As the library reads the host's addresses, and
+// the interface mDNS goes out on, only when it starts, it restarts too when
+// either changes.
 const SLEEP_CHECK_MS = 60 * 1000
 const SLEEP_FUDGE_MS = 5 * 1000
+const MDNS_ADDRESS = '224.0.0.251'
+const MDNS_PORT = 5353
 
 let patchApplied = false
 let activeConsoleFilterCount = 0
@@ -108,6 +112,46 @@ function hostAddresses(): string {
     .join(',')
 }
 
+// The address the host sends mDNS from. The library finds it by its own
+// query and advertises that interface's addresses for the hostname.
+// Connecting a UDP socket only asks the routing table; nothing is sent.
+function mdnsSource(): Promise<string> {
+  return new Promise((resolve) => {
+    let socket: dgram.Socket | undefined
+    let done = false
+    const finish = (address: string) => {
+      if (done) return
+      done = true
+      try {
+        socket?.close()
+      } catch {
+        // already closed
+      }
+      resolve(address)
+    }
+    try {
+      const udp = dgram.createSocket('udp4')
+      socket = udp
+      udp.unref()
+      udp.once('error', () => finish(''))
+      udp.connect(MDNS_PORT, MDNS_ADDRESS, () => {
+        try {
+          finish(udp.address().address)
+        } catch {
+          finish('')
+        }
+      })
+    } catch {
+      finish('')
+    }
+  })
+}
+
+async function networkState(): Promise<string> {
+  const addresses = hostAddresses()
+  return `${addresses} from ${await mdnsSource()}`
+}
+
 function patchSleepDetection() {
   let sleepModule: SleepModule
 
@@ -130,19 +174,25 @@ function patchSleepDetection() {
     event === 'wake' ? false : emit(event, ...args)
 
   let last = Date.now()
-  let addresses = hostAddresses()
+  let network: string | undefined
+  void networkState().then((state) => {
+    network = state
+  })
   setInterval(() => {
     const now = Date.now()
-    const current = hostAddresses()
-    if (now - last > SLEEP_CHECK_MS + SLEEP_FUDGE_MS) {
+    const late = now - last > SLEEP_CHECK_MS + SLEEP_FUDGE_MS
+    last = now
+    if (late) {
       debug.enabled && debug('Woke from sleep, restarting mDNS')
       emit('wake')
-    } else if (current !== addresses) {
-      debug.enabled && debug('Host addresses changed, restarting mDNS')
-      emit('wake')
     }
-    last = now
-    addresses = current
+    void networkState().then((current) => {
+      if (!late && network !== undefined && current !== network) {
+        debug.enabled && debug('Host network changed, restarting mDNS')
+        emit('wake')
+      }
+      network = current
+    })
   }, SLEEP_CHECK_MS).unref()
 
   sleep.__signalkPatched = true

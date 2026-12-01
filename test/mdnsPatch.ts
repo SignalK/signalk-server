@@ -162,21 +162,49 @@ describe('patchAstronautLabsMdns sleep detection', () => {
   const sleepRequest = '@astronautlabs/mdns/dist/sleep'
   const CHECK_MS = 60 * 1000
 
-  // The module itself, which the patch reads at each check.
+  // The modules themselves, which the patch reads at each check.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const os = require('node:os') as { networkInterfaces: unknown }
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const dgram = require('node:dgram') as { createSocket: unknown }
   const originalNetworkInterfaces = os.networkInterfaces
+  const originalCreateSocket = dgram.createSocket
+
+  // The address the routing table picks for mDNS; '' makes the lookup fail.
+  let mdnsSource = '192.168.0.10'
+
+  beforeEach(() => {
+    mdnsSource = '192.168.0.10'
+    dgram.createSocket = () => {
+      const socket = new EventEmitter() as EventEmitter &
+        Record<string, unknown>
+      socket.unref = () => socket
+      socket.close = () => undefined
+      socket.address = () => ({ address: mdnsSource })
+      socket.connect = (_port: number, _address: string, done: () => void) => {
+        const source = mdnsSource
+        process.nextTick(() =>
+          source ? done() : socket.emit('error', new Error('ENETUNREACH'))
+        )
+      }
+      return socket
+    }
+  })
 
   afterEach(() => {
     Module._load = originalLoad
     global.setInterval = originalSetInterval
     Date.now = originalNow
     os.networkInterfaces = originalNetworkInterfaces
+    dgram.createSocket = originalCreateSocket
     delete require.cache[helperModulePath]
   })
 
+  // Lets the patch finish reading the network state.
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
   // The library's sleep emitter, patched, with the check the patch runs.
-  function patchedSleep() {
+  async function patchedSleep() {
     const sleep = new EventEmitter()
     let check: (() => void) | undefined
     Module._load = ((request, parent, isMain) => {
@@ -196,37 +224,39 @@ describe('patchAstronautLabsMdns sleep detection', () => {
     }
     patchAstronautLabsMdns()
     global.setInterval = originalSetInterval
+    await settle()
     let wakes = 0
     sleep.on('wake', () => wakes++)
     return { sleep, check: check!, wakes: () => wakes }
   }
 
-  it('does not pass on the wake the library reports for a check on time', () => {
-    const { sleep, wakes } = patchedSleep()
+  it('does not pass on the wake the library reports for a check on time', async () => {
+    const { sleep, wakes } = await patchedSleep()
     sleep.emit('wake')
     expect(wakes()).to.equal(0)
   })
 
-  it('reports a wake only when its check comes late, as after sleep', () => {
+  it('reports a wake only when its check comes late, as after sleep', async () => {
     let now = originalNow()
     Date.now = () => now
-    const { check, wakes } = patchedSleep()
+    const { check, wakes } = await patchedSleep()
     // Timers fire a little late; that is not sleep.
-    const tick = (ms: number) => {
+    const tick = async (ms: number) => {
       now += ms
       check()
+      await settle()
     }
-    tick(CHECK_MS + 1000)
-    tick(CHECK_MS + 1000)
+    await tick(CHECK_MS + 1000)
+    await tick(CHECK_MS + 1000)
     expect(wakes()).to.equal(0)
-    tick(10 * CHECK_MS)
+    await tick(10 * CHECK_MS)
     expect(wakes()).to.equal(1)
-    tick(CHECK_MS + 1000)
-    tick(CHECK_MS + 1000)
+    await tick(CHECK_MS + 1000)
+    await tick(CHECK_MS + 1000)
     expect(wakes()).to.equal(1)
   })
 
-  it('reports a wake when the host addresses change', () => {
+  it('reports a wake when the host addresses change', async () => {
     let now = originalNow()
     Date.now = () => now
     let address = '192.168.0.10'
@@ -234,17 +264,56 @@ describe('patchAstronautLabsMdns sleep detection', () => {
       eth0: [{ address, internal: false }],
       lo: [{ address: '127.0.0.1', internal: true }]
     })
-    const { check, wakes } = patchedSleep()
-    const tick = () => {
+    const { check, wakes } = await patchedSleep()
+    const tick = async () => {
       now += CHECK_MS
       check()
+      await settle()
     }
-    tick()
+    await tick()
     expect(wakes()).to.equal(0)
     address = '10.0.0.5'
-    tick()
+    await tick()
     expect(wakes()).to.equal(1)
-    tick()
+    await tick()
     expect(wakes()).to.equal(1)
+  })
+
+  it('reports a wake when mDNS goes out on another interface', async () => {
+    let now = originalNow()
+    Date.now = () => now
+    os.networkInterfaces = () => ({
+      eth0: [{ address: '192.168.0.10', internal: false }],
+      wlan0: [{ address: '10.0.0.5', internal: false }]
+    })
+    const { check, wakes } = await patchedSleep()
+    const tick = async () => {
+      now += CHECK_MS
+      check()
+      await settle()
+    }
+    await tick()
+    expect(wakes()).to.equal(0)
+    // The default route moves to wlan0; the addresses stay the same.
+    mdnsSource = '10.0.0.5'
+    await tick()
+    expect(wakes()).to.equal(1)
+    await tick()
+    expect(wakes()).to.equal(1)
+  })
+
+  it('reports no wake while the interface for mDNS cannot be found', async () => {
+    let now = originalNow()
+    Date.now = () => now
+    mdnsSource = ''
+    const { check, wakes } = await patchedSleep()
+    const tick = async () => {
+      now += CHECK_MS
+      check()
+      await settle()
+    }
+    await tick()
+    await tick()
+    expect(wakes()).to.equal(0)
   })
 })
