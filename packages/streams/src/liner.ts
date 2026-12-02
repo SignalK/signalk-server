@@ -1,4 +1,5 @@
 import { Transform, TransformCallback } from 'stream'
+import { StringDecoder } from 'string_decoder'
 
 interface LinerOptions {
   lineSeparator?: string
@@ -17,6 +18,8 @@ export default class Liner extends Transform {
   private readonly lineSeparator: string
   private readonly onLineOverflow?: () => void
   private lastLineData: string | null = null
+  /** Joins multi-byte UTF-8 characters that are split across chunks. */
+  private readonly decoder = new StringDecoder('utf8')
 
   constructor(options: LinerOptions = {}) {
     super({ objectMode: true })
@@ -29,7 +32,7 @@ export default class Liner extends Transform {
     encoding: BufferEncoding,
     done: TransformCallback
   ): void {
-    let data = chunk.toString()
+    let data = this.decoder.write(chunk)
     if (this.lastLineData) {
       data = this.lastLineData + data
     }
@@ -58,6 +61,10 @@ export default class Liner extends Transform {
   }
 
   _flush(done: TransformCallback): void {
+    const rest = this.decoder.end()
+    if (rest) {
+      this.lastLineData = (this.lastLineData ?? '') + rest
+    }
     if (this.lastLineData) {
       this.push(this.lastLineData)
     }
