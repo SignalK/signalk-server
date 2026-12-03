@@ -1065,6 +1065,28 @@ describe('Course Api concurrent requests', () => {
     await started.stop()
   })
 
+  it('applies a route still loading when a later selection fails', async function () {
+    const started = await start()
+    const a = await create(started, 'routes', routeBody(ROUTE_A))
+    const hold = holdFetch(started, a)
+
+    const first = started.selfPut('navigation/course/activeRoute', {
+      href: `/resources/routes/${a}`
+    })
+    await hold.reached
+    const second = await started.selfPut('navigation/course/activeRoute', {
+      href: '/resources/routes/ac3a3b2d-07e8-4f25-92bc-98e7c92f7f1a'
+    })
+    hold.release()
+
+    second.status.should.equal(400)
+    ;(await first).status.should.equal(200)
+    expect((await course(started)).activeRoute?.href).to.equal(
+      `/resources/routes/${a}`
+    )
+    await started.stop()
+  })
+
   it('applies a route selected later when an earlier one loads first', async function () {
     const started = await start()
     const a = await create(started, 'routes', routeBody(ROUTE_A))

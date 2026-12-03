@@ -311,13 +311,17 @@ export class CourseApi {
                 }
               }
             } else {
-              const r: any = await this.assertCourseUnchanged(() =>
-                this.resourcesApi.getResource(
+              const r: any = await this.assertCourseUnchanged(async () => {
+                const res: any = await this.resourcesApi.getResource(
                   refType as SignalKResourceType,
                   h[2]
                 )
-              )
-              if (r && isValidCoordinate(r.feature.geometry.coordinates)) {
+                return res &&
+                  isValidCoordinate(res.feature.geometry.coordinates)
+                  ? res
+                  : undefined
+              })
+              if (r) {
                 ;(this.courseInfo.nextPoint as NextPreviousPoint).position = {
                   latitude: r.feature.geometry.coordinates[1],
                   longitude: r.feature.geometry.coordinates[0]
@@ -663,15 +667,21 @@ export class CourseApi {
    * when a command started after it has changed the course meanwhile, so the
    * command started last wins. A lookup that passes applies for its caller
    * at once: the caller resumes a microtask later, and an earlier-started
-   * lookup finishing in the same turn must not pass as well.
+   * lookup finishing in the same turn must not pass as well. A lookup that
+   * finds nothing usable (`fn` resolves to undefined or throws) changes no
+   * course, so it does not count against commands started before it.
    */
-  private async assertCourseUnchanged<T>(fn: () => Promise<T>): Promise<T> {
+  private async assertCourseUnchanged<T>(
+    fn: () => Promise<T | undefined>
+  ): Promise<T | undefined> {
     const command = ++this.lastStarted
     const result = await fn()
     if (command < this.lastCommitted) {
       throw new CourseChangedError()
     }
-    this.lastCommitted = command
+    if (result !== undefined) {
+      this.lastCommitted = command
+    }
     return result
   }
 
@@ -1176,15 +1186,18 @@ export class CourseApi {
     let rte: any
 
     if (href) {
-      rte = await this.assertCourseUnchanged(() => this.getRoute(href))
-      if (!rte) {
-        throw new Error(
-          `** Could not retrieve route information for ${route.href}`
-        )
-      }
-      if (!Array.isArray(rte.feature?.geometry?.coordinates)) {
-        throw new Error(`Invalid route coordinate data! (${route.href})`)
-      }
+      rte = await this.assertCourseUnchanged(async () => {
+        const r = await this.getRoute(href)
+        if (!r) {
+          throw new Error(
+            `** Could not retrieve route information for ${route.href}`
+          )
+        }
+        if (!Array.isArray(r.feature?.geometry?.coordinates)) {
+          throw new Error(`Invalid route coordinate data! (${route.href})`)
+        }
+        return r
+      })
     } else {
       throw new Error('Route information not supplied!')
     }
@@ -1269,23 +1282,28 @@ export class CourseApi {
         debug.enabled && debug(`fetching ${JSON.stringify(typedHref)}`)
         // fetch waypoint resource details
         try {
-          const r = (await this.assertCourseUnchanged(() =>
-            this.resourcesApi.getResource(typedHref.type, typedHref.id)
-          )) as Waypoint
-          if (isValidCoordinate(r.feature.geometry.coordinates)) {
-            newCourse.nextPoint = {
-              position: {
-                latitude: r.feature.geometry.coordinates[1],
-                longitude: r.feature.geometry.coordinates[0]
-              },
-              href: dest.href,
-              type: (r.type as CoursePointType) ?? 'Waypoint',
-              name: r.name ?? 'WP1'
+          const r = (await this.assertCourseUnchanged(async () => {
+            const wpt = (await this.resourcesApi.getResource(
+              typedHref.type,
+              typedHref.id
+            )) as Waypoint
+            if (!isValidCoordinate(wpt.feature.geometry.coordinates)) {
+              throw new Error(
+                `Invalid waypoint coordinate data! (${dest.href})`
+              )
             }
-            newCourse.activeRoute = null
-          } else {
-            throw new Error(`Invalid waypoint coordinate data! (${dest.href})`)
+            return wpt
+          })) as Waypoint
+          newCourse.nextPoint = {
+            position: {
+              latitude: r.feature.geometry.coordinates[1],
+              longitude: r.feature.geometry.coordinates[0]
+            },
+            href: dest.href,
+            type: (r.type as CoursePointType) ?? 'Waypoint',
+            name: r.name ?? 'WP1'
           }
+          newCourse.activeRoute = null
         } catch (err) {
           if (err instanceof CourseChangedError) {
             throw err
