@@ -3,7 +3,7 @@
 # This workflow lives in the SignalK/signalk-server repository.
 # Plugin developers reference it with a single line in their own workflow.
 #
-# Platforms tested:
+# Platforms tested (all four by default; the platforms input narrows them):
 #   - Linux x64    (Node 22, 24, 26)
 #   - Linux arm64  (Node 22, 24, 26) — Raspberry Pi 4/5
 #   - macOS        (Node 22, 24, 26)
@@ -50,6 +50,10 @@ on:
         description: 'JSON array of Node versions for the desktop and integration jobs (default: ["22", "24", "26"])'
         type: string
         default: '["22", "24", "26"]'
+      platforms:
+        description: 'JSON array of the desktop platforms to test on, any of "linux" (x64), "linux-arm64", "macos" and "windows" (default: all four). Each runs once per Node version, so narrowing it saves runner time where macOS and Windows runners are scarce.'
+        type: string
+        default: '["linux", "linux-arm64", "macos", "windows"]'
       build-node-version:
         description: 'Node version that runs build-command once; every desktop and integration job tests that build output (default: 24)'
         type: string
@@ -93,6 +97,7 @@ jobs:
     # fails with the validation error instead of in matrix expansion.
     outputs:
       node-versions: ${{ steps.node-versions.outputs.versions }}
+      runners: ${{ steps.platforms.outputs.runners }}
     steps:
       # working-directory reaches a docker -w, an artifact glob and a
       # sparse-checkout pattern, so constrain it to a plain relative path.
@@ -201,6 +206,37 @@ jobs:
             }
             console.log("node-versions: " + versions.join(", "))
             fs.appendFileSync(process.env.GITHUB_OUTPUT, "versions=" + JSON.stringify(versions) + "\n")
+          '
+
+      # Platforms are named rather than given as runner labels, so the labels
+      # can move (macos-15 to a later macOS) without breaking callers.
+      - name: Validate platforms
+        id: platforms
+        env:
+          PLATFORMS_JSON: ${{ inputs.platforms }}
+        run: |
+          node -e '
+            const fs = require("fs")
+            const RUNNERS = {
+              "linux": "ubuntu-latest",
+              "linux-arm64": "ubuntu-24.04-arm",
+              "macos": "macos-15",
+              "windows": "windows-latest",
+            }
+            let platforms
+            try { platforms = JSON.parse(process.env.PLATFORMS_JSON) } catch {}
+            if (!Array.isArray(platforms) || platforms.length === 0) {
+              console.log("::error::platforms must be a non-empty JSON array, got " + process.env.PLATFORMS_JSON)
+              process.exit(1)
+            }
+            const unknown = platforms.filter((p) => typeof p !== "string" || !Object.hasOwn(RUNNERS, p))
+            if (unknown.length > 0) {
+              console.log("::error::platforms may only name " + Object.keys(RUNNERS).map((p) => JSON.stringify(p)).join(", ") + "; unsupported values: " + unknown.map((p) => JSON.stringify(p)).join(", "))
+              process.exit(1)
+            }
+            const runners = [...new Set(platforms)].map((p) => RUNNERS[p])
+            console.log("platforms: " + [...new Set(platforms)].join(", "))
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "runners=" + JSON.stringify(runners) + "\n")
           '
 
   # ════════════════════════════════════════════════════════════
@@ -368,7 +404,8 @@ jobs:
           retention-days: 1
 
   # ════════════════════════════════════════════════════════════
-  #  Desktop platforms matrix: Linux x64, Linux arm64, macOS, Windows
+  #  Desktop platforms matrix: Linux x64, Linux arm64, macOS, Windows,
+  #  or those of them the platforms input names
   # ════════════════════════════════════════════════════════════
   desktop:
     name: >-
@@ -383,7 +420,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
+        os: ${{ fromJson(needs.validate-inputs.outputs.runners) }}
         node: ${{ fromJson(needs.validate-inputs.outputs.node-versions) }}
     defaults:
       run:

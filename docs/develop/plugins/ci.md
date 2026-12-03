@@ -45,7 +45,7 @@ See [`examples/plugin-caller-example.yml`](examples/plugin-caller-example.yml) f
 | macOS    | arm64        | GitHub-hosted runner                    |
 | Windows  | x64          | GitHub-hosted runner                    |
 
-Each platform runs every Node version in the `node-versions` input; see the input table below for the default.
+Each platform runs every Node version in the `node-versions` input; see the input table below for the default. All four are tested unless the `platforms` input names fewer.
 
 There is no 32-bit ARM (armv7) platform: Signal K Server requires Node.js 22 or later and no longer supports armv7, as described in [Breaking Changes](../../breaking_changes.md).
 
@@ -104,6 +104,7 @@ jobs:
 | `format-check-command`       | _(empty)_                    | Blocking format check (e.g. `npm run prettier:check`, `npx biome check .`); skipped when empty                           |
 | `coverage-command`           | _(empty)_                    | Runs tests with coverage (e.g. `npm run coverage`); replaces the standard test run and writes output to the step summary |
 | `node-versions`              | see below                    | Node versions for the desktop and integration jobs                                                                       |
+| `platforms`                  | all four                     | Desktop platforms to test on: any of `"linux"`, `"linux-arm64"`, `"macos"`, `"windows"`                                  |
 | `build-node-version`         | `24`                         | Node version that runs the build once, on Linux                                                                          |
 | `artifact-name-suffix`       | _(empty)_                    | Suffix for the artifact names; set it only when one workflow run calls plugin-ci more than once                          |
 | `enable-armv7`               | `false`                      | Deprecated and ignored — there is no armv7 platform                                                                      |
