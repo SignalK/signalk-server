@@ -49,7 +49,8 @@ import {
   RouteAccessLevel,
   RoutePermission,
   PluginWebSocketServer,
-  EnhancedDisplayUnits
+  EnhancedDisplayUnits,
+  SKVersion
 } from '@signalk/server-api'
 import { getLogger } from '@signalk/streams/logging'
 import express, { IRouter, Request, RequestHandler, Response } from 'express'
@@ -601,7 +602,7 @@ module.exports = (theApp: any) => {
     const pluginsLoggingEnabled =
       _.isUndefined(app.config.settings.enablePluginLogging) ||
       app.config.settings.enablePluginLogging
-    return (providerId: string, data: any) => {
+    return (providerId: string, data: any, skVersion?: SKVersion) => {
       const plugin = app.pluginsMap[id]
       if (
         !_.isUndefined(plugin) &&
@@ -613,7 +614,7 @@ module.exports = (theApp: any) => {
         }
         plugin.logger(data)
       }
-      app.handleMessage(id, data)
+      app.handleMessage(id, data, skVersion)
     }
   }
 
