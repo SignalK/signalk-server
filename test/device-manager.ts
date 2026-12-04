@@ -1009,6 +1009,64 @@ describe('Device identity', function () {
     expect(device?.userAgent).to.equal('espOS/0.23.0')
   })
 
+  it('keeps rotated tokens revoked when a device is approved again', async function () {
+    const clientId = 'identity-reapproved'
+    const loginStatus = async (token: string): Promise<string> =>
+      (await (await fetch(`${url}/skServer/loginStatus?token=${token}`)).json())
+        .status
+    const approved = await requestAndApprove(clientId, {})
+    const regenerated = (
+      await (
+        await fetch(`${url}/skServer/security/devices/${clientId}/token`, {
+          method: 'POST',
+          headers: adminHeaders()
+        })
+      ).json()
+    ).token
+    const reapproved = await requestAndApprove(clientId, {})
+
+    expect(await loginStatus(approved)).to.equal('notLoggedIn')
+    expect(await loginStatus(regenerated)).to.equal('notLoggedIn')
+    expect(await loginStatus(reapproved)).to.equal('loggedIn')
+  })
+
+  it('does not track a socket that ended before its access request was approved', async function () {
+    const clientId = 'identity-ws-gone'
+    const ws = await new Promise<WebSocket>((resolve, reject) => {
+      const socket = new WebSocket(
+        `${url.replace('http', 'ws')}/signalk/v1/stream?subscribe=none`
+      )
+      socket.once('open', () => resolve(socket))
+      socket.once('error', reject)
+    })
+    const pending = new Promise((resolve) => ws.once('message', resolve))
+    ws.send(
+      JSON.stringify({
+        requestId: 'gone',
+        accessRequest: { clientId, description: 'gone before approval' }
+      })
+    )
+    await pending
+    await new Promise((resolve) => {
+      ws.once('close', resolve)
+      ws.close()
+    })
+    const approveResult = await fetch(
+      `${url}/skServer/security/access/requests/${clientId}/approved`,
+      {
+        method: 'PUT',
+        headers: adminHeaders(),
+        body: JSON.stringify({ expiration: '1y', permissions: 'readonly' })
+      }
+    )
+    expect(approveResult.status).to.equal(200)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+
+    expect(
+      server.app.deviceTracker.getState(clientId)?.isConnected
+    ).to.not.equal(true)
+  })
+
   it('reports the User-Agent of a WebSocket connection', async function () {
     const token = await requestAndApprove('identity-ws', {})
 
