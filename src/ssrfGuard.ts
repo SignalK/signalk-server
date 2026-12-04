@@ -54,14 +54,17 @@ export function isBlockedAddress(address: string): boolean {
   return blockedRanges.check(address, family === 4 ? 'ipv4' : 'ipv6')
 }
 
-// Throws if host is a literal IP in a blocked range. Hostnames pass through here
-// and are validated later by ssrfSafeLookup once resolved. This synchronous
-// check is required because Node skips the lookup option when the host is
-// already an IP literal and connects to it directly.
-export function assertAllowedHost(host: string): void {
-  if (isBlockedAddress(host)) {
+// Returns the host as a socket wants it, without the brackets an IPv6 address
+// carries in a URL, and throws if it is a literal IP in a blocked range.
+// Hostnames pass through here and are validated later by ssrfSafeLookup once
+// resolved. This synchronous check is required because Node skips the lookup
+// option when the host is already an IP literal and connects to it directly.
+export function allowedHostname(host: string): string {
+  const hostname = host.replace(/^\[(.*)\]$/, '$1')
+  if (isBlockedAddress(hostname)) {
     throw new BlockedHostError(host)
   }
+  return hostname
 }
 
 // A drop-in replacement for the dns.lookup used by http(s).request. It resolves

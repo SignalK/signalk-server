@@ -16,7 +16,7 @@
 
 import * as http from 'http'
 import * as https from 'https'
-import { assertAllowedHost, ssrfSafeLookup } from './ssrfGuard'
+import { allowedHostname, ssrfSafeLookup } from './ssrfGuard'
 import {
   CheckAccessRequestBody,
   checkAccessRequestSchema,
@@ -2803,14 +2803,15 @@ function makeRemoteRequest(
 ): Promise<{ status: number | undefined; data: string }> {
   const protocol = useTLS ? https : http
   return new Promise((resolve, reject) => {
+    let hostname: string
     try {
-      assertAllowedHost(host)
+      hostname = allowedHostname(host)
     } catch (err) {
       reject(err)
       return
     }
     const options = {
-      hostname: host,
+      hostname,
       port,
       path,
       method: method || 'GET',
