@@ -292,7 +292,8 @@ class SubscriptionManager implements ISubscriptionManager {
             sourcePolicy,
             perSubEngine,
             this.selfContext,
-            false
+            false,
+            trusted
           )
         })
       )
@@ -475,6 +476,9 @@ function handleSubscribeRow(
     }
     return matchingContexts
   }
+  // Paths attached in this sweep share a tick. New paths enter a
+  // separate sweep and keep their own first full period.
+  let fixedContexts: Bacon.EventStream<CachedContexts> | undefined
   // iterate over all the buses, checking if we want to subscribe to its values
   forOwn(buses, (bus, key) => {
     // Root deltas (path '') carry vessel identity fields (name, mmsi,
@@ -492,6 +496,7 @@ function handleSubscribeRow(
       // delivered by a single inline sink further down instead, which
       // retains about a quarter of what filter().map().onValue() does.
       let filteredBus: Bacon.EventStream<NormalizedDelta> | null = null
+      let sampledDeltas: Bacon.EventStream<Delta> | null = null
       if (flattenRootValues) {
         filteredBus = bus
           .filter(filter)
@@ -536,18 +541,53 @@ function handleSubscribeRow(
         } else if (key !== '') {
           // we can not apply period for empty path subscriptions
           const interval = Number(subscribeRow.period) || 1000
-          filteredBus = (filteredBus ?? bus.filter(filter))
-            .bufferWithTime(interval)
-            .flatMapLatest((bufferedValues: any) => {
-              const uniqueValues = _(bufferedValues)
-                .reverse()
-                .uniqBy(
-                  (value) =>
-                    value.context + ':' + value.$source + ':' + value.path
+          // Replaying cached input through a per-subscription priority
+          // engine would refresh silent sources' failover timers. Keep
+          // exclusion-filtered subscriptions on their existing batching path.
+          if (subscribeRow.policy === 'fixed' && !perSubEngine) {
+            // Fixed subscriptions sample the last known value, including
+            // when the sensor has stopped publishing. Read the shared cache
+            // rather than retaining another copy per subscriber; this also
+            // honours current source selection and read permissions. Keep
+            // the measurement timestamp and staleness state unchanged.
+            fixedContexts ??= Bacon.interval(interval, null).map(() =>
+              app.deltaCache.getMatchingContexts(filter)
+            )
+            // Drain one path before the next. Parallel flatMap streams
+            // would interleave vessels across paths on the shared tick.
+            const ticks = fixedContexts
+            sampledDeltas = Bacon.fromBinder<Delta>((sink) =>
+              ticks.onValue((contexts) => {
+                const latest = app.deltaCache.getCachedDeltasForContexts(
+                  contexts,
+                  user,
+                  key,
+                  sourcePolicy,
+                  trusted
                 )
-                .value()
-              return Bacon.fromArray(uniqueValues)
-            })
+                for (const delta of latest) {
+                  if (sink(delta) === Bacon.noMore) return Bacon.noMore
+                }
+              })
+            ).merge(
+              (filteredBus ?? bus.filter(filter))
+                .filter((delta) => delta.isMeta)
+                .map(toDelta)
+            )
+          } else {
+            filteredBus = (filteredBus ?? bus.filter(filter))
+              .bufferWithTime(interval)
+              .flatMapLatest((bufferedValues: any) => {
+                const uniqueValues = _(bufferedValues)
+                  .reverse()
+                  .uniqBy(
+                    (value) =>
+                      value.context + ':' + value.$source + ':' + value.path
+                  )
+                  .value()
+                return Bacon.fromArray(uniqueValues)
+              })
+          }
         }
       }
       if (subscribeRow.format && subscribeRow.format !== 'delta') {
@@ -582,6 +622,8 @@ function handleSubscribeRow(
             return filtered ? Bacon.once(filtered) : Bacon.never()
           }) as Bacon.EventStream<Delta>
         unsubscribes.push(engineStream.onValue(callback))
+      } else if (sampledDeltas) {
+        unsubscribes.push(sampledDeltas.onValue(callback))
       } else if (filteredBus) {
         unsubscribes.push(filteredBus.map(toDelta).onValue(callback))
       } else {
