@@ -9,10 +9,11 @@ COPY --chmod=755 start.sh /home/node/start.sh
 COPY --chown=node:node demo-director /home/node/demo-director
 COPY --chown=node:node boat-systems /home/node/boat-systems
 COPY --chown=node:node config/ /home/node/.signalk/
-# Charts, ENC cells and tidal data made by build-assets.ts before the deploy
+# Charts, depths, land and tidal data made by build-assets.ts before the deploy
 COPY --chown=node:node assets/ /home/node/.signalk/
-# A new value per deploy keeps the builder from reusing an install made
-# before newer plugin releases came out.
+# The demo shows the newest release of each plugin, so config/package.json
+# asks for latest and there is no lockfile. A new value per deploy keeps the
+# builder from reusing an install made before newer releases came out.
 ARG DEMO_BUILD
 # --install-links copies the local demo packages instead of linking them,
 # so their own dependencies (magvar) are installed with them
