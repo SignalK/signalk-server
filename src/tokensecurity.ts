@@ -2046,7 +2046,15 @@ function tokenSecurityFactory(
         return
       }
       if (request.clientRequest.accessRequest.clientId) {
-        const payload: JWTPayload = { device: identifier }
+        // A device approved again keeps revoked tokens revoked: once its
+        // tokens were rotated, the new token takes the next version.
+        const previousVersion = theConfig.devices?.find(
+          (d) => d.clientId === identifier
+        )?.tokenVersion
+        const tokenVersion = previousVersion ? previousVersion + 1 : undefined
+        const payload: JWTPayload = tokenVersion
+          ? { device: identifier, ver: tokenVersion }
+          : { device: identifier }
         const jwtOptions: SignOptions = {}
 
         const expiresIn = body.expiration || theConfig.expiration
@@ -2079,6 +2087,7 @@ function tokenSecurityFactory(
             ? 'true'
             : '',
           tokenExpiry: decoded?.exp,
+          tokenVersion,
           createdAt: new Date().toISOString(),
           registrationInfo: {
             sourceIp: request.ip,
