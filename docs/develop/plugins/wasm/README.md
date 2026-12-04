@@ -62,7 +62,7 @@ Signal K Server supports multiple languages for WASM plugin development:
 - **Configuration**: The same JSON schema-based configuration as JS plugins
 - **Data Storage**: VFS-isolated file storage
 - **HTTP Endpoints**: Register custom REST API endpoints
-- **Static Files**: Serve a web UI from the `public/` directory (with the `signalk-webapp` keyword)
+- **Static Files**: Serve icons, images and a web UI from the `public/` directory
 - **Network Access**: HTTP requests via as-fetch (AssemblyScript)
 - **Resource Providers**: Serve SignalK resources
 - **Weather Providers**: Integrate with Signal K Weather API
