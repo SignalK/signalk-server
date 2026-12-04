@@ -200,3 +200,46 @@ describe('Simple maretron-ipg-wasm', () => {
     ])
   })
 })
+
+describe('Simple TCP wasm gateways', () => {
+  for (const type of ['maretron-ipg-wasm', 'w2k-1-n2k-actisense-wasm']) {
+    it(`${type} connects over TCP when a serial device is left in its options`, () => {
+      const app = createMockApp()
+      const simpleApp = app as unknown as SimpleOptions['app']
+      const targets: unknown[][] = []
+      const connect = Socket.prototype.connect
+      Socket.prototype.connect = function (
+        this: Socket,
+        ...args: unknown[]
+      ): Socket {
+        targets.push(args.slice(0, 2))
+        return this
+      } as typeof Socket.prototype.connect
+      let connection: Simple | undefined
+      try {
+        connection = new Simple({
+          app: simpleApp,
+          providerId: 'gateway',
+          type: 'NMEA2000',
+          subOptions: {
+            app: simpleApp,
+            providerId: 'gateway',
+            type,
+            host: '127.0.0.1',
+            port: 6543,
+            device: '/dev/ttyUSB-left-from-ngt1'
+          } as SimpleOptions['subOptions'],
+          emitPropertyValue: () => undefined,
+          onPropertyValues: () => undefined,
+          createDebug: createDebugStub()
+        })
+
+        expect(targets).to.deep.equal([[6543, '127.0.0.1']])
+        expect(app.providerErrors).to.deep.equal([])
+      } finally {
+        Socket.prototype.connect = connect
+        connection?.end()
+      }
+    })
+  }
+})

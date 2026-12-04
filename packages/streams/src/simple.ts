@@ -438,11 +438,14 @@ function nmea2000input(
       default: new (options: object) => PipeElement
     }
     const Ctor = WasmBytes.default ?? WasmBytes
+    // A connection switched from an NGT-1 to a TCP gateway in the admin UI
+    // keeps its serial device, which would open the serial port instead
+    const tcpOptions = { ...subOptions, device: undefined }
     return [
       new (Ctor as new (options: object) => PipeElement)(
         subOptions.type === 'maretron-ipg-wasm'
           ? {
-              ...subOptions,
+              ...tcpOptions,
               // The admin UI leaves the port empty for the IPG's default.
               port:
                 subOptions.port === undefined ||
@@ -451,7 +454,9 @@ function nmea2000input(
                   : subOptions.port,
               byteKind: 'maretron-ipg'
             }
-          : { ...subOptions, byteKind: 'ngt1' }
+          : subOptions.type === 'w2k-1-n2k-actisense-wasm'
+            ? { ...tcpOptions, byteKind: 'ngt1' }
+            : { ...subOptions, byteKind: 'ngt1' }
       )
     ]
   } else if (
