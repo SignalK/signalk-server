@@ -1,7 +1,7 @@
 // Builds what the demo image needs and git does not keep: the demo plugins'
 // JavaScript, and the large demo assets: the Waddenzee ENC
-// as vector MBTiles plus its raw S-57 cells, a coastline clipped to the
-// area, the land, buoys and beacons of the ENC cells for the radar emulator,
+// as vector MBTiles and in the provider's ENC store, a coastline clipped to
+// the area, the land, buoys and beacons of the ENC cells for the radar emulator,
 // a grid of their charted depths for the demo boat's sounder, and the Wadden
 // Sea tidal streams (Rijkswaterstaat/Deltares DCSM-FM, CC BY 4.0). They land
 // in ./assets, laid out like the server's config directory, for the
@@ -9,9 +9,9 @@
 //
 // The ENC conversion runs charts-provider-simple, whose converter is GDAL
 // compiled to WebAssembly, in a throwaway Signal K server on this machine,
-// so the Fly machine needs no converter. The land, buoys, beacons, depths
-// and restricted areas are read with the GDAL of the plugin's charts-toolbox
-// image, which needs Docker or Podman here (a GitHub runner has Docker).
+// so the Fly machine needs no converter. The land, buoys, beacons and depths
+// are read from the GeoJSON the conversion keeps of each cell, and the
+// restricted areas are cut with the plugin's WebAssembly GDAL: no containers.
 //
 // Usage: node build-assets.ts [signalk-server version, default latest]
 // Needs Node 22.18 or newer, which runs this TypeScript file directly and
@@ -20,6 +20,7 @@
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -27,9 +28,9 @@ import {
   writeFileSync
 } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { stripTypeScriptTypes } from 'node:module'
-import { join } from 'node:path'
-import { gzipSync } from 'node:zlib'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
+import { dirname, join, relative } from 'node:path'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 
 const HERE = import.meta.dirname
@@ -46,6 +47,16 @@ const ENC_STORE = join(
   'signalk-charts-provider-simple',
   'enc-store'
 )
+// where charts-provider-simple keeps each converted cell
+const ENC_CELL_CACHE = join(
+  BUILD,
+  'config',
+  'plugin-config-data',
+  'signalk-charts-provider-simple',
+  'chart-set-cache',
+  ENC_SET,
+  'cells'
+)
 const ENC_CELLS = Array.from(
   { length: 13 },
   (_, i) => `1R7WAD${String(i + 1).padStart(2, '0')}`
@@ -55,10 +66,6 @@ const COASTLINE_URL =
 const COASTLINE_ZIP_ENTRY = 'world-display-z0-z11-runtime-z12.mbtiles'
 const COASTLINE_MAX_ZOOM = 12
 const TIDAL_SOURCE = 'utcef_wadden_dcsm_hd'
-// charts-provider-simple's GDAL image, whose ogr2ogr extracts the land of
-// the ENC cells for the radar emulator
-const CHARTS_TOOLBOX_IMAGE =
-  'ghcr.io/dirkwa/signalk-charts-provider-simple/charts-toolbox:1.1.0'
 // west, south, east, north
 const AREA = [4.6, 52.8, 5.95, 53.6] as const
 // The restricted areas are cut to a wider box than the chart, so zooming
@@ -298,19 +305,6 @@ async function convertEnc(configDir: string): Promise<void> {
     join(configDir, 'charts-simple', `${ENC_SET}.mbtiles`),
     join(ASSETS, 'charts-simple', `${ENC_SET}.mbtiles`)
   )
-  const cells = join(
-    configDir,
-    'plugin-config-data',
-    'signalk-charts-provider-simple',
-    'chart-set-cache',
-    ENC_SET,
-    'cells'
-  )
-  for (const cell of readdirSync(cells)) {
-    cpSync(join(cells, cell, 'raw'), join(ASSETS, 'enc-cells', cell), {
-      recursive: true
-    })
-  }
   // The provider's ENC store, with its collection records, is where
   // signalk-underkeel reads the cells from
   cpSync(
@@ -325,65 +319,55 @@ async function convertEnc(configDir: string): Promise<void> {
   )
 }
 
-function containerRuntime(): string {
-  for (const runtime of ['docker', 'podman']) {
-    try {
-      execFileSync(runtime, ['--version'], { stdio: 'ignore' })
-      return runtime
-    } catch {}
-  }
-  throw new BuildFailure('neither docker nor podman is installed')
-}
+type Position = number[]
+type Geometry =
+  | { type: 'Point'; coordinates: Position }
+  | { type: 'MultiPoint'; coordinates: Position[] }
+  | { type: 'LineString'; coordinates: Position[] }
+  | { type: 'MultiLineString'; coordinates: Position[][] }
+  | { type: 'Polygon'; coordinates: Position[][] }
+  | { type: 'MultiPolygon'; coordinates: Position[][][] }
 
 interface Feature {
+  type: 'Feature'
+  geometry: Geometry | null
   properties: Record<string, unknown>
 }
 
-// Reads one S-57 object class from every ENC cell as GeoJSON features
-function encFeatures(
-  runtime: string,
-  layer: string,
-  args: string[]
-): Feature[] {
-  const cells = join(ASSETS, 'enc-cells')
+// The provider keeps the GeoJSON its WebAssembly GDAL made of each cell's
+// layers, `<LAYER>__<cell>.geojson.gz`; soundings come split into points,
+// each with its DEPTH. A cell without such objects has no file for them.
+function encFeatures(layer: string): Feature[] {
   const features: Feature[] = []
-  for (const cell of readdirSync(cells)) {
-    const file = readdirSync(join(cells, cell)).find((f) => f.endsWith('.000'))
-    if (!file) continue
-    let geojson: string
-    try {
-      geojson = execFileSync(
-        runtime,
-        [
-          'run',
-          '--rm',
-          '-v',
-          `${cells}:/cells:ro`,
-          '--entrypoint',
-          'ogr2ogr',
-          CHARTS_TOOLBOX_IMAGE,
-          '-f',
-          'GeoJSON',
-          '/vsistdout/',
-          `/cells/${cell}/${file}`,
-          layer,
-          ...args
-        ],
-        {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
-          maxBuffer: 1 << 28
-        }
-      )
-    } catch (err) {
-      // A cell without such objects has no layer for them at all
-      const stderr = String((err as { stderr?: unknown }).stderr ?? '')
-      if (stderr.includes("Couldn't fetch requested layer")) continue
-      throw err
+  for (const cell of readdirSync(ENC_CELL_CACHE).sort()) {
+    const file = join(
+      ENC_CELL_CACHE,
+      cell,
+      'geojson',
+      `${layer}__${cell}.geojson.gz`
+    )
+    if (!existsSync(file)) continue
+    const collection = JSON.parse(
+      gunzipSync(readFileSync(file)).toString('utf8')
+    ) as { features: Feature[] }
+    for (const feature of collection.features) {
+      if (feature.geometry) features.push(feature)
     }
-    features.push(...(JSON.parse(geojson) as { features: Feature[] }).features)
   }
   return features
+}
+
+function promoteToMulti(geometry: Geometry): Geometry {
+  switch (geometry.type) {
+    case 'Point':
+      return { type: 'MultiPoint', coordinates: [geometry.coordinates] }
+    case 'LineString':
+      return { type: 'MultiLineString', coordinates: [geometry.coordinates] }
+    case 'Polygon':
+      return { type: 'MultiPolygon', coordinates: [geometry.coordinates] }
+    default:
+      return geometry
+  }
 }
 
 function writeMayaraAsset(name: string, features: Feature[]): void {
@@ -396,13 +380,12 @@ function writeMayaraAsset(name: string, features: Feature[]): void {
 
 // The radar emulator paints the coast from the land areas (LNDARE) of the
 // same ENC cells the chart shows, so its picture matches the chart.
-function extractLand(runtime: string): void {
-  const features = encFeatures(runtime, 'LNDARE', [
-    '-nlt',
-    'PROMOTE_TO_MULTI',
-    '-select',
-    'OBJNAM'
-  ])
+function extractLand(): void {
+  const features = encFeatures('LNDARE').map((land): Feature => ({
+    type: 'Feature',
+    geometry: land.geometry && promoteToMulti(land.geometry),
+    properties: { OBJNAM: land.properties.OBJNAM ?? null }
+  }))
   if (features.length === 0) throw new BuildFailure('the ENC holds no land')
   writeMayaraAsset('land.geojson', features)
 }
@@ -433,10 +416,27 @@ async function download(url: string): Promise<Buffer> {
   return Buffer.from(await res.arrayBuffer())
 }
 
+interface GdalJs {
+  open(file: string): Promise<{ datasets: unknown[] }>
+  ogr2ogr(dataset: unknown, options: string[]): Promise<{ local: string }>
+  getFileBytes(file: { local: string }): Promise<Uint8Array>
+}
+
+// GDAL compiled to WebAssembly, the copy charts-provider-simple brings along
+async function loadGdal(): Promise<GdalJs> {
+  const require = createRequire(join(BUILD, 'config', 'package.json'))
+  const initGdalJs = require('gdal3.js/node.js') as (options: {
+    path: string
+    useWorker: boolean
+  }) => Promise<GdalJs>
+  const dist = dirname(require.resolve('gdal3.js/dist/package/gdal3.node.js'))
+  return initGdalJs({ path: relative(process.cwd(), dist), useWorker: false })
+}
+
 // The whole North Europe dataset takes 400 MB of memory in the plugin; cut
 // to the sailing area it is a few MB. The plugin serves the files it finds
 // in its data directory when its auto-update is off.
-async function extractRestrictedAreas(runtime: string): Promise<void> {
+async function extractRestrictedAreas(): Promise<void> {
   const release = `${RESTRICTED_AREAS_RELEASES}/download/${await latestRestrictedAreasTag()}`
   const manifestBytes = await download(`${release}/manifest.json`)
   const manifest = JSON.parse(
@@ -459,26 +459,15 @@ async function extractRestrictedAreas(runtime: string): Promise<void> {
     'restricted-areas'
   )
   mkdirSync(target, { recursive: true })
-  run(runtime, [
-    'run',
-    '--rm',
-    // writes as the build's own user, so the files can be read and removed
-    '--user',
-    `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
-    '-v',
-    `${BUILD}:/in:ro`,
-    '-v',
-    `${target}:/out`,
-    '--entrypoint',
-    'ogr2ogr',
-    CHARTS_TOOLBOX_IMAGE,
+  const gdal = await loadGdal()
+  const { datasets } = await gdal.open(join(BUILD, name))
+  const cut = await gdal.ogr2ogr(datasets[0], [
     '-f',
     'FlatGeobuf',
-    `/out/${name}`,
-    `/in/${name}`,
     '-spat',
     ...RESTRICTED_AREAS_BOX.map(String)
   ])
+  writeFileSync(join(target, name), await gdal.getFileBytes(cut))
   // the dataset date shows in the plugin's status and configuration
   writeFileSync(join(target, 'manifest.json'), manifestBytes)
 }
@@ -490,15 +479,15 @@ const SLENDER_BEACON_SHAPES = new Set([1, 2])
 
 // The emulator echoes the buoys and beacons of the ENC cells; a buoy or a
 // solid beacon returns strongly, a stake or withy weakly.
-function extractMarks(runtime: string): void {
+function extractMarks(): void {
   const features: Feature[] = []
   for (const layer of BUOYS) {
-    for (const buoy of encFeatures(runtime, layer, ['-select', 'OBJNAM'])) {
+    for (const buoy of encFeatures(layer)) {
       features.push({ ...buoy, properties: {} })
     }
   }
   for (const layer of BEACONS) {
-    for (const beacon of encFeatures(runtime, layer, ['-select', 'BCNSHP'])) {
+    for (const beacon of encFeatures(layer)) {
       const slender = SLENDER_BEACON_SHAPES.has(
         Number(beacon.properties.BCNSHP)
       )
@@ -514,38 +503,127 @@ function extractMarks(runtime: string): void {
 // soundings around it, kept within the depth area (DEPARE, DRGARE) it lies
 // in, so the depth follows the chart's own bands between soundings.
 const DEPTH_GRID_SIZE = { width: 1800, height: 1600 }
-// soundings within about 300 m count towards a cell
+const DEPTH_GRID_STEP = {
+  lon: (AREA[2] - AREA[0]) / DEPTH_GRID_SIZE.width,
+  lat: (AREA[3] - AREA[1]) / DEPTH_GRID_SIZE.height
+}
+// soundings within about 300 m count towards a cell, the nearest 8 of them
 const SOUNDING_RADIUS_DEG = 0.004
+const SOUNDINGS_PER_CELL = 8
 const NO_DATA = -9999
 const NO_DEPTH = -32768
 
-const DEPTH_GRID_SCRIPT = `
-set -e
-for cell in /cells/*/*.000; do
-  for layer in DEPARE DRGARE; do
-    ogr2ogr -append -f GPKG /out/depth.gpkg "$cell" -nln areas \
-      -nlt PROMOTE_TO_MULTI -sql "SELECT DRVAL1, DRVAL2 FROM $layer" \
-      2>/dev/null || true
-  done
-  ogr2ogr -append -f GPKG /out/depth.gpkg "$cell" -nln soundings -dim XY \
-    -oo SPLIT_MULTIPOINT=ON -oo ADD_SOUNDG_DEPTH=ON \
-    -sql "SELECT DEPTH FROM SOUNDG" 2>/dev/null || true
-done
-grid="-te ${AREA.join(' ')} -ts ${DEPTH_GRID_SIZE.width} ${DEPTH_GRID_SIZE.height} -ot Float32 -of ENVI"
-gdal_rasterize -q -l areas -a DRVAL1 -init ${NO_DATA} -a_nodata ${NO_DATA} $grid /out/depth.gpkg /out/low.bin
-gdal_rasterize -q -l areas -a DRVAL2 -init ${NO_DATA} -a_nodata ${NO_DATA} $grid /out/depth.gpkg /out/high.bin
-gdal_grid -q -l soundings -zfield DEPTH \
-  -a invdistnn:power=2:radius=${SOUNDING_RADIUS_DEG}:max_points=8:min_points=1:nodata=${NO_DATA} \
-  -txe ${AREA[0]} ${AREA[2]} -tye ${AREA[3]} ${AREA[1]} \
-  -outsize ${DEPTH_GRID_SIZE.width} ${DEPTH_GRID_SIZE.height} \
-  -ot Float32 -of ENVI /out/depth.gpkg /out/soundings.bin
-`
+function cellCentre(col: number, row: number): [number, number] {
+  return [
+    AREA[0] + (col + 0.5) * DEPTH_GRID_STEP.lon,
+    AREA[3] - (row + 0.5) * DEPTH_GRID_STEP.lat
+  ]
+}
 
-function readFloats(file: string): Float32Array {
-  const bytes = readFileSync(file)
-  const values = new Float32Array(bytes.length / 4)
-  for (let i = 0; i < values.length; i++) values[i] = bytes.readFloatLE(i * 4)
-  return values
+// Sets every grid cell whose centre lies inside the polygon (even-odd, so
+// holes stay out); a later polygon overwrites an earlier one.
+function burnPolygon(grid: Float32Array, rings: Position[][], value: number) {
+  const lats = rings.flat().map((p) => p[1])
+  const firstRow = Math.max(
+    0,
+    Math.floor((AREA[3] - Math.max(...lats)) / DEPTH_GRID_STEP.lat - 0.5)
+  )
+  const lastRow = Math.min(
+    DEPTH_GRID_SIZE.height - 1,
+    Math.ceil((AREA[3] - Math.min(...lats)) / DEPTH_GRID_STEP.lat - 0.5)
+  )
+  for (let row = firstRow; row <= lastRow; row++) {
+    const lat = cellCentre(0, row)[1]
+    const crossings: number[] = []
+    for (const ring of rings) {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [x1, y1] = ring[j]
+        const [x2, y2] = ring[i]
+        if (y1 > lat !== y2 > lat) {
+          crossings.push(x1 + ((lat - y1) / (y2 - y1)) * (x2 - x1))
+        }
+      }
+    }
+    crossings.sort((a, b) => a - b)
+    for (let k = 0; k + 1 < crossings.length; k += 2) {
+      const from = Math.max(
+        0,
+        Math.ceil((crossings[k] - AREA[0]) / DEPTH_GRID_STEP.lon - 0.5)
+      )
+      const to = Math.min(
+        DEPTH_GRID_SIZE.width - 1,
+        Math.floor((crossings[k + 1] - AREA[0]) / DEPTH_GRID_STEP.lon - 0.5)
+      )
+      for (let col = from; col <= to; col++) {
+        grid[row * DEPTH_GRID_SIZE.width + col] = value
+      }
+    }
+  }
+}
+
+function polygons(geometry: Geometry): Position[][][] {
+  if (geometry.type === 'Polygon') return [geometry.coordinates]
+  if (geometry.type === 'MultiPolygon') return geometry.coordinates
+  return []
+}
+
+function depthValue(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : NO_DATA
+}
+
+// Inverse distance weighting (power 2) of the nearest soundings within the
+// radius at each cell centre, NO_DATA where none is that close
+function gridSoundings(soundings: Feature[]): Float32Array {
+  const buckets = new Map<string, [number, number, number][]>()
+  const bucket = (lon: number, lat: number) =>
+    `${Math.floor(lon / SOUNDING_RADIUS_DEG)},${Math.floor(lat / SOUNDING_RADIUS_DEG)}`
+  for (const sounding of soundings) {
+    if (sounding.geometry?.type !== 'Point') continue
+    const [lon, lat] = sounding.geometry.coordinates
+    const depth = depthValue(sounding.properties.DEPTH)
+    if (depth === NO_DATA) continue
+    const key = bucket(lon, lat)
+    const list = buckets.get(key) ?? []
+    list.push([lon, lat, depth])
+    buckets.set(key, list)
+  }
+  const grid = new Float32Array(DEPTH_GRID_SIZE.width * DEPTH_GRID_SIZE.height)
+  const near: [number, number][] = []
+  for (let row = 0; row < DEPTH_GRID_SIZE.height; row++) {
+    for (let col = 0; col < DEPTH_GRID_SIZE.width; col++) {
+      const [lon, lat] = cellCentre(col, row)
+      const bx = Math.floor(lon / SOUNDING_RADIUS_DEG)
+      const by = Math.floor(lat / SOUNDING_RADIUS_DEG)
+      near.length = 0
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (const [slon, slat, depth] of buckets.get(
+            `${bx + dx},${by + dy}`
+          ) ?? []) {
+            const d2 = (slon - lon) ** 2 + (slat - lat) ** 2
+            if (d2 <= SOUNDING_RADIUS_DEG ** 2) near.push([d2, depth])
+          }
+        }
+      }
+      let value = NO_DATA
+      if (near.length > 0) {
+        near.sort((a, b) => a[0] - b[0])
+        if (near[0][0] === 0) {
+          value = near[0][1]
+        } else {
+          let weighted = 0
+          let weights = 0
+          for (const [d2, depth] of near.slice(0, SOUNDINGS_PER_CELL)) {
+            weighted += depth / d2
+            weights += 1 / d2
+          }
+          value = weighted / weights
+        }
+      }
+      grid[row * DEPTH_GRID_SIZE.width + col] = value
+    }
+  }
+  return grid
 }
 
 // Charted depth of one cell in cm, or NO_DEPTH outside every depth area.
@@ -558,28 +636,21 @@ function cellDepth(low: number, high: number, sounded: number): number {
   return Math.round(depth * 100)
 }
 
-function extractDepths(runtime: string): void {
-  run(runtime, [
-    'run',
-    '--rm',
-    '--user',
-    `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`,
-    '-v',
-    `${join(ASSETS, 'enc-cells')}:/cells:ro`,
-    '-v',
-    `${BUILD}:/out`,
-    '--entrypoint',
-    'sh',
-    CHARTS_TOOLBOX_IMAGE,
-    '-c',
-    DEPTH_GRID_SCRIPT
-  ])
-  const low = readFloats(join(BUILD, 'low.bin'))
-  const high = readFloats(join(BUILD, 'high.bin'))
-  const sounded = readFloats(join(BUILD, 'soundings.bin'))
-  const cm = Buffer.alloc(low.length * 2)
+function extractDepths(): void {
+  const cells = DEPTH_GRID_SIZE.width * DEPTH_GRID_SIZE.height
+  const low = new Float32Array(cells).fill(NO_DATA)
+  const high = new Float32Array(cells).fill(NO_DATA)
+  for (const area of [...encFeatures('DEPARE'), ...encFeatures('DRGARE')]) {
+    if (!area.geometry) continue
+    for (const rings of polygons(area.geometry)) {
+      burnPolygon(low, rings, depthValue(area.properties.DRVAL1))
+      burnPolygon(high, rings, depthValue(area.properties.DRVAL2))
+    }
+  }
+  const sounded = gridSoundings(encFeatures('SOUNDG'))
+  const cm = Buffer.alloc(cells * 2)
   let water = 0
-  for (let i = 0; i < low.length; i++) {
+  for (let i = 0; i < cells; i++) {
     const depth = cellDepth(low[i], high[i], sounded[i])
     if (depth !== NO_DEPTH) water++
     cm.writeInt16LE(depth, i * 2)
@@ -592,8 +663,8 @@ function extractDepths(runtime: string): void {
     JSON.stringify({
       west: AREA[0],
       north: AREA[3],
-      dLon: (AREA[2] - AREA[0]) / DEPTH_GRID_SIZE.width,
-      dLat: (AREA[3] - AREA[1]) / DEPTH_GRID_SIZE.height,
+      dLon: DEPTH_GRID_STEP.lon,
+      dLat: DEPTH_GRID_STEP.lat,
       ...DEPTH_GRID_SIZE
     })
   )
@@ -691,13 +762,12 @@ try {
     await exited
   }
 }
-// Runs synchronously for minutes, blocking the event loop, so it runs once
+// Runs synchronously for a while, blocking the event loop, so it runs once
 // the server has stopped: a blocked loop misses the server closing an idle
 // keep-alive socket, and the next request would fail on it
-const runtime = containerRuntime()
-extractLand(runtime)
-extractMarks(runtime)
-extractDepths(runtime)
-await extractRestrictedAreas(runtime)
+extractLand()
+extractMarks()
+extractDepths()
+await extractRestrictedAreas()
 rmSync(BUILD, { recursive: true, force: true })
 console.log(`assets ready in ${ASSETS}`)
