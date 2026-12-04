@@ -11,7 +11,7 @@
 // GDAL/tippecanoe pipeline in containers. That needs Docker or Podman here
 // (a GitHub runner has Docker), but not on the Fly machine.
 //
-// Usage: node build-assets.ts <signalk-server version>
+// Usage: node build-assets.ts [signalk-server version, default latest]
 // Needs Node 22.18 or newer, which runs this TypeScript file directly and
 // has node:module stripTypeScriptTypes; the release job uses Node 24.
 
@@ -75,11 +75,7 @@ const POLL_MS = 10_000
 // fetch's own timeouts are minutes, and a trickling body has none
 const REQUEST_TIMEOUT_MS = 30_000
 
-const skVersion = process.argv[2]?.replace(/^v/, '')
-if (!skVersion) {
-  console.error('usage: node build-assets.ts <signalk-server version>')
-  process.exit(1)
-}
+const skVersion = process.argv[2]?.replace(/^v/, '') ?? 'latest'
 
 function run(cmd: string, args: string[], cwd = BUILD): void {
   execFileSync(cmd, args, { cwd, stdio: 'inherit' })

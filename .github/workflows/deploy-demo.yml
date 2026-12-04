@@ -1,7 +1,7 @@
 name: Deploy demo.signalk.org
 
 # The asset build takes long, so it runs apart from the release: after each
-# release, and on demand to pick up demo changes and the newest server master.
+# release, and on demand to pick up demo changes and new plugin releases.
 on:
   workflow_run:
     workflows:
@@ -9,24 +9,18 @@ on:
     types:
       - completed
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Signal K server release for the chart conversion, e.g. v2.37.0'
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 env:
   FLY_APP: demo-signalk-org
-  # The demo runs on upstream master, which carries server changes the demo
-  # relies on before they are released.
-  SK_IMAGE_TAG: master-24.x
+  # the release that started the run, or the newest release on a manual run
+  SK_IMAGE_TAG: ${{ github.event.workflow_run.head_branch || 'latest' }}
 
-# A run waits for the ones before it, so a manual run of a version that turns
-# out to be unpublished cannot cancel a release's deploy, and queue: max keeps
-# every waiting run instead of only the newest.
+# A run waits for the ones before it, so a manual run cannot cancel a
+# release's deploy, and queue: max keeps every waiting run instead of only the
+# newest.
 concurrency:
   group: deploy-demo
   cancel-in-progress: false
@@ -35,33 +29,15 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    # A manual release run has a branch, not a release tag. The release's
-    # conclusion is not checked: a later job, such as the latest.signalk.org
-    # deploy, can fail after the server image was published.
+    # A manual release run has a branch, not a release tag, and a beta stays
+    # off the showcase. The release's conclusion is not checked: a later job,
+    # such as the latest.signalk.org deploy, can fail after the server image
+    # was published.
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      startsWith(github.event.workflow_run.head_branch, 'v')
+      (startsWith(github.event.workflow_run.head_branch, 'v') &&
+      !contains(github.event.workflow_run.head_branch, 'beta'))
     steps:
-      - name: Pick the server version
-        id: vars
-        env:
-          VERSION: ${{ inputs.version || github.event.workflow_run.head_branch }}
-          # the first release with read-only plugin routes, through which
-          # visitors open the radar GUI; it also honours
-          # DISABLE_SECURITY_ACTIVATION, which keeps them from creating an admin
-          MIN_VERSION: v2.31.0
-        run: |
-          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::'$VERSION' is not a release tag"
-            exit 1
-          fi
-          core="${VERSION%%-*}"
-          oldest=$(printf '%s\n' "$MIN_VERSION" "$core" | sort -V | head -n 1)
-          if [[ "$oldest" != "$MIN_VERSION" || ( "$core" == "$MIN_VERSION" && "$VERSION" != "$core" ) ]]; then
-            echo "::error::$VERSION predates $MIN_VERSION, which the demo needs for read-only radar access and a locked security activation"
-            exit 1
-          fi
-          echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Check the server image is published
         run: |
           if ! docker manifest inspect "signalk/signalk-server:$SK_IMAGE_TAG" > /dev/null; then
@@ -84,11 +60,12 @@ jobs:
       - name: Test the demo director plugin
         working-directory: ./fly_io/demo_signalk_org/demo-director
         run: npm install --no-package-lock --no-audit --no-fund && npm test
+      # Converts the Waddenzee inland ENC (S-57) to vector tiles with
+      # charts-provider-simple in a throwaway server, and takes the depths and
+      # land for the demo boat's sounder and radar from the same cells
       - name: Build the demo plugin, charts and tidal data
         working-directory: ./fly_io/demo_signalk_org
-        run: node build-assets.ts "$TAG"
-        env:
-          TAG: ${{ steps.vars.outputs.tag }}
+        run: node build-assets.ts
       # The history (signalk-parquet) lives on a volume, so it survives a deploy
       - name: Keep the history on a volume
         working-directory: ./fly_io/demo_signalk_org
