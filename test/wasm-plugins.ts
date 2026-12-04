@@ -276,6 +276,24 @@ describe('WASM Plugins', function () {
       expect(wasmPlugin!.description).to.include('Hello World')
     })
 
+    it('serves the files in its public directory without listing a webapp', async function () {
+      const port = server!.app.config.settings.port
+
+      const icon = await fetch(
+        `http://0.0.0.0:${port}/@signalk/example-hello-assemblyscript/icon.svg`
+      )
+      expect(icon.status).to.equal(200)
+      expect(icon.headers.get('content-type')).to.match(/^image\/svg\+xml/)
+      expect(await icon.text()).to.include('<svg')
+
+      const webapps: Array<{ name: string }> = await (
+        await fetch(`http://0.0.0.0:${port}/skServer/webapps`)
+      ).json()
+      expect(webapps.map((w) => w.name)).to.not.include(
+        '@signalk/example-hello-assemblyscript'
+      )
+    })
+
     it('WASM plugin can be enabled and started', async function () {
       const port = server!.app.config.settings.port
       const pluginId = '_signalk_example-hello-assemblyscript'

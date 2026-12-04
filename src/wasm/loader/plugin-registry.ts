@@ -98,32 +98,36 @@ function addNodejsPluginCompat(plugin: WasmPlugin, pluginId: string): void {
 }
 
 /**
- * Mount webapp static files and register with app.webapps for WASM plugins
- * that have the signalk-webapp keyword
+ * Serve a WASM plugin's `public/` directory under its package name, so a
+ * plugin can ship icons, images and pages without returning them from its
+ * HTTP handlers. Only a plugin with the signalk-webapp keyword is also
+ * listed as a webapp; it is served from the package root when it has no
+ * `public/` directory.
  */
-function mountWasmWebapp(
+function mountWasmStaticFiles(
   app: any,
   packageName: string,
   packageJson: any,
   location: string
 ): void {
   const keywords = packageJson.keywords || []
+  const isWebapp = keywords.includes('signalk-webapp')
 
-  // Check if this is a webapp
-  if (!keywords.includes('signalk-webapp')) {
+  const packagePath = path.join(location, packageName)
+  const publicPath = path.join(packagePath, 'public')
+  const staticPath = fs.existsSync(publicPath)
+    ? publicPath
+    : isWebapp
+      ? packagePath
+      : undefined
+  if (staticPath) {
+    debug(`Serving WASM plugin files /${packageName}: ${staticPath}`)
+    app.use('/' + packageName, serveStaticFiles(staticPath))
+  }
+
+  if (!isWebapp) {
     return
   }
-
-  // Find public folder
-  const packagePath = path.join(location, packageName)
-  let webappPath = packagePath
-  if (fs.existsSync(path.join(packagePath, 'public'))) {
-    webappPath = path.join(packagePath, 'public')
-  }
-
-  // Mount static files
-  debug(`Mounting WASM webapp /${packageName}: ${webappPath}`)
-  app.use('/' + packageName, serveStaticFiles(webappPath))
 
   // Create webapp metadata for admin UI
   const webappMetadata = {
@@ -180,8 +184,7 @@ export async function registerWasmPlugin(
 
     const wasmPath = path.join(location, packageName, packageJson.wasmManifest)
 
-    // Mount webapp static files if this is a signalk-webapp
-    mountWasmWebapp(app, packageName, packageJson, location)
+    mountWasmStaticFiles(app, packageName, packageJson, location)
 
     const capabilities: WasmCapabilities = {
       network: packageJson.wasmCapabilities?.network || false,
