@@ -24,7 +24,7 @@ describe('Plugin urlencoded POST bodies without security', () => {
 
   it('parses urlencoded POST bodies on plugin routes', async () => {
     const port = await freeport()
-    const server = new Server({ config: { settings: { port } } })
+    const server = new Server({ config: { settings: { port, mdns: false } } })
 
     await server.start()
     try {

@@ -8,17 +8,21 @@ const { registerActionHandler } = require('../dist/put')
 const WebSocket = require('ws')
 const _ = require('lodash')
 // const { WsPromiser } = require('./servertestutilities')
+const { serverTestConfigDirectory } = require('./servertestutilities')
 
 describe('Put Requests', () => {
   let server, url, port
 
   before(async function () {
+    // Otherwise the server reads and writes the host's own ~/.signalk.
+    process.env.SIGNALK_NODE_CONFIG_DIR = serverTestConfigDirectory()
     port = await freeport()
     url = `http://0.0.0.0:${port}`
     const serverApp = new Server({
       config: {
         settings: {
           port,
+          mdns: false,
           interfaces: {
             plugins: false
           }

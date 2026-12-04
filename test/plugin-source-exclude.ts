@@ -63,7 +63,7 @@ describe('Plugin excludeSelf / excludeSources', () => {
   ): Promise<any[]> => {
     writeConfig(options)
     const port = await freeport()
-    const server = new Server({ config: { settings: { port } } })
+    const server = new Server({ config: { settings: { port, mdns: false } } })
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const captured: any[] = []

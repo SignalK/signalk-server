@@ -27,7 +27,7 @@ describe('Plugin crash isolation', () => {
 
     const port = await freeport()
     const server = new Server({
-      config: { settings: { port } }
+      config: { settings: { port, mdns: false } }
     })
     await server.start()
 

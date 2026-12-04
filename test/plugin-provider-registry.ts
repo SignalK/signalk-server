@@ -65,7 +65,7 @@ describe('Plugin provider registries', () => {
   it('gives a plugin both halves of the history provider registry', async function () {
     this.timeout(TEST_TIMEOUT_MS)
     const port = await freeport()
-    const server = new Server({ config: { settings: { port } } })
+    const server = new Server({ config: { settings: { port, mdns: false } } })
     await server.start()
     try {
       const plugin = server.app.plugins.find(
@@ -91,7 +91,7 @@ describe('Plugin provider registries', () => {
   it('withdraws a provider without stopping the plugin', async function () {
     this.timeout(TEST_TIMEOUT_MS)
     const port = await freeport()
-    const server = new Server({ config: { settings: { port } } })
+    const server = new Server({ config: { settings: { port, mdns: false } } })
     await server.start()
     try {
       const plugin = server.app.plugins.find(

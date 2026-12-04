@@ -118,6 +118,7 @@ describe('Vessel base data: ship type (design.aisShipType)', () => {
       path.join(configDir, 'settings.json'),
       JSON.stringify({
         port,
+        mdns: false,
         interfaces: { plugins: false },
         useBaseDeltas: false,
         pipedProviders: []
