@@ -7,10 +7,11 @@
 // in ./assets, laid out like the server's config directory, for the
 // Dockerfile to copy.
 //
-// The ENC conversion runs charts-provider-simple in a throwaway Signal K
-// server on this machine, because the converter is the plugin's own
-// GDAL/tippecanoe pipeline in containers. That needs Docker or Podman here
-// (a GitHub runner has Docker), but not on the Fly machine.
+// The ENC conversion runs charts-provider-simple, whose converter is GDAL
+// compiled to WebAssembly, in a throwaway Signal K server on this machine,
+// so the Fly machine needs no converter. The land, buoys, beacons, depths
+// and restricted areas are read with the GDAL of the plugin's charts-toolbox
+// image, which needs Docker or Podman here (a GitHub runner has Docker).
 //
 // Usage: node build-assets.ts [signalk-server version, default latest]
 // Needs Node 22.18 or newer, which runs this TypeScript file directly and
@@ -58,9 +59,6 @@ const TIDAL_SOURCE = 'utcef_wadden_dcsm_hd'
 // the ENC cells for the radar emulator
 const CHARTS_TOOLBOX_IMAGE =
   'ghcr.io/dirkwa/signalk-charts-provider-simple/charts-toolbox:1.1.0'
-// Runs the ENC converter's containers during the build only, so it is not
-// one of the demo's own plugins in config/package.json
-const SIGNALK_CONTAINER_VERSION = '1.36.1'
 // west, south, east, north
 const AREA = [4.6, 52.8, 5.95, 53.6] as const
 // The restricted areas are cut to a wider box than the chart, so zooming
@@ -204,16 +202,14 @@ function prepareServer(): string {
         'signalk-charts-provider-simple': pinnedVersion(
           'signalk-charts-provider-simple'
         ),
-        'signalk-tidal-currents': pinnedVersion('signalk-tidal-currents'),
-        'signalk-container': SIGNALK_CONTAINER_VERSION
+        'signalk-tidal-currents': pinnedVersion('signalk-tidal-currents')
       }
     })
   )
   run('npm', ['install', '--no-audit', '--no-fund'], configDir)
   for (const id of [
     'signalk-charts-provider-simple',
-    'signalk-tidal-currents',
-    'signalk-container'
+    'signalk-tidal-currents'
   ]) {
     writeFileSync(
       join(configDir, 'plugin-config-data', `${id}.json`),
