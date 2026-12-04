@@ -30,7 +30,7 @@ These numbers demonstrate the configuration, not recommended limits for a vessel
 
 ## Notifications and applications
 
-For the self vessel, the server watches values with zone metadata and publishes state changes at `notifications.<path>`. For the example above that is `notifications.navigation.speedOverGround`. The notification contains the state, message and requested presentation methods. Metadata such as `warnMethod` and `alarmMethod` can request `visual` or `sound`; the default is visual. A receiving application still has to support and act on those methods.
+For the self vessel, the server watches values with zone metadata and publishes state changes at `notifications.<path>`. For the example above that is `notifications.navigation.speedOverGround`. The notification contains the state, message and requested presentation methods. Metadata such as `warnMethod` and `alarmMethod` can request `visual` or `sound`; the default is visual. A receiving application still has to support and act on those methods. The server evaluates zones only while **Manage Notifications** is on in **Server → Settings** (the default). With it off, the server leaves zones to an external notification handler or to the applications that evaluate them, and those have to apply each zone's delay themselves.
 
 Zone metadata also lets applications show meaningful ranges alongside the raw value. Delaying a notification does not delay incoming readings or remove the ranges from metadata, so a display may show a high reading before its delayed alarm is raised.
 
