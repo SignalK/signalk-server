@@ -2,9 +2,10 @@
 // JavaScript, and the large demo assets: the Waddenzee ENC
 // as vector MBTiles plus its raw S-57 cells, a coastline clipped to the
 // area, the land, buoys and beacons of the ENC cells for the radar emulator,
-// a grid of their charted depths for the demo boat's sounder, and the Netherlands
-// tidal current dataset. They land in ./assets, laid out like the server's
-// config directory, for the Dockerfile to copy.
+// a grid of their charted depths for the demo boat's sounder, and the Wadden
+// Sea tidal streams (Rijkswaterstaat/Deltares DCSM-FM, CC BY 4.0). They land
+// in ./assets, laid out like the server's config directory, for the
+// Dockerfile to copy.
 //
 // The ENC conversion runs charts-provider-simple in a throwaway Signal K
 // server on this machine, because the converter is the plugin's own
@@ -52,7 +53,7 @@ const COASTLINE_URL =
   'https://github.com/macjl/signalk-distance-to-shore-world-coastline/releases/download/v2026.06.03-1/world-display-z0-z11-runtime-z12.mbtiles.zip'
 const COASTLINE_ZIP_ENTRY = 'world-display-z0-z11-runtime-z12.mbtiles'
 const COASTLINE_MAX_ZOOM = 12
-const TIDAL_SOURCE = 'utcef_netherlands'
+const TIDAL_SOURCE = 'utcef_wadden_dcsm_hd'
 // charts-provider-simple's GDAL image, whose ogr2ogr extracts the land of
 // the ENC cells for the radar emulator
 const CHARTS_TOOLBOX_IMAGE =
