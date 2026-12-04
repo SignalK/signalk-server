@@ -85,6 +85,7 @@ import { ThrottledCaller } from './throttledCaller'
 import { Zones } from './zones'
 import { isManagingNotifications } from './api/notifications'
 import checkNodeVersion from './version'
+import { hostWithoutPort } from './hostHeader'
 import helmet from 'helmet'
 const debug = createDebug('signalk-server')
 
@@ -1157,7 +1158,7 @@ function startRedirectToSsl(
 ) {
   const redirectApp = express()
   redirectApp.use((req: Request, res: Response) => {
-    const host = req.headers.host?.split(':')[0]
+    const host = hostWithoutPort(req.headers.host ?? '')
     res.redirect(`https://${host}:${redirectPort}${req.path}`)
   })
   const server = http.createServer(redirectApp)
