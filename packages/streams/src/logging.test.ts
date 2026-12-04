@@ -12,7 +12,7 @@ import {
 import { getFullLogDir, listLogFiles, getLogger } from './logging'
 import type { LoggingApp } from './logging'
 import { FileTimestampStreamWithDelete } from './logging'
-import { compressLogFile } from './log-compressor'
+import { compressLogFile, STAGING_DIR_PREFIX } from './log-compressor'
 import { gunzipSync } from 'zlib'
 
 function createLoggingApp(
@@ -264,12 +264,90 @@ describe('logging', () => {
 
   describe('log compression', () => {
     let tmpDir: string
+    let dirMadeAt: number
+    const opened: FileTimestampStreamWithDelete[] = []
+
+    /**
+     * A stream of this class keeps a timer to rotate the file, and the
+     * compressor is started when its stream ends, so work can still be running
+     * inside the log directory after a test has returned. Every stream is
+     * created through here to be able to close it, and to keep a rotation that
+     * fires too late from raising an unhandled 'error' at the process.
+     */
+    function tracked(
+      app: LoggingApp,
+      fullLogDir: string,
+      filesToKeep: number | undefined,
+      options: ConstructorParameters<typeof FileTimestampStreamWithDelete>[3]
+    ): FileTimestampStreamWithDelete {
+      const stream = new FileTimestampStreamWithDelete(
+        app,
+        fullLogDir,
+        filesToKeep,
+        options
+      )
+      stream.on('error', () => undefined)
+      opened.push(stream)
+      return stream
+    }
+
+    async function closeAll(): Promise<void> {
+      await Promise.all(
+        opened.splice(0, opened.length).map(
+          (stream) =>
+            new Promise<void>((resolve) => {
+              if (stream.destroyed) {
+                resolve()
+                return
+              }
+              stream.once('close', () => resolve())
+              // Bounded: a stream that never reports its close must not hold
+              // the whole suite.
+              void delay(3000).then(() => resolve())
+              stream.destroy()
+            })
+        )
+      )
+    }
+
+    /**
+     * Waits for the compressor that belongs to this run to leave the
+     * directory. Staging directories are named for the run that made them, and
+     * the ones a test planted itself carry an old modification time, so only a
+     * young one means work that has not settled yet.
+     */
+    async function waitForCompressor(): Promise<void> {
+      const deadline = Date.now() + 5000
+      for (;;) {
+        const names = await fs.promises.readdir(tmpDir).catch(() => undefined)
+        if (names === undefined) {
+          return
+        }
+        const working = names.filter((name) => {
+          if (!name.startsWith(STAGING_DIR_PREFIX)) {
+            return false
+          }
+          try {
+            return fs.statSync(path.join(tmpDir, name)).mtimeMs >= dirMadeAt
+          } catch {
+            return false
+          }
+        })
+        if (working.length === 0 || Date.now() > deadline) {
+          return
+        }
+        await delay(20)
+      }
+    }
 
     beforeEach(() => {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-log-test-'))
+      dirMadeAt = Date.now()
     })
 
-    afterEach(() => {
+    afterEach(async () => {
+      await closeAll()
+      await waitForCompressor()
       fs.rmSync(tmpDir, { recursive: true, force: true })
     })
 
@@ -554,7 +632,7 @@ describe('logging', () => {
     it('compresses a file once it has been rotated', async function () {
       this.timeout(15000)
       const app = createLoggingApp({ configPath: tmpDir })
-      const stream = new FileTimestampStreamWithDelete(app, tmpDir, undefined, {
+      const stream = tracked(app, tmpDir, undefined, {
         path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
       })
 
@@ -586,7 +664,7 @@ describe('logging', () => {
     it('recovers a staged log left behind by an interrupted run', async function () {
       this.timeout(15000)
       const app = createLoggingApp({ configPath: tmpDir })
-      const stream = new FileTimestampStreamWithDelete(app, tmpDir, undefined, {
+      const stream = tracked(app, tmpDir, undefined, {
         path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
       })
       const abandoned = path.join(tmpDir, '.compress-abandoned')
@@ -621,7 +699,7 @@ describe('logging', () => {
     it('keeps a staged copy when its hour is in use again', async function () {
       this.timeout(15000)
       const app = createLoggingApp({ configPath: tmpDir })
-      const stream = new FileTimestampStreamWithDelete(app, tmpDir, undefined, {
+      const stream = tracked(app, tmpDir, undefined, {
         path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
       })
       const abandoned = path.join(tmpDir, '.compress-abandoned')
@@ -656,7 +734,7 @@ describe('logging', () => {
         configPath: tmpDir,
         settings: { compressOldLogs: false }
       })
-      const stream = new FileTimestampStreamWithDelete(app, tmpDir, undefined, {
+      const stream = tracked(app, tmpDir, undefined, {
         path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
       })
       const abandoned = path.join(tmpDir, '.compress-abandoned')
@@ -686,7 +764,7 @@ describe('logging', () => {
     it('leaves a staging directory alone when it holds something else', async function () {
       this.timeout(15000)
       const app = createLoggingApp({ configPath: tmpDir })
-      const stream = new FileTimestampStreamWithDelete(app, tmpDir, undefined, {
+      const stream = tracked(app, tmpDir, undefined, {
         path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
       })
       const foreign = path.join(tmpDir, '.compress-foreign')
@@ -716,7 +794,7 @@ describe('logging', () => {
         configPath: tmpDir,
         settings: { compressOldLogs: false }
       })
-      const stream = new FileTimestampStreamWithDelete(app, tmpDir, undefined, {
+      const stream = tracked(app, tmpDir, undefined, {
         path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
       })
 
