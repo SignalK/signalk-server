@@ -41,7 +41,11 @@ import { ToPreferredDelta } from './deltaPriority'
 import { StreamBundle, toDelta } from './streambundle'
 import { ContextMatcher } from './types'
 import { wildcardMatcher } from './wildcard'
-import { isUnsubscribeAll, isUnsubscribeById } from './unsubscribe-message'
+import {
+  isUnsubscribeAll,
+  isUnsubscribeById,
+  UnknownSubscriptionIdError
+} from './unsubscribe-message'
 const debug = createDebug('signalk-server:subscriptionmanager')
 
 interface BusesMap {
@@ -379,12 +383,21 @@ class SubscriptionManager implements ISubscriptionManager {
       unsubscribes.length = 0
     } else if (isUnsubscribeById(msg)) {
       const named = namedSubscriptions.get(unsubscribes)
-      for (const { subscriptionId } of msg.unsubscribe) {
-        named?.get(subscriptionId)?.()
+      const unknown: string[] = []
+      for (const id of msg.unsubscribe) {
+        const release = named?.get(id)
+        if (release) {
+          release()
+        } else {
+          unknown.push(id)
+        }
+      }
+      if (unknown.length > 0) {
+        throw new UnknownSubscriptionIdError(unknown)
       }
     } else {
       throw new Error(
-        `Only '{"context":"*","unsubscribe":[{"path":"*"}]}' or an unsubscribe listing subscriptionIds is supported, received ${JSON.stringify(
+        `Only '{"context":"*","unsubscribe":[{"path":"*"}]}' or an unsubscribe listing subscriptionIds ('{"unsubscribe":["<id>"]}') is supported, received ${JSON.stringify(
           msg
         )}`
       )

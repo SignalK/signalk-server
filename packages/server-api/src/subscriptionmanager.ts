@@ -45,11 +45,11 @@ export interface SubscribeMessage {
   subscribe: SubscriptionOptions[]
 
   /**
-   * A name the client gives this subscription, unique among the
-   * subscriptions made with the same `unsubscribes` (on a WebSocket or TCP
-   * stream: the same connection). An unsubscribe naming it ends this
-   * subscription and leaves the others running. A subscribe with a name
-   * already in use is refused through the error callback.
+   * A name a WebSocket or TCP client gives this subscription, unique on its
+   * connection. An unsubscribe listing it ends this subscription and leaves
+   * the others running. A subscribe with a name already in use on the
+   * connection is refused. Plugins end a single subscription with the
+   * function `subscribe()` returns instead.
    */
   subscriptionId?: string
 
@@ -155,8 +155,8 @@ export type SubscriptionOptions = (
  *
  * Either ends every subscription (`{"context": "*", "unsubscribe": [{"path": "*"}]}`)
  * or the subscriptions named by their `subscriptionId`
- * (`{"context": "*", "unsubscribe": [{"subscriptionId": "depth"}]}`). An id that
- * names no subscription is ignored.
+ * (`{"unsubscribe": ["depth", "wind"]}`). An id that names no subscription
+ * is refused with an error; the other ids listed still end theirs.
  * @category Server API
  */
 export type UnsubscribeMessage =
@@ -168,6 +168,5 @@ export type UnsubscribeMessage =
       unsubscribe: [{ path: '*' }]
     }
   | {
-      context?: '*'
-      unsubscribe: { subscriptionId: string }[]
+      unsubscribe: string[]
     }

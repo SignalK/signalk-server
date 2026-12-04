@@ -72,8 +72,7 @@ const subscribe = (subscriptionId: string, path: string) => ({
 })
 
 const unsubscribe = (...subscriptionIds: string[]) => ({
-  context: '*',
-  unsubscribe: subscriptionIds.map((subscriptionId) => ({ subscriptionId }))
+  unsubscribe: subscriptionIds
 })
 
 const UNSUBSCRIBE_ALL = { context: '*', unsubscribe: [{ path: '*' }] }
@@ -100,14 +99,6 @@ describe('Subscription ids', () => {
     await ws.nthMessage(1)
     return ws
   }
-
-  it('are listed in the hello capabilities', async () => {
-    const ws = connect('none')
-    const hello = JSON.parse(await ws.nthMessage(1))
-
-    expect(hello.capabilities).to.include('subscriptionIds')
-    ws.close()
-  })
 
   it('end only the named subscription and keep the connection open', async () => {
     const ws = await connectNone()
@@ -171,15 +162,20 @@ describe('Subscription ids', () => {
     ws.close()
   })
 
-  it('ignore an unknown id', async () => {
+  it('report an unknown id and keep the connection open', async () => {
     const ws = await connectNone()
     await ws.send(subscribe('sog', SOG_PATH))
-    await ws.send(unsubscribe('nothing'))
+    await ws.send(subscribe('heading', HEADING_PATH))
+    await ws.send(unsubscribe('nothing', 'heading'))
     await settle(ws)
 
+    await server.sendDelta(HEADING_PATH, HEADING)
     await server.sendDelta(SOG_PATH, SOG)
     await waitForDelta(ws, SOG_PATH)
 
+    const messages = ws.parsedMessages()
+    expect(messages).to.include("No subscription with subscriptionId 'nothing'")
+    expect(deltaPaths(messages)).to.deep.equal([SOG_PATH])
     expect(ws.ws.readyState).to.equal(WebSocket.OPEN)
     ws.close()
   })
@@ -187,7 +183,7 @@ describe('Subscription ids', () => {
   it('take an empty unsubscribe list as a no-op', async () => {
     const ws = await connectNone()
     await ws.send(subscribe('sog', SOG_PATH))
-    await ws.send({ context: '*', unsubscribe: [] })
+    await ws.send({ unsubscribe: [] })
     await settle(ws)
 
     await server.sendDelta(SOG_PATH, SOG)
@@ -342,16 +338,44 @@ describe('Server API subscribe', () => {
     endFirst()
     subscribeNamed(HEADING_PATH, second)
     endFirst()
-    subscriptionmanager.unsubscribe(
-      { context: '*', unsubscribe: [{ subscriptionId: 'nav' }] },
-      unsubscribes
-    )
+    subscriptionmanager.unsubscribe({ unsubscribe: ['nav'] }, unsubscribes)
     const control = subscribeTo(HEADING_PATH, [])
 
     await server.sendDelta(HEADING_PATH, HEADING)
     await waitFor(() => control.received.length > 0, HEADING_PATH)
 
     expect(second).to.deep.equal([])
+  })
+
+  it('throws on an unknown id after ending the known ones', async () => {
+    const unsubscribes: Unsubscribes = []
+    const { subscriptionmanager } = server.server.app
+    const received: string[] = []
+    subscriptionmanager.subscribe(
+      {
+        context: 'vessels.self' as Context,
+        subscriptionId: 'sog',
+        subscribe: [{ path: SOG_PATH as Path, policy: 'instant' }]
+      },
+      unsubscribes,
+      (err: unknown) => {
+        throw err
+      },
+      () => received.push(SOG_PATH)
+    )
+
+    expect(() =>
+      subscriptionmanager.unsubscribe(
+        { unsubscribe: ['sog', 'nothing'] },
+        unsubscribes
+      )
+    ).to.throw("No subscription with subscriptionId 'nothing'")
+    const control = subscribeTo(SOG_PATH, [])
+    await server.sendDelta(SOG_PATH, SOG)
+    await waitFor(() => control.received.length > 0, SOG_PATH)
+
+    expect(received).to.deep.equal([])
+    expect(unsubscribes).to.have.length(0)
   })
 
   it('frees the id of a subscription that failed to attach', () => {

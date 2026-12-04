@@ -15,9 +15,18 @@ export function isUnsubscribeAll(msg: UnsubscribeShape): boolean {
 
 export function isUnsubscribeById(
   msg: UnsubscribeShape
-): msg is { unsubscribe: { subscriptionId: string }[] } {
+): msg is { unsubscribe: string[] } {
   return (
     Array.isArray(msg.unsubscribe) &&
-    msg.unsubscribe.every((row) => typeof row?.subscriptionId === 'string')
+    msg.unsubscribe.every((id) => typeof id === 'string')
   )
+}
+
+export class UnknownSubscriptionIdError extends Error {
+  constructor(ids: string[]) {
+    super(
+      `No subscription with subscriptionId ${ids.map((id) => `'${id}'`).join(', ')}`
+    )
+    this.name = 'UnknownSubscriptionIdError'
+  }
 }

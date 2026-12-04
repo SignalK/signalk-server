@@ -125,7 +125,7 @@ In the `stop()` method each subcription in the `unsubscribes` array is _unsubscr
 
 ### Ending a single subscription
 
-`subscribe()` returns a function that ends that subscription alone, for a plugin that changes what it listens to while it runs. The subscription is also in `unsubscribes`, so `stop()` still ends everything:
+`subscribe()` returns a function that ends that subscription alone, for a plugin that changes what it listens to while it runs:
 
 ```javascript
 const endDepth = app.subscriptionmanager.subscribe(
@@ -144,7 +144,7 @@ endDepth()
 
 #### Over a WebSocket or TCP stream
 
-A client names a subscription with `subscriptionId`, unique on its connection, and ends it by that name; its other subscriptions keep running:
+A client names a subscription with `subscriptionId`, unique on its connection, and ends it by this id; its other subscriptions keep running:
 
 ```json
 {
@@ -156,15 +156,14 @@ A client names a subscription with `subscriptionId`, unique on its connection, a
 
 ```json
 {
-  "context": "*",
-  "unsubscribe": [{ "subscriptionId": "depth" }]
+  "unsubscribe": ["depth"]
 }
 ```
 
 - A subscribe with an id already in use on the connection is refused, on a WebSocket with an error message, and the subscription holding that id keeps running.
-- An unsubscribe may list several ids. An id that names no subscription is ignored.
+- An unsubscribe may list several ids. An id that names no subscription is answered with an error message; the other ids still end their subscriptions, and the connection stays open.
 - Unsubscribe-all (`"unsubscribe": [{ "path": "*" }]`) also ends the named subscriptions, and their ids can then be used again.
-- Servers that predate this close the connection on any unsubscribe other than unsubscribe-all. Check that the `capabilities` array of the hello message contains `subscriptionIds` first.
+- Older servers close the connection on any unsubscribe other than unsubscribe-all.
 
 ### Subscribing to `name`, `mmsi` and other root values
 

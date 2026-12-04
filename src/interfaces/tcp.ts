@@ -19,6 +19,7 @@ import split from 'split'
 import { createDebug } from '../debug'
 import { Interface, SignalKServer } from '../types'
 import { Delta, Unsubscribes } from '@signalk/server-api'
+import { UnknownSubscriptionIdError } from '../unsubscribe-message'
 import {
   BackpressureManager,
   parseBackpressureThresholds
@@ -199,6 +200,10 @@ function socketMessageHandler(
       try {
         app.subscriptionmanager.unsubscribe(msg, unsubscribes)
       } catch (e: any) {
+        if (e instanceof UnknownSubscriptionIdError) {
+          socket.write(JSON.stringify(e.message) + '\r\n')
+          return
+        }
         console.error(e)
         socket.write(JSON.stringify(e.message))
         socket.end(() => {
