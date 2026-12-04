@@ -68,6 +68,7 @@ describe('Course Api', () => {
       startTime: data.startTime,
       targetArrivalTime: null,
       arrivalCircle: 0,
+      autoAdvance: 'either',
       activeRoute: null,
       nextPoint: {
         type: 'Location',
@@ -198,6 +199,7 @@ describe('Course Api', () => {
     expect(data).to.deep.equal({
       startTime: data.startTime,
       arrivalCircle: 99,
+      autoAdvance: 'either',
       targetArrivalTime: null,
       activeRoute: null,
       nextPoint: {
@@ -248,6 +250,7 @@ describe('Course Api', () => {
       targetArrivalTime: null,
       activeRoute: null,
       arrivalCircle: 99,
+      autoAdvance: 'either',
       nextPoint: null,
       previousPoint: null
     })
@@ -344,6 +347,7 @@ describe('Course Api', () => {
       startTime: data.startTime,
       targetArrivalTime: data.targetArrivalTime,
       arrivalCircle: 0,
+      autoAdvance: 'either',
       activeRoute: {
         href,
         pointIndex: 0,
@@ -533,6 +537,7 @@ describe('Course Api', () => {
       targetArrivalTime: null,
       activeRoute: null,
       arrivalCircle: 0,
+      autoAdvance: 'either',
       nextPoint: null,
       previousPoint: null
     })
@@ -762,10 +767,205 @@ describe('Course Api', () => {
       startTime: null,
       targetArrivalTime: null,
       arrivalCircle: 98,
+      autoAdvance: 'either',
       activeRoute: null,
       nextPoint: null,
       previousPoint: null
     })
+
+    stop()
+  })
+
+  it('can set autoAdvance', async function () {
+    const { selfGetJson, selfPut, stop } = await startServer()
+
+    await selfPut('navigation/course/autoAdvance', { value: 'off' }).then(
+      (response) => response.status.should.equal(200)
+    )
+    await selfPut('navigation/course/autoAdvance', { value: 'always' }).then(
+      (response) => response.status.should.equal(400)
+    )
+
+    const data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('off')
+
+    stop()
+  })
+
+  it('applies autoAdvance only once it is saved', async function () {
+    const { server, selfGetJson, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const store = (server.app.courseApi as any).store
+    const write = store.write.bind(store)
+    let failWrite: (error: Error) => void = () => undefined
+    const writeStarted = new Promise<void>((started) => {
+      store.write = () =>
+        new Promise((_resolve, reject) => {
+          failWrite = reject
+          started()
+        })
+    })
+
+    const pending = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    await writeStarted
+    let data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('either')
+
+    failWrite(new Error('disk full'))
+    await pending.then((response) => response.status.should.equal(500))
+    data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('either')
+
+    store.write = write
+    stop()
+  })
+
+  it('keeps a later autoAdvance when an earlier save fails', async function () {
+    const { server, selfGetJson, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const courseApi = server.app.courseApi as any
+    const store = courseApi.store
+    const write = store.write.bind(store)
+    let failFirst: (error: Error) => void = () => undefined
+    let writes = 0
+    store.write = (data: unknown) =>
+      ++writes === 1
+        ? new Promise((_resolve, reject) => {
+            failFirst = reject
+          })
+        : write(data)
+    const writeCourse = courseApi.writeCourse.bind(courseApi)
+    let queued = 0
+    courseApi.writeCourse = (...args: unknown[]) => {
+      queued++
+      return writeCourse(...args)
+    }
+    const queuedReaches = async (count: number) => {
+      while (queued < count) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    }
+
+    const first = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    await queuedReaches(1)
+    const second = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    await queuedReaches(2)
+    expect(writes).to.equal(1)
+    failFirst(new Error('disk full'))
+    await first.then((response) => response.status.should.equal(500))
+    await second.then((response) => response.status.should.equal(200))
+
+    const data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('off')
+    const saved = JSON.parse(await readFile(courseFile(), 'utf8')) as CourseInfo
+    expect(saved.autoAdvance).to.equal('off')
+
+    store.write = write
+    courseApi.writeCourse = writeCourse
+    stop()
+  })
+
+  it('keeps autoAdvance when the course is cleared while it saves', async function () {
+    const { server, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const courseApi = server.app.courseApi as any
+    const store = courseApi.store
+    const write = store.write.bind(store)
+    const held: Array<() => void> = []
+    // Holds each write as the store's own write would have serialised it
+    store.write = (data: unknown) => {
+      const copy = structuredClone(data)
+      return new Promise<void>((resolve) => held.push(resolve)).then(() =>
+        write(copy)
+      )
+    }
+    const writeHeld = async () => {
+      while (held.length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    }
+    const releaseNext = async () => {
+      await writeHeld()
+      held.shift()?.()
+    }
+
+    const pending = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    await writeHeld()
+    await courseApi.clearDestination()
+    await releaseNext()
+    await pending.then((response) => response.status.should.equal(200))
+    await releaseNext()
+    await courseApi.courseWrites
+
+    const saved = JSON.parse(await readFile(courseFile(), 'utf8')) as CourseInfo
+    expect(saved.autoAdvance).to.equal('off')
+
+    store.write = write
+    stop()
+  })
+
+  it('keeps autoAdvance across a cleared course and a restart', async function () {
+    const first = await startServer()
+    await first.sendDelta('navigation.position', {
+      latitude: -35.45,
+      longitude: 138.0
+    })
+    await first
+      .selfPut('navigation/course/destination', {
+        position: { latitude: -35.5, longitude: 138.7 }
+      })
+      .then((response) => response.status.should.equal(200))
+    await first
+      .selfPut('navigation/course/autoAdvance', { value: 'perpendicular' })
+      .then((response) => response.status.should.equal(200))
+    await first.server.app.courseApi.clearDestination()
+    await persistedCourse((course) => course?.nextPoint === null)
+    await first.stop()
+
+    const course = await courseAfterRestart()
+    expect(course.nextPoint).to.equal(null)
+    expect(course.autoAdvance).to.equal('perpendicular')
+  })
+
+  it('keeps the arrival circle without a course across a restart', async function () {
+    const first = await startServer()
+    await first
+      .selfPut('navigation/course/arrivalCircle', { value: 50 })
+      .then((response) => response.status.should.equal(200))
+    await first
+      .selfPut('navigation/course/autoAdvance', { value: 'off' })
+      .then((response) => response.status.should.equal(200))
+    await persistedCourse((course) => course?.autoAdvance === 'off')
+    await first.stop()
+
+    const course = await courseAfterRestart()
+    expect(course.nextPoint).to.equal(null)
+    expect(course.arrivalCircle).to.equal(50)
+    expect(course.autoAdvance).to.equal('off')
+  })
+
+  it('saves autoAdvance without a destination from an NMEA source', async function () {
+    const { server, selfPut, sendDelta, stop } = await startServer()
+    await sendDelta('navigation.position', { latitude: 43.02, longitude: 7.84 })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const courseApi = server.app.courseApi as any
+    await courseApi.parseStreamValue(
+      {
+        type: 'NMEA0183',
+        $source: 'nmea.external',
+        msg: 'RMB',
+        path: 'navigation.courseRhumbline.nextPoint.position'
+      },
+      { latitude: 43.03, longitude: 7.94 }
+    )
+
+    await selfPut('navigation/course/autoAdvance', { value: 'off' }).then(
+      (response) => response.status.should.equal(200)
+    )
+
+    const saved = JSON.parse(await readFile(courseFile(), 'utf8')) as CourseInfo
+    expect(saved.autoAdvance).to.equal('off')
+    expect(saved.nextPoint).to.equal(null)
 
     stop()
   })
@@ -878,6 +1078,108 @@ describe('Course Api', () => {
 
     const course = await courseAfterRestart()
     expect(course.nextPoint).to.equal(null)
+  })
+
+  it('keeps the settings saved with a waypoint that no longer exists', async function () {
+    const first = await startServer()
+    await first.stop()
+    await mkdir(path.dirname(courseFile()), { recursive: true })
+    await writeFile(
+      courseFile(),
+      JSON.stringify({
+        startTime: new Date().toISOString(),
+        targetArrivalTime: null,
+        arrivalCircle: 50,
+        autoAdvance: 'off',
+        activeRoute: null,
+        nextPoint: {
+          href: '/resources/waypoints/ac3a3b2d-07e8-4f25-92bc-98e7c92f7f1a',
+          position: { latitude: 60.1699, longitude: 24.9384 },
+          type: 'Waypoint'
+        },
+        previousPoint: null
+      })
+    )
+
+    const course = await courseAfterRestart()
+    expect(course.nextPoint).to.equal(null)
+    expect(course.arrivalCircle).to.equal(50)
+    expect(course.autoAdvance).to.equal('off')
+  })
+
+  it('saves autoAdvance only after the saved course is restored', async function () {
+    const { server, selfGetJson, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const courseApi = server.app.courseApi as any
+    const href = '/resources/waypoints/ac3a3b2d-07e8-4f25-92bc-98e7c92f7f1a'
+    await mkdir(path.dirname(courseFile()), { recursive: true })
+    await writeFile(
+      courseFile(),
+      JSON.stringify({
+        startTime: new Date().toISOString(),
+        targetArrivalTime: null,
+        arrivalCircle: 50,
+        autoAdvance: 'off',
+        activeRoute: null,
+        nextPoint: {
+          href,
+          position: { latitude: 60.1699, longitude: 24.9384 },
+          type: 'Waypoint'
+        },
+        previousPoint: null
+      })
+    )
+    const getResource = courseApi.resourcesApi.getResource
+    let releaseLookup: () => void = () => undefined
+    const lookupReleased = new Promise<void>((release) => {
+      releaseLookup = release
+    })
+    let lookupStarted: () => void = () => undefined
+    const lookupEntered = new Promise<void>((entered) => {
+      lookupStarted = entered
+    })
+    courseApi.resourcesApi.getResource = async () => {
+      lookupStarted()
+      await lookupReleased
+      return {
+        feature: {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [24.9384, 60.1699] }
+        }
+      }
+    }
+    let restored: Promise<void> = Promise.resolve()
+    const settingWaits = new Promise<void>((waiting) => {
+      Object.defineProperty(courseApi, 'restored', {
+        configurable: true,
+        get: () => {
+          waiting()
+          return restored
+        },
+        set: (value: Promise<void>) => {
+          restored = value
+        }
+      })
+    })
+
+    courseApi.restored = courseApi.restoreCourse()
+    const put = selfPut('navigation/course/autoAdvance', {
+      value: 'perpendicular'
+    })
+    await settingWaits
+    await lookupEntered
+    releaseLookup()
+    await put.then((response) => response.status.should.equal(200))
+
+    const data = (await selfGetJson('navigation/course')) as CourseInfo
+    expect(data.autoAdvance).to.equal('perpendicular')
+    const saved = JSON.parse(await readFile(courseFile(), 'utf8')) as CourseInfo
+    expect(saved.nextPoint?.href).to.equal(href)
+    expect(saved.arrivalCircle).to.equal(50)
+    expect(saved.autoAdvance).to.equal('perpendicular')
+
+    courseApi.resourcesApi.getResource = getResource
+    stop()
   })
 
   it('drops a persisted destination with an invalid position', async function () {

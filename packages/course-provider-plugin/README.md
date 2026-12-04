@@ -15,6 +15,8 @@ allow the following notifications to be raised:
 
 - **`notifications.navigation.perpendicularPassed`**: _alert_ message is sent when the perpendicular line (relative to `navigation.course.previousPoint.position` at the destination has been passed by the vessel.
 
+While a route is followed, these notifications are raised only at its last point when the plugin moves the route on by itself (see _Route advance_ below).
+
 ## Configuration
 
 **Notifications:** provides configuration for generated notifications.
@@ -25,3 +27,9 @@ allow the following notifications to be raised:
 
 - **GreatCircle (default)**: populates values using _GreatCircle_ calculations.
 - **Rhumbline**: populates values using _Rhumbline_ calculations.
+
+## Route advance
+
+The plugin moves an active route on to its next point when the vessel arrives at the current one, never from the last point. What counts as arriving, or whether the route moves on by itself at all, is the Course API's `autoAdvance` setting, described in [Advancing automatically](https://github.com/SignalK/signalk-server/blob/master/docs/develop/rest-api/course_api.md#advancing-automatically).
+
+The plugin advances through the Course API, by starting the route again at its next point.
