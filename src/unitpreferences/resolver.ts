@@ -5,7 +5,7 @@ import {
   getActivePresetForUser,
   getDefaultCategory,
   getListedCategory,
-  getParentCategory,
+  isKindOfCategory,
   hasNarrowerCategory
 } from './loader'
 import {
@@ -33,7 +33,7 @@ export function narrowToListedCategory(
     return displayUnits
   }
   const listed = getListedCategory(signalkPath)
-  return listed && getParentCategory(listed) === displayUnits.category
+  return listed && isKindOfCategory(listed, displayUnits.category)
     ? { ...displayUnits, category: listed }
     : displayUnits
 }

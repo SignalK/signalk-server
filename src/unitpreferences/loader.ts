@@ -253,7 +253,7 @@ function loadActivePreset(): void {
 }
 
 /**
- * Read a preset, giving it the settings of a broader category for each
+ * Read a preset, giving it the settings of the closest broader category for each
  * narrower one it has none for, so that a preset that does not tell them
  * apart shows both in one unit.
  */
@@ -263,11 +263,13 @@ function readPreset(presetPath: string): Preset {
   if (!presetCategories) {
     return preset
   }
-  for (const [category, parent] of Object.entries(
-    categories.parentCategories ?? {}
-  )) {
-    if (!presetCategories[category] && presetCategories[parent]) {
-      presetCategories[category] = presetCategories[parent]
+  for (const category of Object.keys(categories.parentCategories ?? {})) {
+    let broader = getParentCategory(category)
+    while (broader && !presetCategories[broader]) {
+      broader = getParentCategory(broader)
+    }
+    if (!presetCategories[category] && broader) {
+      presetCategories[category] = presetCategories[broader]
     }
   }
   return preset
@@ -402,11 +404,24 @@ export function hasNarrowerCategory(category: string): boolean {
  * The broader category a category is a kind of, such as `pressure` for
  * `fluidPressure`.
  */
-export function getParentCategory(category: string): string | undefined {
+function getParentCategory(category: string): string | undefined {
   const parents = categories.parentCategories
   return parents && Object.hasOwn(parents, category)
     ? parents[category]
     : undefined
+}
+
+/**
+ * Whether a category is a kind of a broader one, directly or through
+ * another, such as `dissolvedSolids` of `percentage` through `salinity`.
+ */
+export function isKindOfCategory(category: string, broader: string): boolean {
+  for (let c = getParentCategory(category); c; c = getParentCategory(c)) {
+    if (c === broader) {
+      return true
+    }
+  }
+  return false
 }
 
 export function getDefaultCategory(

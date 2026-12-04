@@ -258,6 +258,15 @@ describe('Unit Preferences', function () {
       ).to.include({ category: 'fluidPressure', targetUnit: 'psi' })
     })
 
+    it('resolves a stored category in a narrower one two levels down', function () {
+      expect(
+        resolvePathDisplayUnits('watermaker.main.salinity', {
+          units: 'ratio',
+          displayUnits: { category: 'percentage' }
+        })
+      ).to.include({ category: 'dissolvedSolids', targetUnit: 'ppm' })
+    })
+
     it('keeps a stored category the path is not listed under a narrower kind of', function () {
       expect(
         resolvePathDisplayUnits('electrical.ac.shore.phase.A.frequency', {
@@ -271,6 +280,66 @@ describe('Unit Preferences', function () {
           displayUnits: { category: 'fluidPressure' }
         })
       ).to.include({ category: 'fluidPressure', targetUnit: 'bar' })
+    })
+
+    describe('in a preset with salinity but no dissolved solids', function () {
+      const TEST_USER = 'salinity-only-user'
+      const presetName = 'salinity-only'
+      const presetPath = path.join(
+        serverTestConfigDirectory(),
+        'unitpreferences',
+        'presets',
+        'custom',
+        `${presetName}.json`
+      )
+
+      before(function () {
+        fs.mkdirSync(path.dirname(presetPath), { recursive: true })
+        fs.writeFileSync(
+          presetPath,
+          JSON.stringify({
+            version: '1.0.0',
+            name: presetName,
+            categories: {
+              percentage: { baseUnit: 'ratio', targetUnit: 'percent' },
+              salinity: {
+                baseUnit: 'ratio',
+                targetUnit: 'ppm',
+                displayFormat: '0'
+              }
+            }
+          })
+        )
+        invalidatePresetCache(presetName)
+        saveUserPreferences(TEST_USER, { activePreset: presetName })
+      })
+
+      after(async function () {
+        fs.unlinkSync(presetPath)
+        invalidatePresetCache(presetName)
+        await rimraf(
+          path.join(
+            serverTestConfigDirectory(),
+            'applicationData',
+            'users',
+            TEST_USER
+          )
+        )
+      })
+
+      it('shows watermaker water in the salinity unit', function () {
+        expect(
+          resolvePathDisplayUnits(
+            'watermaker.main.salinity',
+            { units: 'ratio' },
+            TEST_USER
+          )
+        ).to.include({
+          category: 'dissolvedSolids',
+          targetUnit: 'ppm',
+          displayFormat: '0'
+        })
+      })
     })
 
     describe('in a preset written without them', function () {

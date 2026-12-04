@@ -67,6 +67,6 @@
     "fluidPressure": "pressure",
     "rotationalSpeed": "frequency",
     "salinity": "percentage",
-    "dissolvedSolids": "percentage"
+    "dissolvedSolids": "salinity"
   }
 }
