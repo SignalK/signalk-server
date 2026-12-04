@@ -116,6 +116,7 @@ interface Spark {
   skConnectedAt?: string
   skPendingAccessRequest?: boolean
   skTrackedDeviceId?: string
+  skEnded?: boolean
   logUnsubscribe?: () => void
   onDisconnects: Array<() => void>
   hasServerEvents?: boolean
@@ -766,9 +767,11 @@ function wsInterface(app: WsApp): WsApi {
               `${spark.id} end ${JSON.stringify(spark.query)} ${spark.request._resolvedIp}:${principalId}`
             )
 
+            spark.skEnded = true
             if (spark.skTrackedDeviceId && app.deviceTracker) {
               app.deviceTracker.onDisconnect(spark.skTrackedDeviceId)
             }
+            spark.skTrackedDeviceId = undefined
 
             unsubscribes.forEach((unsubscribe) => unsubscribe())
 
@@ -1439,7 +1442,8 @@ const isSelfSubscription = (query: Spark['query']): boolean =>
 // authentication on the same socket re-keys the tracked device, or stops
 // tracking when the socket no longer belongs to a device.
 function trackDeviceConnect(app: WsApp, spark: Spark): void {
-  if (!app.deviceTracker) {
+  // An access request or login can complete after its socket has ended
+  if (!app.deviceTracker || spark.skEnded) {
     return
   }
   const principal = spark.request.skPrincipal
