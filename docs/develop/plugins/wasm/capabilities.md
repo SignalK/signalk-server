@@ -292,6 +292,19 @@ Every event carries a `type`. Subscription events also carry the `handle` they b
 
 AssemblyScript plugins use the wrappers and error code constants from the SDK's `ble` module.
 
+**Rust Example:**
+
+```rust
+#[link(wasm_import_module = "env")]
+extern "C" {
+    fn sk_ble_subscribe_gatt(desc_ptr, desc_len) -> handle;
+    fn sk_ble_gatt_write(handle, uuid_ptr, uuid_len, data_ptr, data_len, with_response) -> i32;
+    fn sk_ble_gatt_close(handle) -> i32;
+    fn sk_ble_subscribe_advertisements() -> i32;
+    fn sk_ble_unsubscribe_advertisements() -> i32;
+}
+```
+
 ## PUT Handlers API
 
 WASM plugins can register PUT handlers to respond to PUT requests from clients, enabling vessel control and configuration management.
