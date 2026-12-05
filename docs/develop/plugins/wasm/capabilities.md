@@ -296,14 +296,51 @@ AssemblyScript plugins use the wrappers and error code constants from the SDK's 
 
 ```rust
 #[link(wasm_import_module = "env")]
-extern "C" {
-    fn sk_ble_subscribe_gatt(desc_ptr, desc_len) -> handle;
-    fn sk_ble_gatt_write(handle, uuid_ptr, uuid_len, data_ptr, data_len, with_response) -> i32;
-    fn sk_ble_gatt_close(handle) -> i32;
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    fn sk_ble_subscribe_gatt(desc_ptr: *const u8, desc_len: usize) -> i32;
+    fn sk_ble_gatt_write(handle: i32, uuid_ptr: *const u8, uuid_len: usize,
+                         data_ptr: *const u8, data_len: usize, with_response: i32) -> i32;
+    fn sk_ble_gatt_close(handle: i32) -> i32;
     fn sk_ble_subscribe_advertisements() -> i32;
     fn sk_ble_unsubscribe_advertisements() -> i32;
 }
+
+#[derive(Deserialize)]
+struct Advertisement { mac: String, name: Option<String>, rssi: f64 }
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum BleEvent {
+    Connected { handle: i32 },
+    Disconnected { handle: i32 },
+    Notify { handle: i32, uuid: String, data: String }, // data is hex
+    Error { handle: i32, message: String },
+    Advertisement { advertisement: Advertisement },
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ble_handler(ptr: *const u8, len: usize) {
+    let json = unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(ptr, len)) };
+    match serde_json::from_str::<BleEvent>(json) {
+        Ok(BleEvent::Advertisement { advertisement: a }) if a.name.as_deref() == Some("ULTRASONIC") => {
+            unsafe { sk_ble_unsubscribe_advertisements(); }
+            // SERVICE_UUID / CHAR_UUID: the Calypso's UUIDs, from nRF Connect
+            let desc = serde_json::json!({
+                "mac": a.mac, "service": SERVICE_UUID, "notify": [CHAR_UUID]
+            }).to_string();
+            let handle = unsafe { sk_ble_subscribe_gatt(desc.as_ptr(), desc.len()) };
+            debug(&format!("subscribed {} -> handle {}", a.mac, handle));
+        }
+        Ok(BleEvent::Notify { uuid, data, .. }) => { /* decode hex, sk_handle_message a delta */ }
+        Ok(_) => {}
+        Err(e) => debug(&format!("bad BLE event: {e}")),
+    }
+}
+
 ```
+
+Call sk_ble_subscribe_advertisements() from plugin_start; the server releases everything when the plugin stops.
 
 ## PUT Handlers API
 
