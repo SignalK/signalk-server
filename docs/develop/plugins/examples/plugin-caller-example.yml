@@ -5,13 +5,13 @@
 #   .github/workflows/signalk-ci.yml
 #
 # It calls the shared SignalK workflow which tests your plugin
-# across Linux, macOS, and Windows (Node 22, 24 and 26). The Signal K
+# on Linux x64 and arm64 (Node 22, 24 and 26) by default. The Signal K
 # integration test is opt-in — the auto-run job below disables it;
 # use the manual trigger to enable it per run.
 #
 # On push/PR it runs with sensible defaults.
 # You can also trigger it manually from the GitHub Actions UI
-# with custom settings (Node versions, integration tests).
+# with custom settings (platforms, Node versions, integration tests).
 # ─────────────────────────────────────────────────────────────
 
 name: SignalK Plugin CI
@@ -50,6 +50,11 @@ on:
         required: false
         default: '["22", "24", "26"]'
         type: string
+      platforms:
+        description: 'JSON array of platforms: linux, linux-arm64, macos, windows'
+        required: false
+        default: '["linux", "linux-arm64"]'
+        type: string
       enable-signalk-integration:
         description: Start SignalK server and install plugin for integration testing
         required: false
@@ -82,5 +87,6 @@ jobs:
       format-check-command: ${{ inputs.format-check-command }}
       coverage-command: ${{ inputs.coverage-command }}
       node-versions: ${{ inputs.node-versions }}
+      platforms: ${{ inputs.platforms }}
       enable-signalk-integration: ${{ inputs.enable-signalk-integration }}
       signalk-server-versions: ${{ inputs.signalk-server-versions }}

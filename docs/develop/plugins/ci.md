@@ -4,7 +4,7 @@ title: Plugin CI/CD
 
 # Continuous Integration for Plugins
 
-Signal K provides a reusable GitHub Actions workflow that tests your plugin across all platforms where Signal K server runs. Even plugins without a test suite benefit — the workflow validates your plugin's structure, entry point, configuration schema, lifecycle, and API usage.
+Signal K provides a reusable GitHub Actions workflow that tests your plugin on Linux x64 and arm64 by default, with macOS and Windows available as opt-ins. Even plugins without a test suite benefit — the workflow validates your plugin's structure, entry point, configuration schema, lifecycle, and API usage.
 
 ## Quick Start
 
@@ -24,7 +24,7 @@ jobs:
     uses: SignalK/signalk-server/.github/workflows/plugin-ci.yml@master
 ```
 
-Push to GitHub — your plugin is now tested on Linux (x64 + arm64), macOS, and Windows.
+Push to GitHub to test your plugin on Linux x64 and arm64.
 
 ## Manual Trigger with Custom Settings
 
@@ -45,7 +45,14 @@ See [`examples/plugin-caller-example.yml`](examples/plugin-caller-example.yml) f
 | macOS    | arm64        | GitHub-hosted runner                    |
 | Windows  | x64          | GitHub-hosted runner                    |
 
-Each platform runs every Node version in the `node-versions` input; see the input table below for the default.
+Each platform runs every Node version in the `node-versions` input; see the input table below for the default. The default covers Linux x64 and arm64. To test all four platforms, pass this input to the reusable workflow:
+
+```yaml
+with:
+  platforms: '["linux", "linux-arm64", "macos", "windows"]'
+```
+
+For these results to appear in the App Store platform matrix, run the checks on the commit recorded in the published npm package's `gitHead`.
 
 There is no 32-bit ARM (armv7) platform: Signal K Server requires Node.js 22 or later and no longer supports armv7, as described in [Breaking Changes](../../breaking_changes.md).
 
@@ -104,6 +111,7 @@ jobs:
 | `format-check-command`       | _(empty)_                    | Blocking format check (e.g. `npm run prettier:check`, `npx biome check .`); skipped when empty                           |
 | `coverage-command`           | _(empty)_                    | Runs tests with coverage (e.g. `npm run coverage`); replaces the standard test run and writes output to the step summary |
 | `node-versions`              | see below                    | Node versions for the desktop and integration jobs                                                                       |
+| `platforms`                  | Linux x64 and arm64          | Desktop platforms to test on: any of `"linux"`, `"linux-arm64"`, `"macos"`, `"windows"`                                  |
 | `build-node-version`         | `24`                         | Node version that runs the build once, on Linux                                                                          |
 | `artifact-name-suffix`       | _(empty)_                    | Suffix for the artifact names; set it only when one workflow run calls plugin-ci more than once                          |
 | `enable-armv7`               | `false`                      | Deprecated and ignored — there is no armv7 platform                                                                      |
