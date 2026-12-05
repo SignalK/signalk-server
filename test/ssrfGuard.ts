@@ -2,7 +2,7 @@ import { expect } from 'chai'
 import * as http from 'http'
 import { AddressInfo } from 'net'
 import {
-  assertAllowedHost,
+  allowedHostname,
   BlockedHostError,
   isBlockedAddress,
   ssrfSafeLookup
@@ -55,20 +55,27 @@ describe('ssrfGuard', () => {
     })
   })
 
-  describe('assertAllowedHost', () => {
+  describe('allowedHostname', () => {
     // Node connects directly to IP literals without invoking the lookup, so
     // these must be caught synchronously.
-    ;['127.0.0.1', '169.254.169.254', '::1', '::ffff:169.254.169.254'].forEach(
-      (host) => {
-        it(`throws for literal ${host}`, () => {
-          expect(() => assertAllowedHost(host)).to.throw(BlockedHostError)
-        })
-      }
-    )
-    ;['192.168.1.50', '8.8.8.8', 'example.com'].forEach((host) => {
-      it(`allows ${host}`, () => {
-        expect(() => assertAllowedHost(host)).to.not.throw()
+    ;[
+      '127.0.0.1',
+      '169.254.169.254',
+      '::1',
+      '[::1]',
+      '::ffff:169.254.169.254'
+    ].forEach((host) => {
+      it(`throws for literal ${host}`, () => {
+        expect(() => allowedHostname(host)).to.throw(BlockedHostError)
       })
+    })
+    ;['192.168.1.50', '8.8.8.8', 'example.com', 'fd00::5'].forEach((host) => {
+      it(`allows ${host}`, () => {
+        expect(allowedHostname(host)).to.equal(host)
+      })
+    })
+    it('strips the brackets of an IPv6 address', () => {
+      expect(allowedHostname('[2001:db8::5]')).to.equal('2001:db8::5')
     })
   })
 
