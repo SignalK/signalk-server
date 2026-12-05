@@ -577,6 +577,9 @@ class Server {
             }
 
             if (typeof update.source !== 'undefined') {
+              if (typeof update.source.src === 'number') {
+                update.source.src = String(update.source.src)
+              }
               // Respect an existing label if the upstream provider has
               // already set one that is schema-conformant (no slashes
               // or other special characters that would fail Signal K
