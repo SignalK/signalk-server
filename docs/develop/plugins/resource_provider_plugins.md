@@ -129,6 +129,8 @@ A Resource Provider plugin must implement ALL methods in {@link @signalk/server-
 
 Each method should return a **Promise** on success and `throw` on error, if a request is not serviced or is not implemented.
 
+When `setResource` or `deleteResource` throws, the error's `message` is returned to the client, so write it for the client: say why the request was refused. The response status is `400` unless the error carries a numeric `statusCode` between `400` and `599`, which is used instead.
+
 _Example:_
 
 ```javascript

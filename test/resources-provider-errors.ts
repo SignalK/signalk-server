@@ -1,0 +1,104 @@
+import chai from 'chai'
+import { v4 as uuidv4 } from 'uuid'
+import { startServer } from './ts-servertestutilities'
+chai.should()
+
+const RESOURCE_TYPE = 'testThings'
+const PROVIDER_ID = 'rejecting-provider'
+const REJECTION = 'field "x" is not allowed'
+
+interface FailedResponse {
+  state: string
+  statusCode: number
+  message: string
+}
+
+describe('Resources API provider errors', () => {
+  let running: Awaited<ReturnType<typeof startServer>>
+  let rejection: Error
+
+  before(async () => {
+    running = await startServer()
+    running.server.app.resourcesApi.register(PROVIDER_ID, {
+      type: RESOURCE_TYPE,
+      methods: {
+        listResources: () => Promise.reject(rejection),
+        getResource: () => Promise.resolve({}),
+        setResource: () => Promise.reject(rejection),
+        deleteResource: () => Promise.reject(rejection)
+      }
+    })
+  })
+
+  after(async () => {
+    await running?.stop()
+  })
+
+  beforeEach(() => {
+    rejection = new Error(REJECTION)
+  })
+
+  const expectFailure = async (
+    response: Response,
+    status: number,
+    text?: string
+  ) => {
+    response.status.should.equal(status)
+    const body = (await response.json()) as FailedResponse
+    body.state.should.equal('FAILED')
+    body.statusCode.should.equal(status)
+    if (text) {
+      body.message.should.contain(text)
+    }
+    return body
+  }
+
+  it('returns the provider message with 400 when a create is rejected', async () => {
+    await expectFailure(
+      await running.post(`/resources/${RESOURCE_TYPE}`, {}),
+      400,
+      REJECTION
+    )
+  })
+
+  it('returns the provider message with 400 when an update is rejected', async () => {
+    await expectFailure(
+      await running.put(`/resources/${RESOURCE_TYPE}/${uuidv4()}`, {}),
+      400,
+      REJECTION
+    )
+  })
+
+  it('returns the provider message with 400 when a delete is rejected', async () => {
+    await expectFailure(
+      await running.del(`/resources/${RESOURCE_TYPE}/${uuidv4()}`),
+      400,
+      REJECTION
+    )
+  })
+
+  it('uses a 4xx or 5xx statusCode set on the provider error', async () => {
+    Object.assign(rejection, { statusCode: 409 })
+    await expectFailure(
+      await running.put(`/resources/${RESOURCE_TYPE}/${uuidv4()}`, {}),
+      409,
+      REJECTION
+    )
+  })
+
+  it('ignores a statusCode on the provider error that is not an error status', async () => {
+    Object.assign(rejection, { statusCode: 200 })
+    await expectFailure(
+      await running.put(`/resources/${RESOURCE_TYPE}/${uuidv4()}`, {}),
+      400,
+      REJECTION
+    )
+  })
+
+  it('keeps answering 404 when a provider refuses a list', async () => {
+    await expectFailure(
+      await running.get(`/resources/${RESOURCE_TYPE}?provider=${PROVIDER_ID}`),
+      404
+    )
+  })
+})
