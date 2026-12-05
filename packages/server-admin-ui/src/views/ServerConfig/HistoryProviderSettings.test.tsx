@@ -22,15 +22,58 @@ describe('HistoryProviderSettings', () => {
     expect(container.firstChild).toBeNull()
   })
 
-  it('stays hidden with a single available provider', () => {
-    const { container } = render(<HistoryProviderSettings />)
+  it('shows the sole provider as read-only', () => {
+    render(<HistoryProviderSettings />)
     setProviders({
       ids: ['questdb'],
       defaultId: 'questdb',
       configuredId: 'questdb',
       configuredAvailable: true
     })
-    expect(container.firstChild).toBeNull()
+    expect(screen.getByText('Default History Provider')).toBeInTheDocument()
+    expect(screen.getByRole('combobox')).toHaveValue('questdb')
+    expect(screen.getByRole('combobox')).toBeDisabled()
+  })
+
+  it('explains that no provider is available after the first snapshot', () => {
+    render(<HistoryProviderSettings />)
+    setProviders({
+      ids: [],
+      defaultId: undefined,
+      configuredId: undefined,
+      configuredAvailable: false
+    })
+    expect(screen.getByText('Default History Provider')).toBeInTheDocument()
+    expect(
+      screen.getByText(/No history providers are registered/)
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
+  })
+
+  it('keeps the card visible as providers appear and disappear', () => {
+    render(<HistoryProviderSettings />)
+    for (const ids of [
+      [],
+      ['questdb'],
+      ['questdb', 'influx'],
+      ['questdb'],
+      []
+    ]) {
+      setProviders({
+        ids,
+        defaultId: ids[0],
+        configuredId: undefined,
+        configuredAvailable: false
+      })
+      expect(screen.getByText('Default History Provider')).toBeInTheDocument()
+      if (ids.length === 0) {
+        expect(
+          screen.getByText(/No history providers are registered/)
+        ).toBeInTheDocument()
+      } else {
+        expect(screen.getByRole('combobox')).toHaveValue('questdb')
+      }
+    }
   })
 
   it('shows the selector when there is a choice to make', () => {
@@ -43,6 +86,7 @@ describe('HistoryProviderSettings', () => {
     })
     expect(screen.getByText('Default History Provider')).toBeInTheDocument()
     expect(screen.getByRole('combobox')).toHaveValue('questdb')
+    expect(screen.getByRole('combobox')).toBeEnabled()
   })
 
   it('warns with the fallback name when the configured provider is unavailable', () => {
@@ -57,6 +101,7 @@ describe('HistoryProviderSettings', () => {
       screen.getByText(/"questdb" is not currently available/)
     ).toBeInTheDocument()
     expect(screen.getByText(/using "influx" as fallback/)).toBeInTheDocument()
+    expect(screen.getByRole('combobox')).toBeEnabled()
   })
 
   it('clears the warning when a new snapshot reports the provider back', () => {
