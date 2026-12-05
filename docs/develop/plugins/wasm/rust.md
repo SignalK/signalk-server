@@ -296,7 +296,7 @@ The link must resolve where the server runs. A server in a container sees only t
 mkdir -p ~/.signalk/dev
 mv /path/to/your/my-rust-wasm-plugin ~/.signalk/dev/
 cd ~/.signalk/node_modules
-ln -s ../dev/my-rust-wasm-plugin my-rust-wasm-plugin
+ln -sfn ../dev/my-rust-wasm-plugin my-rust-wasm-plugin  # replaces an existing link
 ```
 
 After a rebuild, disable and re-enable the plugin in **Plugin Config** to load the new `plugin.wasm`; the server keeps running.
@@ -307,6 +307,8 @@ After a rebuild, disable and re-enable the plugin in **Plugin Config** to load t
 mkdir -p ~/.signalk/node_modules/my-rust-wasm-plugin
 cp plugin.wasm package.json ~/.signalk/node_modules/my-rust-wasm-plugin/
 ```
+
+This copies `plugin.wasm`, so keep the copy from Step 5 and `"wasmManifest": "plugin.wasm"`. A `wasmManifest` that points into `target/` only suits the symlink, which brings the whole project along.
 
 **Option 3: NPM Package Install**
 
