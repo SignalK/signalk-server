@@ -1,3 +1,5 @@
+import { ipKeyGenerator } from 'express-rate-limit'
+
 export const LOGIN_RATE_LIMIT_MESSAGE =
   'Too many login attempts from this IP, please try again later'
 
@@ -30,11 +32,14 @@ export function createLoginRateLimiter(
   return {
     check(ip: string): { allowed: boolean; retryAfterMs: number } {
       const now = Date.now()
-      let entry = entries.get(ip)
+      // An IPv6 client can pick a new address from its prefix for every
+      // attempt, so it is counted by its /56 like express-rate-limit does.
+      const key = ipKeyGenerator(ip)
+      let entry = entries.get(key)
 
       if (!entry || now >= entry.resetTime) {
         entry = { count: 0, resetTime: now + windowMs }
-        entries.set(ip, entry)
+        entries.set(key, entry)
       }
 
       entry.count++
