@@ -84,7 +84,11 @@ import {
 } from './version'
 import { Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
-import { HullTypeSchema, type HullType } from '@signalk/server-api/typebox'
+import {
+  HullTypeSchema,
+  SignalKUuidSchema,
+  type HullType
+} from '@signalk/server-api/typebox'
 import { ManufacturerCodeValues } from '@canboat/ts-pgns'
 
 const MAX_RATE_LIMIT_WINDOW_MS = 2 ** 31 - 1
@@ -1467,6 +1471,31 @@ module.exports = function (
 
     // Checked before any field is set, so a refused request leaves the
     // vessel as it was.
+    if (
+      !isUndefined(vessel.mmsi) &&
+      vessel.mmsi !== null &&
+      vessel.mmsi !== '' &&
+      (typeof vessel.mmsi !== 'string' ||
+        vessel.mmsi.length !== 9 ||
+        !/^[0-9]{9}$/.test(vessel.mmsi))
+    ) {
+      res.status(400).type('text/plain').send('MMSI must be nine digits')
+      return
+    }
+    if (
+      !isUndefined(vessel.uuid) &&
+      vessel.uuid !== null &&
+      vessel.uuid !== '' &&
+      (typeof vessel.uuid !== 'string' ||
+        vessel.uuid.trim() !== vessel.uuid ||
+        !Value.Check(SignalKUuidSchema, vessel.uuid))
+    ) {
+      res
+        .status(400)
+        .type('text/plain')
+        .send('UUID must have the form urn:mrn:signalk:uuid:<UUID v4>')
+      return
+    }
     if (
       !isUndefined(vessel.hullType) &&
       vessel.hullType !== null &&
