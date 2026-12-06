@@ -145,6 +145,7 @@ const SRC_PATHS = [
 const PATH_POSITION = 'navigation.position'
 const PATH_ACTIVE_ROUTE = 'navigation.course.activeRoute'
 const PATH_AUTO_ADVANCE = 'navigation.course.autoAdvance'
+const COURSE_PATH_PREFIX = 'navigation.course.'
 const PATH_RESOURCES_ROUTE_PREFIX = 'resources.route'
 
 module.exports = (server: CourseComputerApp): Plugin => {
@@ -279,12 +280,17 @@ module.exports = (server: CourseComputerApp): Plugin => {
     server.debug('Initialising Stream Subscriptions....')
     getPaths(skPaths)
 
+    // The course paths arrive unbuffered: a period buffers each path on
+    // its own timer, which would let a position be measured against one
+    // route's next point while the active route still names another. The
+    // Course API sends them together, so they are delivered together.
     const subscription: SubscribeMessage = {
       context: 'vessels.self' as Context,
-      subscribe: skPaths.map((p) => ({
-        path: p,
-        period: 500
-      })) as SubscriptionOptions[]
+      subscribe: skPaths.map((p) =>
+        p.startsWith(COURSE_PATH_PREFIX)
+          ? { path: p }
+          : { path: p, period: 500 }
+      ) as SubscriptionOptions[]
     }
 
     watchArrival.register((event: WatchEvent) => {

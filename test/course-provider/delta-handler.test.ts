@@ -1,4 +1,7 @@
 import { expect } from 'chai'
+import { Context, Delta } from '@signalk/server-api'
+import { StreamBundle } from '../../src/streambundle'
+import SubscriptionManager from '../../src/subscriptionmanager'
 import { mockModule, resetModuleCache, spy, type Spy } from './helpers'
 import type {
   CourseData,
@@ -49,6 +52,8 @@ interface StartOptions {
   getResource?: (type: string, id: string) => Promise<unknown>
   /** What the server's getCourse() answers. */
   course?: () => unknown
+  /** A real subscription manager, in place of one capturing the callback. */
+  subscriptionmanager?: unknown
 }
 
 // Stub `calcs`/`parseSKPaths` so the dispatcher can run inline without
@@ -106,7 +111,7 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
     getCourse: spy(() => Promise.resolve(opts.course?.() ?? null)),
     activateRoute: spy(opts.activateRoute ?? (() => Promise.resolve())),
     get: spy(),
-    subscriptionmanager: {
+    subscriptionmanager: opts.subscriptionmanager ?? {
       subscribe: spy(
         (
           _sub: unknown,
@@ -131,7 +136,7 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
   const plugin = factory(server)
   plugin.start(startArgs)
 
-  if (!capturedDeltaCallback) {
+  if (!capturedDeltaCallback && !opts.subscriptionmanager) {
     throw new Error('subscriptionmanager.subscribe was not called')
   }
 
@@ -146,7 +151,7 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
       plugin.start(startArgs)
       return capturedDeltaCallback as DeltaCallback
     },
-    deltaCallback: capturedDeltaCallback as DeltaCallback,
+    deltaCallback: capturedDeltaCallback as unknown as DeltaCallback,
     calcsSpy,
     server
   }
@@ -1004,6 +1009,85 @@ describe('route advance', () => {
 
     expect(server.getCourse.calls.length).to.equal(reads)
     expect(server.activateRoute.called).to.equal(false)
+    stop()
+  })
+
+  it('keeps the route and its next point together through the subscription', async function () {
+    this.timeout(20000)
+    const SELF_ID = 'self-uuid'
+    const bundle = new StreamBundle(SELF_ID)
+    const manager = new SubscriptionManager({
+      streambundle: bundle,
+      selfContext: `vessels.${SELF_ID}`,
+      deltaCache: {
+        getMatchingContexts: () => [],
+        getCachedDeltasForContexts: () => []
+      },
+      signalk: { root: {} }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+    const push = (delta: ReturnType<typeof courseDelta>) =>
+      bundle.pushDelta({
+        context: `vessels.${SELF_ID}` as Context,
+        updates: delta.updates.map((u) => ({
+          $source: 'test.1',
+          timestamp: new Date().toISOString(),
+          ...u
+        }))
+      } as Delta)
+    const wait = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms))
+    const r2Start = ROUTES['r2']![0]!
+    const { server, stop } = startPluginCapturingDelta({
+      subscriptionmanager: manager,
+      getResource: (_type, id) =>
+        Promise.resolve({
+          feature: { geometry: { coordinates: ROUTES[id] } }
+        }),
+      // The vessel is at r2's first point, far from r1's.
+      calcsImpl: (src) => {
+        const next = (
+          src['navigation.course.nextPoint'] as {
+            position: { longitude: number }
+          } | null
+        )?.position
+        const atR2 = next?.longitude === r2Start[0]
+        return {
+          gc: { distance: atR2 ? 20 : 5000 },
+          rl: {},
+          passedPerpendicular: false
+        } as CourseData
+      }
+    })
+    // With a period, each path has a 500 ms buffer of its own, flushed 500 ms
+    // after the value that found it idle. A next point sent alone at 1500 ms
+    // (as a course update sends it) starts the next point's buffer, so the
+    // route switch at 1700 ms reaches the plugin as r2's next point at
+    // 2000 ms and as r2 only at 2200 ms; the position sent at 1600 ms is
+    // delivered in between, at 2100 ms.
+    const t0 = Date.now()
+    const at = (ms: number) => wait(Math.max(0, t0 + ms - Date.now()))
+    push({
+      updates: [
+        { values: [{ path: 'navigation.course.arrivalCircle', value: 50 }] }
+      ]
+    } as unknown as ReturnType<typeof courseDelta>)
+    push(courseDelta('r1', 0))
+    await at(1500)
+    push({
+      updates: [{ values: [courseDelta('r1', 0).updates[0]!.values[1]!] }]
+    })
+    await at(1600)
+    push(positionDelta(10, 20) as unknown as ReturnType<typeof courseDelta>)
+    await at(1700)
+    push(courseDelta('r2', 0))
+    await at(2700)
+    push(positionDelta(10, 20) as unknown as ReturnType<typeof courseDelta>)
+    await at(3400)
+
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: HREF2, pointIndex: 1, reverse: false }]
+    ])
     stop()
   })
 
