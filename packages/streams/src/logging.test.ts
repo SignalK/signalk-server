@@ -9,10 +9,9 @@ import {
   collectStreamOutput,
   createDebugStub
 } from './test-helpers'
-import { getFullLogDir, listLogFiles, getLogger } from './logging'
+import { getFullLogDir, listLogFiles, getLogger, HourlyLogger } from './logging'
 import type { LoggingApp } from './logging'
-import { FileTimestampStreamWithDelete } from './logging'
-import { compressLogFile, STAGING_DIR_PREFIX } from './log-compressor'
+import { compressLogFile } from './log-compressor'
 import { gunzipSync } from 'zlib'
 
 function createLoggingApp(
@@ -29,24 +28,6 @@ function createLoggingApp(
       }
     }
   }
-}
-
-async function waitForFile(
-  dir: string,
-  matches: (name: string) => boolean,
-  timeoutMs = 5000
-): Promise<string> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    const found = fs.readdirSync(dir).find(matches)
-    if (found) {
-      return found
-    }
-    await delay(20)
-  }
-  throw new Error(
-    `Timed out waiting for a matching file, saw: ${fs.readdirSync(dir).join(', ')}`
-  )
 }
 
 describe('logging', () => {
@@ -262,92 +243,60 @@ describe('logging', () => {
     })
   })
 
-  describe('log compression', () => {
+  describe('HourlyLogger', () => {
     let tmpDir: string
-    let dirMadeAt: number
-    const opened: FileTimestampStreamWithDelete[] = []
+    const loggers: HourlyLogger[] = []
 
-    /**
-     * A stream of this class keeps a timer to rotate the file, and the
-     * compressor is started when its stream ends, so work can still be running
-     * inside the log directory after a test has returned. Every stream is
-     * created through here to be able to close it, and to keep a rotation that
-     * fires too late from raising an unhandled 'error' at the process.
-     */
-    function tracked(
-      app: LoggingApp,
-      fullLogDir: string,
-      filesToKeep: number | undefined,
-      options: ConstructorParameters<typeof FileTimestampStreamWithDelete>[3]
-    ): FileTimestampStreamWithDelete {
-      const stream = new FileTimestampStreamWithDelete(
-        app,
-        fullLogDir,
-        filesToKeep,
-        options
-      )
-      stream.on('error', () => undefined)
-      opened.push(stream)
-      return stream
+    function createLogger(
+      options: {
+        filesToKeep?: number
+        compress?: boolean
+        now?: () => Date
+      } = {}
+    ): HourlyLogger {
+      const logger = new HourlyLogger({ fullLogDir: tmpDir, ...options })
+      logger.on('error', () => undefined)
+      loggers.push(logger)
+      return logger
     }
 
     async function closeAll(): Promise<void> {
       await Promise.all(
-        opened.splice(0, opened.length).map(
-          (stream) =>
-            new Promise<void>((resolve) => {
-              if (stream.destroyed) {
-                resolve()
-                return
-              }
-              stream.once('close', () => resolve())
-              // Bounded: a stream that never reports its close must not hold
-              // the whole suite.
-              void delay(3000).then(() => resolve())
-              stream.destroy()
-            })
-        )
+        loggers.splice(0, loggers.length).map(async (logger) => {
+          logger.destroy()
+          await logger.settled()
+        })
       )
     }
 
-    /**
-     * Waits for the compressor that belongs to this run to leave the
-     * directory. Staging directories are named for the run that made them, and
-     * the ones a test planted itself carry an old modification time, so only a
-     * young one means work that has not settled yet.
-     */
-    async function waitForCompressor(): Promise<void> {
-      const deadline = Date.now() + 5000
-      for (;;) {
-        const names = await fs.promises.readdir(tmpDir).catch(() => undefined)
-        if (names === undefined) {
-          return
-        }
-        const working = names.filter((name) => {
-          if (!name.startsWith(STAGING_DIR_PREFIX)) {
-            return false
-          }
-          try {
-            return fs.statSync(path.join(tmpDir, name)).mtimeMs >= dirMadeAt
-          } catch {
-            return false
-          }
-        })
-        if (working.length === 0 || Date.now() > deadline) {
-          return
+    async function waitUntil(
+      predicate: () => boolean,
+      timeoutMs = 5000
+    ): Promise<void> {
+      const deadline = Date.now() + timeoutMs
+      while (!predicate()) {
+        if (Date.now() > deadline) {
+          throw new Error(
+            `Timed out, directory holds: ${fs.readdirSync(tmpDir).join(', ')}`
+          )
         }
         await delay(20)
       }
     }
 
+    function read(file: string): string {
+      return fs.readFileSync(path.join(tmpDir, file), 'utf8')
+    }
+
+    const at = (isoLocal: string) => () => new Date(isoLocal)
+
     beforeEach(() => {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-log-test-'))
-      dirMadeAt = Date.now()
     })
 
     afterEach(async () => {
       await closeAll()
-      await waitForCompressor()
+      await delay(50)
       fs.rmSync(tmpDir, { recursive: true, force: true })
     })
 
@@ -401,216 +350,174 @@ describe('logging', () => {
       }
     })
 
-    it('never replaces a staging copy left behind by an interrupted run', async () => {
-      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
-      const leftoverDir = path.join(tmpDir, '.compress-abandoned')
-      fs.mkdirSync(leftoverDir)
-      const leftover = path.join(leftoverDir, 'skserver-raw_2024-01-15T12.log')
-      fs.writeFileSync(leftover, 'records from the interrupted run\n')
-      fs.writeFileSync(file, 'records from this run\n')
-
-      const compressed = await compressLogFile(file)
-
-      expect(fs.readFileSync(leftover, 'utf8')).to.equal(
-        'records from the interrupted run\n'
+    it('writes to an hour-named file', async () => {
+      const logger = createLogger({ now: at('2024-01-15T12:30:00') })
+      logger.write('first record\n')
+      await waitUntil(() =>
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T12.log'))
       )
-      expect(gunzipSync(fs.readFileSync(compressed)).toString()).to.equal(
-        'records from this run\n'
+      expect(read('skserver-raw_2024-01-15T12.log')).to.equal('first record\n')
+    })
+
+    it('rotates to the next hour and archives the closed file', async () => {
+      let now = new Date('2024-01-15T12:30:00')
+      const logger = createLogger({ now: () => now })
+      logger.write('first record\n')
+      await waitUntil(() =>
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T12.log'))
+      )
+
+      now = new Date('2024-01-15T13:05:00')
+      logger.write('second record\n')
+
+      await waitUntil(() =>
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T12.log.gz'))
+      )
+      expect(
+        gunzipSync(
+          fs.readFileSync(
+            path.join(tmpDir, 'skserver-raw_2024-01-15T12.log.gz')
+          )
+        ).toString()
+      ).to.equal('first record\n')
+      await waitUntil(
+        () =>
+          fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T13.log')) &&
+          read('skserver-raw_2024-01-15T13.log') === 'second record\n'
       )
     })
 
-    it('keeps the source when it grew after the copy read it', async () => {
-      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
-      const content = '1700000000000;N;$GPGLL,4916.45,N\n'
-      fs.writeFileSync(file, content)
+    it('closes an idle file when its hour passes, without starting a new one', async () => {
+      let now = new Date('2024-01-15T12:30:00')
+      const logger = createLogger({ now: () => now })
+      logger.write('only record\n')
+      await waitUntil(() =>
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T12.log'))
+      )
 
-      // A larger source size after the copy stands in for records that landed
-      // after the read reached the end of the file.
-      const realStat = fs.promises.stat
-      fs.promises.stat = ((p: fs.PathLike) =>
-        realStat(p).then((stats) =>
-          String(p).includes(`${path.sep}.compress-`)
-            ? Object.assign(stats, { size: Number(stats.size) + 1 })
-            : stats
-        )) as typeof fs.promises.stat
-      try {
-        let error: Error | undefined
-        try {
-          await compressLogFile(file)
-        } catch (e) {
-          error = e as Error
-        }
-        expect(error?.message).to.match(/grew while it was being compressed/)
-        expect(fs.readFileSync(file, 'utf8')).to.equal(content)
-        expect(fs.existsSync(`${file}.gz`)).to.equal(false)
-      } finally {
-        fs.promises.stat = realStat
-      }
+      now = new Date('2024-01-15T13:01:00')
+      logger.rotateIfHourChanged()
+
+      await waitUntil(() =>
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T12.log.gz'))
+      )
+      expect(
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T13.log'))
+      ).to.equal(false)
     })
 
-    it('keeps records appended after the copy read it', async () => {
-      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
-      const content = '1700000000000;N;$GPGLL,4916.45,N\n'
-      const late = '1700000000001;N;$GPGLL,4916.46,N\n'
-      fs.writeFileSync(file, content)
+    it('keeps the record of a write that lands during rotation', async () => {
+      let now = new Date('2024-01-15T12:59:59')
+      const logger = createLogger({ now: () => now })
+      logger.write('last of the hour\n')
+      now = new Date('2024-01-15T13:00:00')
+      logger.write('first of the next hour\n')
 
-      // A descriptor opened before the rename stands in for the logger reaching
-      // an hourly name again after a clock correction. The write is placed in
-      // the window the size check cannot see: after the copy ended, on the way
-      // to removing the staged name.
-      const writer = await fs.promises.open(file, 'a')
-      const realUnlink = fs.promises.unlink
-      let lateWritten = false
-      fs.promises.unlink = ((p: fs.PathLike) => {
-        if (!lateWritten && String(p).includes(`${path.sep}.compress-`)) {
-          lateWritten = true
-          return writer.write(late).then(() => realUnlink(p))
-        }
-        return realUnlink(p)
-      }) as typeof fs.promises.unlink
-      try {
-        const compressed = await compressLogFile(file)
+      await waitUntil(() =>
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T12.log.gz'))
+      )
+      await waitUntil(
+        () =>
+          fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T13.log')) &&
+          read('skserver-raw_2024-01-15T13.log') === 'first of the next hour\n'
+      )
+      expect(
+        gunzipSync(
+          fs.readFileSync(
+            path.join(tmpDir, 'skserver-raw_2024-01-15T12.log.gz')
+          )
+        ).toString()
+      ).to.equal('last of the hour\n')
+    })
 
-        expect(gunzipSync(fs.readFileSync(compressed)).toString()).to.equal(
-          content
+    it('compresses files left over from an earlier run', async () => {
+      fs.writeFileSync(
+        path.join(tmpDir, 'skserver-raw_2020-01-01T00.log'),
+        'records from before the restart\n'
+      )
+      createLogger({ now: at('2024-01-15T12:30:00') })
+
+      await waitUntil(() =>
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2020-01-01T00.log.gz'))
+      )
+      expect(
+        gunzipSync(
+          fs.readFileSync(
+            path.join(tmpDir, 'skserver-raw_2020-01-01T00.log.gz')
+          )
+        ).toString()
+      ).to.equal('records from before the restart\n')
+      expect(
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2020-01-01T00.log'))
+      ).to.equal(false)
+    })
+
+    it('appends to the current hour file left over from an earlier run', async () => {
+      fs.writeFileSync(
+        path.join(tmpDir, 'skserver-raw_2024-01-15T12.log'),
+        'before the restart\n'
+      )
+      const logger = createLogger({ now: at('2024-01-15T12:40:00') })
+      logger.write('after the restart\n')
+
+      await waitUntil(
+        () =>
+          read('skserver-raw_2024-01-15T12.log') ===
+          'before the restart\nafter the restart\n'
+      )
+      expect(
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T12.log.gz'))
+      ).to.equal(false)
+    })
+
+    it('removes a temporary archive left by an interrupted run', async () => {
+      const temp = path.join(tmpDir, 'skserver-raw_2024-01-15T11.log.gz.tmp')
+      fs.writeFileSync(temp, 'half an archive')
+      createLogger({ now: at('2024-01-15T12:30:00') })
+
+      await waitUntil(() => !fs.existsSync(temp))
+    })
+
+    it('leaves rotated files uncompressed when compression is disabled', async () => {
+      let now = new Date('2024-01-15T12:30:00')
+      const logger = createLogger({ compress: false, now: () => now })
+      logger.write('first record\n')
+      await waitUntil(() =>
+        fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T12.log'))
+      )
+
+      now = new Date('2024-01-15T13:05:00')
+      logger.write('second record\n')
+      await waitUntil(
+        () =>
+          fs.existsSync(path.join(tmpDir, 'skserver-raw_2024-01-15T13.log')) &&
+          read('skserver-raw_2024-01-15T13.log') === 'second record\n'
+      )
+
+      expect(read('skserver-raw_2024-01-15T12.log')).to.equal('first record\n')
+      expect(
+        fs.readdirSync(tmpDir).filter((n) => n.endsWith('.gz'))
+      ).to.have.length(0)
+      await logger.settled()
+    })
+
+    it('deletes files beyond the retention limit', async () => {
+      for (const hour of ['08', '09', '10']) {
+        fs.writeFileSync(
+          path.join(tmpDir, `skserver-raw_2024-01-15T${hour}.log.gz`),
+          ''
         )
-        expect(fs.existsSync(file)).to.equal(true)
-        expect(fs.readFileSync(file, 'utf8')).to.equal(late)
-      } finally {
-        fs.promises.unlink = realUnlink
-        await writer.close()
       }
-    })
+      createLogger({
+        filesToKeep: 2,
+        compress: false,
+        now: at('2024-01-15T12:30:00')
+      })
 
-    it('picks up a record that lands while the last one is being placed', async () => {
-      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
-      const content = '1700000000000;N;$GPGLL,4916.45,N\n'
-      const first = '1700000000001;N;$GPGLL,4916.46,N\n'
-      const second = '1700000000002;N;$GPGLL,4916.47,N\n'
-      fs.writeFileSync(file, content)
-
-      const writer = await fs.promises.open(file, 'a')
-      const realAppend = fs.promises.appendFile
-      const realUnlink = fs.promises.unlink
-      let lateWritten = false
-      let secondWritten = false
-      fs.promises.unlink = ((p: fs.PathLike) => {
-        if (!lateWritten && String(p).includes(`${path.sep}.compress-`)) {
-          lateWritten = true
-          return writer.write(first).then(() => realUnlink(p))
-        }
-        return realUnlink(p)
-      }) as typeof fs.promises.unlink
-      // The second record arrives after the size snapshot that saw the first,
-      // i.e. inside the window a single check cannot cover.
-      fs.promises.appendFile = ((p: fs.PathLike, data: unknown) => {
-        if (!secondWritten) {
-          secondWritten = true
-          return writer.write(second).then(() => realAppend(p, data as never))
-        }
-        return realAppend(p, data as never)
-      }) as typeof fs.promises.appendFile
-      try {
-        const compressed = await compressLogFile(file)
-
-        expect(gunzipSync(fs.readFileSync(compressed)).toString()).to.equal(
-          content
-        )
-        expect(fs.readFileSync(file, 'utf8')).to.equal(first + second)
-      } finally {
-        fs.promises.unlink = realUnlink
-        fs.promises.appendFile = realAppend
-        await writer.close()
-      }
-    })
-
-    it('keeps late records in a file of their own when they cannot be placed', async () => {
-      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
-      const content = '1700000000000;N;$GPGLL,4916.45,N\n'
-      const late = '1700000000001;N;$GPGLL,4916.46,N\n'
-      fs.writeFileSync(file, content)
-
-      const writer = await fs.promises.open(file, 'a')
-      const realAppend = fs.promises.appendFile
-      const realUnlink = fs.promises.unlink
-      let lateWritten = false
-      fs.promises.unlink = ((p: fs.PathLike) => {
-        if (!lateWritten && String(p).includes(`${path.sep}.compress-`)) {
-          lateWritten = true
-          return writer.write(late).then(() => realUnlink(p))
-        }
-        return realUnlink(p)
-      }) as typeof fs.promises.unlink
-      // The log name is not appendable any more; the records must survive
-      // somewhere, because the descriptor holding them is about to close.
-      fs.promises.appendFile = (() =>
-        Promise.reject(
-          Object.assign(new Error('denied'), { code: 'EACCES' })
-        )) as typeof fs.promises.appendFile
-      try {
-        const compressed = await compressLogFile(file)
-
-        expect(gunzipSync(fs.readFileSync(compressed)).toString()).to.equal(
-          content
-        )
-        const kept = fs.readdirSync(tmpDir).filter((n) => n.includes('.late-'))
-        expect(kept).to.have.length(1)
-        expect(fs.readFileSync(path.join(tmpDir, kept[0]!), 'utf8')).to.equal(
-          late
-        )
-      } finally {
-        fs.promises.unlink = realUnlink
-        fs.promises.appendFile = realAppend
-        await writer.close()
-      }
-    })
-
-    it('leaves no archive behind when the source cannot be read and none existed', async function () {
-      if (process.getuid?.() === 0) {
-        this.skip()
-      }
-      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
-      fs.writeFileSync(file, 'unreadable hour\n')
-      fs.chmodSync(file, 0o000)
-
-      try {
-        let error: Error | undefined
-        try {
-          await compressLogFile(file)
-        } catch (e) {
-          error = e as Error
-        }
-        expect((error as NodeJS.ErrnoException)?.code).to.equal('EACCES')
-        expect(fs.readdirSync(tmpDir)).to.deep.equal([
-          'skserver-raw_2024-01-15T12.log'
-        ])
-      } finally {
-        fs.chmodSync(file, 0o644)
-      }
-    })
-
-    it('keeps both files when an archive already exists', async () => {
-      const file = path.join(tmpDir, 'skserver-raw_2024-01-15T12.log')
-      const archive = `${file}.gz`
-      const content = '1700000000000;N;$GPGLL,4916.45,N\n'
-      fs.writeFileSync(file, content)
-      fs.writeFileSync(archive, 'earlier hour')
-
-      let error: Error | undefined
-      try {
-        await compressLogFile(file)
-      } catch (e) {
-        error = e as Error
-      }
-
-      expect((error as NodeJS.ErrnoException)?.code).to.equal('EEXIST')
-      // The source is back under its own name and the earlier archive is
-      // untouched, so neither hour lost records.
-      expect(fs.readFileSync(file, 'utf8')).to.equal(content)
-      expect(fs.readFileSync(archive, 'utf8')).to.equal('earlier hour')
+      await waitUntil(() => fs.readdirSync(tmpDir).length === 2)
       expect(fs.readdirSync(tmpDir).sort()).to.deep.equal([
-        'skserver-raw_2024-01-15T12.log',
-        'skserver-raw_2024-01-15T12.log.gz'
+        'skserver-raw_2024-01-15T09.log.gz',
+        'skserver-raw_2024-01-15T10.log.gz'
       ])
     })
 
@@ -627,191 +534,6 @@ describe('logging', () => {
         expect(files).to.include('skserver-raw_2024-01-15T13.log.gz')
         done()
       })
-    })
-
-    it('compresses a file once it has been rotated', async function () {
-      this.timeout(15000)
-      const app = createLoggingApp({ configPath: tmpDir })
-      const stream = tracked(app, tmpDir, undefined, {
-        path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
-      })
-
-      try {
-        stream.write('1700000000000;first;record\n')
-        await delay(1100)
-        stream.write('1700000001000;second;record\n')
-
-        // The pipeline is done when the archive exists and its source is
-        // gone; gunzipping an archive that is still being written fails.
-        await waitForFile(
-          tmpDir,
-          (name) =>
-            name.endsWith('.log.gz') &&
-            !fs.existsSync(path.join(tmpDir, name.replace(/\.gz$/, '')))
-        )
-        const compressed = fs
-          .readdirSync(tmpDir)
-          .find((name) => name.endsWith('.log.gz'))!
-        const content = gunzipSync(
-          fs.readFileSync(path.join(tmpDir, compressed))
-        ).toString()
-        expect(content).to.equal('1700000000000;first;record\n')
-      } finally {
-        stream.destroy()
-      }
-    })
-
-    it('recovers a staged log left behind by an interrupted run', async function () {
-      this.timeout(15000)
-      const app = createLoggingApp({ configPath: tmpDir })
-      const stream = tracked(app, tmpDir, undefined, {
-        path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
-      })
-      const abandoned = path.join(tmpDir, '.compress-abandoned')
-      fs.mkdirSync(abandoned)
-      const stagedName = 'skserver-raw_2020-01-01T00.log'
-      fs.writeFileSync(
-        path.join(abandoned, stagedName),
-        'records from the interrupted run\n'
-      )
-      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
-      fs.utimesSync(abandoned, twoHoursAgo, twoHoursAgo)
-
-      try {
-        stream.write('1700000000000;first;record\n')
-        await delay(1100)
-        stream.write('1700000001000;second;record\n')
-
-        const archive = await waitForFile(
-          tmpDir,
-          (name) => name === `${stagedName}.gz`,
-          8000
-        )
-        expect(
-          gunzipSync(fs.readFileSync(path.join(tmpDir, archive))).toString()
-        ).to.equal('records from the interrupted run\n')
-        expect(fs.existsSync(abandoned)).to.equal(false)
-      } finally {
-        stream.destroy()
-      }
-    })
-
-    it('keeps a staged copy when its hour is in use again', async function () {
-      this.timeout(15000)
-      const app = createLoggingApp({ configPath: tmpDir })
-      const stream = tracked(app, tmpDir, undefined, {
-        path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
-      })
-      const abandoned = path.join(tmpDir, '.compress-abandoned')
-      fs.mkdirSync(abandoned)
-      const stagedName = 'skserver-raw_2020-01-01T00.log'
-      fs.writeFileSync(path.join(abandoned, stagedName), 'older records\n')
-      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
-      fs.utimesSync(abandoned, twoHoursAgo, twoHoursAgo)
-      fs.writeFileSync(path.join(tmpDir, stagedName), 'records in use\n')
-
-      try {
-        stream.write('1700000000000;first;record\n')
-        await delay(1100)
-        stream.write('1700000001000;second;record\n')
-        await waitForFile(tmpDir, (name) => name.endsWith('.log.gz'))
-        await delay(500)
-
-        expect(
-          fs.readFileSync(path.join(abandoned, stagedName), 'utf8')
-        ).to.equal('older records\n')
-        expect(fs.readFileSync(path.join(tmpDir, stagedName), 'utf8')).to.equal(
-          'records in use\n'
-        )
-      } finally {
-        stream.destroy()
-      }
-    })
-
-    it('restores a staged log without compressing it when compression is off', async function () {
-      this.timeout(15000)
-      const app = createLoggingApp({
-        configPath: tmpDir,
-        settings: { compressOldLogs: false }
-      })
-      const stream = tracked(app, tmpDir, undefined, {
-        path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
-      })
-      const abandoned = path.join(tmpDir, '.compress-abandoned')
-      fs.mkdirSync(abandoned)
-      const stagedName = 'skserver-raw_2020-01-01T00.log'
-      fs.writeFileSync(path.join(abandoned, stagedName), 'older records\n')
-      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
-      fs.utimesSync(abandoned, twoHoursAgo, twoHoursAgo)
-
-      try {
-        stream.write('1700000000000;first;record\n')
-        await delay(1100)
-        stream.write('1700000001000;second;record\n')
-        await waitForFile(tmpDir, (name) => name === stagedName)
-
-        expect(fs.readFileSync(path.join(tmpDir, stagedName), 'utf8')).to.equal(
-          'older records\n'
-        )
-        expect(fs.existsSync(`${path.join(tmpDir, stagedName)}.gz`)).to.equal(
-          false
-        )
-      } finally {
-        stream.destroy()
-      }
-    })
-
-    it('leaves a staging directory alone when it holds something else', async function () {
-      this.timeout(15000)
-      const app = createLoggingApp({ configPath: tmpDir })
-      const stream = tracked(app, tmpDir, undefined, {
-        path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
-      })
-      const foreign = path.join(tmpDir, '.compress-foreign')
-      fs.mkdirSync(foreign)
-      fs.writeFileSync(path.join(foreign, 'custom.txt'), 'not ours\n')
-      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
-      fs.utimesSync(foreign, twoHoursAgo, twoHoursAgo)
-
-      try {
-        stream.write('1700000000000;first;record\n')
-        await delay(1100)
-        stream.write('1700000001000;second;record\n')
-        await waitForFile(tmpDir, (name) => name.endsWith('.log.gz'))
-        await delay(300)
-
-        expect(
-          fs.readFileSync(path.join(foreign, 'custom.txt'), 'utf8')
-        ).to.equal('not ours\n')
-      } finally {
-        stream.destroy()
-      }
-    })
-
-    it('leaves rotated files uncompressed when compression is disabled', async function () {
-      this.timeout(15000)
-      const app = createLoggingApp({
-        configPath: tmpDir,
-        settings: { compressOldLogs: false }
-      })
-      const stream = tracked(app, tmpDir, undefined, {
-        path: path.join(tmpDir, 'skserver-raw_%Y-%m-%dT%H.%S.log')
-      })
-
-      try {
-        stream.write('1700000000000;first;record\n')
-        await delay(1100)
-        stream.write('1700000001000;second;record\n')
-        await delay(500)
-
-        const files = fs.readdirSync(tmpDir)
-        expect(files.filter((name) => name.endsWith('.log.gz'))).to.have.length(
-          0
-        )
-        expect(files.filter((name) => name.endsWith('.log'))).to.have.length(2)
-      } finally {
-        stream.destroy()
-      }
     })
   })
 })
