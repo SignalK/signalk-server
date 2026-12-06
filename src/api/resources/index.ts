@@ -7,6 +7,7 @@ import {
   isSignalKResourceType,
   Path,
   ResourceProvider,
+  ResourceProviderError,
   ResourceProviderMethods,
   SignalKResourceType,
   SKVersion
@@ -34,14 +35,11 @@ const sendInvalidId = (res: Response, resId: string) =>
     message: `Invalid resource id provided (${resId})`
   })
 
-/** A provider rejects a write by throwing. Its message tells the client why,
- * and a numeric 4xx/5xx `statusCode` on the error picks the response status;
- * anything else is answered as a bad request. */
+/** Answers a write the provider refused, reading the error as a
+ * {@link ResourceProviderError} whatever the provider threw: its message tells
+ * the client why, and a 4xx/5xx `statusCode` picks the response status. */
 const sendWriteRejected = (res: Response, err: unknown, failure: string) => {
-  const { message, statusCode } = (err ?? {}) as {
-    message?: unknown
-    statusCode?: unknown
-  }
+  const { message, statusCode } = (err ?? {}) as Partial<ResourceProviderError>
   const status =
     typeof statusCode === 'number' &&
     Number.isInteger(statusCode) &&

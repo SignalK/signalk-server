@@ -1,3 +1,4 @@
+import { ResourceProviderError } from '@signalk/server-api'
 import chai from 'chai'
 import { v4 as uuidv4 } from 'uuid'
 import { startServer } from './ts-servertestutilities'
@@ -15,7 +16,7 @@ interface FailedResponse {
 
 describe('Resources API provider errors', () => {
   let running: Awaited<ReturnType<typeof startServer>>
-  let rejection: Error
+  let rejection: unknown
 
   before(async () => {
     running = await startServer()
@@ -77,8 +78,8 @@ describe('Resources API provider errors', () => {
     )
   })
 
-  it('uses a 4xx or 5xx statusCode set on the provider error', async () => {
-    Object.assign(rejection, { statusCode: 409 })
+  it('answers a ResourceProviderError with its statusCode', async () => {
+    rejection = new ResourceProviderError(REJECTION, 409)
     await expectFailure(
       await running.put(`/resources/${RESOURCE_TYPE}/${uuidv4()}`, {}),
       409,
@@ -86,8 +87,26 @@ describe('Resources API provider errors', () => {
     )
   })
 
-  it('ignores a statusCode on the provider error that is not an error status', async () => {
-    Object.assign(rejection, { statusCode: 200 })
+  it('answers 400 for a ResourceProviderError without a status', async () => {
+    rejection = new ResourceProviderError(REJECTION)
+    await expectFailure(
+      await running.put(`/resources/${RESOURCE_TYPE}/${uuidv4()}`, {}),
+      400,
+      REJECTION
+    )
+  })
+
+  it('reads a statusCode from an error that is not a ResourceProviderError', async () => {
+    rejection = Object.assign(new Error(REJECTION), { statusCode: 503 })
+    await expectFailure(
+      await running.del(`/resources/${RESOURCE_TYPE}/${uuidv4()}`),
+      503,
+      REJECTION
+    )
+  })
+
+  it('ignores a statusCode that is not an error status', async () => {
+    rejection = new ResourceProviderError(REJECTION, 200)
     await expectFailure(
       await running.put(`/resources/${RESOURCE_TYPE}/${uuidv4()}`, {}),
       400,
