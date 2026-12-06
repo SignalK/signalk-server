@@ -157,7 +157,7 @@ function isExecute(provider: PipedProvider | undefined): boolean {
 
 // An Execute connection runs any command on the host, so only the operator
 // may allow managing them here, where only they can: in the environment.
-function refusesExecute(
+function isForbiddenExecute(
   provider: ProviderRequest,
   existing: PipedProvider | undefined
 ): boolean {
@@ -293,7 +293,7 @@ module.exports = function (app: App) {
       return
     }
 
-    if (refusesExecute(provider, existing)) {
+    if (isForbiddenExecute(provider, existing)) {
       res
         .status(400)
         .send(
