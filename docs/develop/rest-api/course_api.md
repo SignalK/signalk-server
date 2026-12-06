@@ -136,6 +136,7 @@ _Note: Delta values reflect the relevant property of the Course Information data
 - `navigation.course.startTime`
 - `navigation.course.targetArrivalTime`
 - `navigation.course.arrivalCircle`
+- `navigation.course.autoAdvance`
 - `navigation.course.activeRoute`
 - `navigation.course.nextPoint`
 - `navigation.course.previousPoint`

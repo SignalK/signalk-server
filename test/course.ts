@@ -9,7 +9,7 @@ import {
   startServer
 } from './ts-servertestutilities'
 import { serverTestConfigDirectory, startServerP } from './servertestutilities'
-import { CourseInfo, Position } from '@signalk/server-api'
+import { CourseInfo, PathValue, Position } from '@signalk/server-api'
 import { crossTrackDistance } from '../src/api/course/xteGeometry'
 chai.should()
 
@@ -790,6 +790,36 @@ describe('Course Api', () => {
     expect(data.autoAdvance).to.equal('off')
 
     stop()
+  })
+
+  it('sends autoAdvance as a delta when it changes and with the course', async function () {
+    const { createWsPromiser, selfPut, sendDelta, stop } = await startServer()
+    const wsPromiser = createWsPromiser()
+    await wsPromiser.nthMessage(1)
+    let read = 1
+    // Reads stream messages until one carries autoAdvance.
+    const nextAutoAdvance = async () => {
+      for (;;) {
+        const delta = JSON.parse(await wsPromiser.nthMessage(++read))
+        const value = delta.updates
+          ?.flatMap((u: { values?: PathValue[] }) => u.values ?? [])
+          .find((v: PathValue) => v.path === 'navigation.course.autoAdvance')
+        if (value) return value.value
+      }
+    }
+
+    await selfPut('navigation/course/autoAdvance', { value: 'off' }).then(
+      (response) => response.status.should.equal(200)
+    )
+    expect(await nextAutoAdvance()).to.equal('off')
+
+    sendDelta('navigation.position', { latitude: -35.45, longitude: 138.0 })
+    await selfPut('navigation/course/destination', {
+      position: { latitude: -35.5, longitude: 138.7 }
+    }).then((response) => response.status.should.equal(200))
+    expect(await nextAutoAdvance()).to.equal('off')
+
+    await stop()
   })
 
   it('applies autoAdvance only once it is saved', async function () {

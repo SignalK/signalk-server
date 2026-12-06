@@ -912,6 +912,8 @@ export class CourseApi {
                 },
           () => {
             this.courseInfo.autoAdvance = value
+            // Already saved with the setting.
+            this.emitCourseInfo(true, 'autoAdvance')
           }
         )
         try {
@@ -1506,6 +1508,13 @@ export class CourseApi {
       values.push({
         path: `${navPath}.arrivalCircle`,
         value: this.courseInfo.arrivalCircle
+      })
+    }
+
+    if (paths.length === 0 || (paths && paths.includes('autoAdvance'))) {
+      values.push({
+        path: `${navPath}.autoAdvance`,
+        value: this.courseInfo.autoAdvance
       })
     }
 
