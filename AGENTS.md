@@ -46,9 +46,9 @@ Do not add error handling, fallbacks, or validation for scenarios that cannot ha
 
 ## v2 API Conventions
 
-The v2 APIs (`src/api/<name>/`) follow the provider pattern (Course, Autopilot, Weather, Radar, Notifications, BLE). A new or modified API has several documentation surfaces; most use the data shapes from one source, so keep that source authoritative and update the hand-written surface that drifts.
+The v2 APIs (`src/api/<name>/`) follow the provider pattern (Course, Autopilot, Weather, Radar, Notifications, BLE). This section describes the direction for them, not where every API is today: some still have hand-written interfaces, data shapes inlined in their OpenAPI documents or unvalidated input. New APIs follow these conventions, and changes move existing ones towards them.
 
-### TypeBox is the single source of truth
+### TypeBox as the single source of truth
 
 - Define every request/response data shape as a **TypeBox schema** in `packages/server-api/src/typebox/<name>-schemas.ts`, each with a unique `$id`. These schemas — not hand-written interfaces or hand-written OpenAPI — are the source of truth.
 - Derive the TypeScript types plugins program against from the schemas with `Static<typeof XSchema>`. Do not hand-maintain a parallel `interface` that duplicates a schema; the two will drift. Only types TypeBox cannot express (anything with methods — `XApi`, `XProvider`, connection handles) are hand-written interfaces.
@@ -57,7 +57,7 @@ The v2 APIs (`src/api/<name>/`) follow the provider pattern (Course, Autopilot, 
 
 ### Keep documentation surfaces in sync
 
-For one API, its shape is described in several places. When you change an API's shape, update each hand-written surface — the others follow the schemas by themselves:
+For one API, its shape is described in several places. When you change an API's shape, update each hand-written surface. In an API that follows the conventions above, the others follow the schemas by themselves:
 
 | Surface                                                                                           | Source                                                              | Drift                        |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------- |
