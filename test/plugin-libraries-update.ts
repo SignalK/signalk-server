@@ -35,6 +35,74 @@ exit 0
   fs.chmodSync(stub, 0o755)
 }
 
+// Like writeNpmStub, but an install waits while the hold file exists, and
+// every call logs its start and end, so a test can see npm calls overlap.
+function writeHoldingNpmStub(
+  binDir: string,
+  logFile: string,
+  holdFile: string
+) {
+  fs.mkdirSync(binDir, { recursive: true })
+  const stub = path.join(binDir, 'npm')
+  fs.writeFileSync(
+    stub,
+    `#!/bin/sh
+echo "start $@" >> ${JSON.stringify(logFile)}
+if [ "$1" = "install" ]; then
+  while [ -f ${JSON.stringify(holdFile)} ]; do sleep 0.05; done
+fi
+echo "end $@" >> ${JSON.stringify(logFile)}
+echo "0.0.0-npm-stub"
+exit 0
+`
+  )
+  fs.chmodSync(stub, 0o755)
+}
+
+// The registry search finds the installed plugin; every other registry
+// request fails.
+function stubNpmRegistry() {
+  const realFetch = global.fetch
+  global.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.startsWith('https://registry.npmjs.org/-/v1/search')) {
+      const objects = url.includes('signalk-node-server-plugin')
+        ? [
+            {
+              package: {
+                name: PLUGIN_NAME,
+                version: '1.0.0',
+                keywords: ['signalk-node-server-plugin'],
+                date: new Date().toISOString(),
+                links: {}
+              }
+            }
+          ]
+        : []
+      return Promise.resolve(Response.json({ objects, total: objects.length }))
+    }
+    if (url.startsWith('http://localhost')) {
+      return realFetch(input, init)
+    }
+    return Promise.resolve(new Response('{}', { status: 404 }))
+  }) as typeof global.fetch
+  return () => {
+    global.fetch = realFetch
+  }
+}
+
+// npm calls that change the config directory, leaving out version probes.
+function npmWrites(logFile: string): string[] {
+  return npmCalls(logFile).filter((c) => !c.endsWith('--version'))
+}
+
+async function waitFor(condition: () => boolean) {
+  for (let i = 0; i < POLL_ATTEMPTS && !condition(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+  }
+  expect(condition()).to.equal(true)
+}
+
 function writePackage(dir: string, pkg: object) {
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg))
@@ -80,8 +148,11 @@ describe('plugin libraries after a server update', function () {
   let originalPath: string | undefined
   let stop: (() => Promise<unknown>) | undefined
 
+  let host: string
+
   const start = async () => {
     const port = await freeport()
+    host = `http://localhost:${port}`
     const server = await startServerP(
       port,
       false,
@@ -135,5 +206,36 @@ describe('plugin libraries after a server update', function () {
     await start()
     await new Promise((resolve) => setTimeout(resolve, QUIET_PERIOD_MS))
     expect(npmCalls(logFile).filter((c) => c.startsWith('install'))).to.be.empty
+  })
+
+  it('lets an App Store started by a reload wait for npm still running', async function () {
+    const holdFile = path.join(configDir, 'hold-npm')
+    fs.writeFileSync(holdFile, '')
+    writeHoldingNpmStub(path.join(configDir, 'bin'), logFile, holdFile)
+    const restoreFetch = stubNpmRegistry()
+    try {
+      await start()
+      await waitFor(() => npmWrites(logFile).includes(`start ${installCall}`))
+
+      // A reload stops the App Store without waiting for its npm job.
+      await stop!()
+      await start()
+      const res = await fetch(
+        `${host}/skServer/appstore/remove/${PLUGIN_NAME}`,
+        { method: 'POST' }
+      )
+      expect(res.status).to.equal(200)
+      await new Promise((resolve) => setTimeout(resolve, QUIET_PERIOD_MS))
+      expect(npmWrites(logFile)).to.deep.equal([`start ${installCall}`])
+
+      fs.rmSync(holdFile)
+      await waitFor(() => npmWrites(logFile).length >= 4)
+      const calls = npmWrites(logFile)
+      expect(calls[1]).to.equal(`end ${installCall}`)
+      expect(calls[2]).to.match(/^start /)
+      expect(calls[2]).to.include(PLUGIN_NAME)
+    } finally {
+      restoreFetch()
+    }
   })
 })
