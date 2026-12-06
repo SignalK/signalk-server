@@ -1,13 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { randomBytes } from 'crypto'
 import { constants } from 'fs'
 import {
   access,
-  chmod,
   mkdir,
   readdir,
   readFile,
-  rename,
   stat,
   unlink,
   writeFile
@@ -16,6 +13,7 @@ import path from 'path'
 import { IResourceStore, StoreRequestParams } from './types'
 import { passFilter, processParameters } from './utils'
 import { Resource } from '@signalk/server-api'
+import { atomicWriteFile } from '@signalk/server-api/files'
 
 export const getUuid = (skIdentifier: string) =>
   skIdentifier.split(':').slice(-1)[0]
@@ -37,8 +35,6 @@ export const isSafeCollectionName = (name: unknown): name is string =>
 // Listings read only files, so they pass over it, and no resource may take
 // its name.
 const TMP_DIR = '.tmp'
-const TMP_NAME_BYTES = 6
-const PERMISSION_BITS = 0o777
 
 async function replaceFile(file: string, data: string): Promise<void> {
   const tmpDir = path.join(path.dirname(file), TMP_DIR)
@@ -47,21 +43,9 @@ async function replaceFile(file: string, data: string): Promise<void> {
   await mkdir(tmpDir).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'EEXIST') throw error
   })
-  const tmp = path.join(tmpDir, randomBytes(TMP_NAME_BYTES).toString('hex'))
   try {
-    // The replacement takes the stored file's permissions, which may have
-    // been restricted on purpose. It is always created anew with them, so
-    // the new contents are never more readable than the old, and they are
-    // set again because the umask may have narrowed them.
-    const stored = await stat(file).catch(() => undefined)
-    const mode = stored && stored.mode & PERMISSION_BITS
-    await writeFile(tmp, data, { mode, flag: 'wx' })
-    if (mode !== undefined) {
-      await chmod(tmp, mode)
-    }
-    await rename(tmp, file)
+    await atomicWriteFile(file, data, { tmpDir })
   } catch (error) {
-    await unlink(tmp).catch(() => undefined)
     // A file in place of TMP_DIR, a resource stored under that name before
     // it was refused, leaves no room for temporary files, so its collection
     // is written in place.
