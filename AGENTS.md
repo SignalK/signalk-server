@@ -55,6 +55,10 @@ The v2 APIs (`src/api/<name>/`) follow the provider pattern (Course, Autopilot, 
 - Create the OpenAPI `components.schemas` at runtime from the schemas via `typeboxToOpenApiSchemas()` (`src/api/openApiSchemas.ts`) and reference them from paths with `$ref: '#/components/schemas/<id>'`. Do not inline data shapes into the OpenAPI doc.
 - Validate request input against the schemas with `Value.Check` / `Value.Errors` (from `@sinclair/typebox/value`) — bodies **and** path/query parameters. See `src/api/ble/index.ts`.
 
+### Touching an API that is not there yet
+
+When a change touches an API that does not follow these conventions yet, first move the part you touch towards them in a commit of its own (schemas, types derived from them, OpenAPI shapes from them, input validation) that changes no behaviour, then make the change itself in a separate commit. Keep that refactor to the part the change needs.
+
 ### Keep documentation surfaces in sync
 
 For one API, its shape is described in several places. When you change an API's shape, update each hand-written surface. In an API that follows the conventions above, the others follow the schemas by themselves:
