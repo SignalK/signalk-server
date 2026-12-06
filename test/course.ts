@@ -9,7 +9,7 @@ import {
   startServer
 } from './ts-servertestutilities'
 import { serverTestConfigDirectory, startServerP } from './servertestutilities'
-import { CourseInfo, PathValue, Position } from '@signalk/server-api'
+import { CourseInfo, Delta, PathValue, Position } from '@signalk/server-api'
 import { crossTrackDistance } from '../src/api/course/xteGeometry'
 chai.should()
 
@@ -101,6 +101,23 @@ describe('Course Api', () => {
     }).then((response) => response.status.should.equal(200))
 
     const v2courseDelta = JSON.parse(await wsPromiser.nthMessage(4))
+    const seen = wsPromiser.messages.length
+    // The course provider keeps sending its calculations; only a course
+    // change would carry nextPoint.
+    const noCourseChange = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      const changed = wsPromiser
+        .parsedMessages()
+        .slice(seen)
+        .some((delta: Delta) =>
+          delta.updates?.some(
+            (u) =>
+              'values' in u &&
+              u.values.some((v) => v.path === 'navigation.course.nextPoint')
+          )
+        )
+      expect(changed).to.equal(false)
+    }
     deltaHasPathValue(v2courseDelta, 'navigation.course.nextPoint', {
       position: validDestinationPosition,
       type: 'Location',
@@ -110,17 +127,17 @@ describe('Course Api', () => {
     await selfPut('navigation/course/destination', {
       href: '/resources/waypoints/07894aba-f151-4099-aa4f-5e5773734b95'
     }).then((response) => response.status.should.equal(400))
-    await assert.rejects(wsPromiser.nthMessage(5))
+    await noCourseChange()
 
     await selfPut('navigation/course/destination', {
       hrefff: 'dummy data'
     }).then((response) => response.status.should.equal(400))
-    await assert.rejects(wsPromiser.nthMessage(5))
+    await noCourseChange()
 
     await selfPut('navigation/course/destination', {
       position: { latitude: -35.5 }
     }).then((response) => response.status.should.equal(400))
-    await assert.rejects(wsPromiser.nthMessage(5))
+    await noCourseChange()
 
     await stop()
   })
@@ -432,6 +449,11 @@ describe('Course Api', () => {
       sendDelta,
       stop
     } = await startServer()
+    // The vessel is far from the route, where the course provider would see
+    // each point as passed and move the route on by itself.
+    await selfPut('navigation/course/autoAdvance', { value: 'off' }).then(
+      (response) => response.status.should.equal(200)
+    )
     const vesselPosition = { latitude: -35.45, longitude: 138.0 }
     sendDelta('navigation.position', vesselPosition)
 
