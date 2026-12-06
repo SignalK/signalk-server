@@ -6,7 +6,9 @@ title: Integration Guide for WASM Plugins
 
 ## Static File Serving
 
-A WASM plugin serves a web UI the same way any other package does: as a [webapp](../../webapps.md), declared with the webapp keywords described there. The server serves the package's `public/` directory under the npm package name, not under the plugin's REST path.
+The server serves a WASM plugin's `public/` directory under its npm package name, not under the plugin's REST path: `public/icon.svg` of `@me/my-plugin` is `/@me/my-plugin/icon.svg`. Use it for icons, images and other files a plugin ships, rather than returning them from an [HTTP endpoint](./http_endpoints.md). The files are public: no login is needed to read them.
+
+A plugin that also has a web UI shown in the Admin UI declares it as a [webapp](../../webapps.md), with the webapp keywords described there. Without them, the files are served but no webapp is listed.
 
 The page reads data from the server's own APIs, such as the Signal K WebSocket stream, the REST API, the plugin's resources and its [binary streams](#binary-streams).
 

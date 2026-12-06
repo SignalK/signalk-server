@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import WebSocket from 'ws'
 import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
-import { isInternetAddress } from '../src/internetAddress'
+import { isInternetAddress, subnetsOf } from '../src/internetAddress'
 import { EXPOSURE_STATUS_ID } from '../src/exposureWarning'
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const Server = require('../dist/')
@@ -36,6 +36,30 @@ describe('isInternetAddress', () => {
       expect(isInternetAddress(address)).to.equal(true)
     })
   }
+
+  describe('on a LAN with a global IPv6 prefix', () => {
+    const ownSubnets = subnetsOf({
+      eth0: [
+        {
+          address: '2a02:810d:4:5::10',
+          netmask: 'ffff:ffff:ffff:ffff::',
+          family: 'IPv6',
+          mac: '02:00:00:00:00:01',
+          internal: false,
+          cidr: '2a02:810d:4:5::10/64',
+          scopeid: 0
+        }
+      ]
+    })
+
+    it('treats a device on the same prefix as local', () => {
+      expect(isInternetAddress('2a02:810d:4:5::99', ownSubnets)).to.equal(false)
+    })
+
+    it('treats an address outside the prefix as an internet address', () => {
+      expect(isInternetAddress('2a02:810d:4:6::99', ownSubnets)).to.equal(true)
+    })
+  })
 
   it('treats a missing or malformed address as local', () => {
     expect(isInternetAddress(undefined)).to.equal(false)

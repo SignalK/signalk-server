@@ -1,6 +1,11 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { HashRouter } from 'react-router-dom'
+import { ROUTER_FUTURE_FLAGS } from '../../routerFuture'
 import PathReference from './PathReference'
+
+const PATH_REFERENCE_URL = '/admin/#/documentation/paths'
 
 const PATHS = {
   '/vessels/*/navigation/anchor/position': {
@@ -14,6 +19,21 @@ const PATHS = {
   },
   '/vessels/*/electrical/batteries/RegExp': {
     description: 'Battery shape'
+  }
+}
+
+const FILTER_PATHS = {
+  '/vessels/*/environment/water/temperature': {
+    description: 'Water temperature',
+    units: 'K'
+  },
+  '/vessels/*/navigation/speedOverGround': {
+    description: 'Speed over ground',
+    units: 'm/s'
+  },
+  '/vessels/*/navigation/temperature': {
+    description: 'Navigation temperature',
+    units: 'K'
   }
 }
 
@@ -34,18 +54,148 @@ const renderReference = (
       )
     )
   )
-  return render(<PathReference />)
+  return render(
+    <HashRouter future={ROUTER_FUTURE_FLAGS}>
+      <PathReference />
+    </HashRouter>
+  )
 }
 
 const timeoutCell = (description: string) =>
   screen.getByText(description).closest('tr')!.querySelectorAll('td')[3]!
 
-describe('PathReference update contracts', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-    vi.unstubAllGlobals()
+const initialUrl = window.location.href
+const initialHistoryState = window.history.state
+
+afterEach(() => {
+  cleanup()
+  window.history.replaceState(initialHistoryState, '', initialUrl)
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('PathReference bookmarkable search', () => {
+  it('restores a search and filters the paths from a deep link', async () => {
+    window.history.replaceState(null, '', `${PATH_REFERENCE_URL}?q=m%2Fs`)
+    renderReference()
+
+    expect(await screen.findByRole('textbox', { name: 'Search' })).toHaveValue(
+      'm/s'
+    )
+    expect(screen.getByText('Speed over ground')).toBeInTheDocument()
+    expect(screen.queryByText('Anchor position')).not.toBeInTheDocument()
   })
 
+  it('updates and clears the URL without adding history entries', async () => {
+    window.history.replaceState(null, '', `${PATH_REFERENCE_URL}?keep=1`)
+    const historyLength = window.history.length
+    const user = userEvent.setup()
+    renderReference()
+
+    const input = await screen.findByRole('textbox', { name: 'Search' })
+    await user.type(input, 'Anchor position')
+
+    expect(input).toHaveValue('Anchor position')
+    expect(window.location.hash).toBe(
+      '#/documentation/paths?keep=1&q=Anchor+position'
+    )
+    await waitFor(() => {
+      expect(screen.queryByText('Speed over ground')).not.toBeInTheDocument()
+    })
+    expect(screen.getByText('Anchor position')).toBeInTheDocument()
+
+    await user.clear(input)
+
+    expect(window.location.hash).toBe('#/documentation/paths?keep=1')
+    expect(await screen.findByText('Speed over ground')).toBeInTheDocument()
+    expect(window.history.length).toBe(historyLength)
+  })
+
+  it('restores group and unit filters from a deep link', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      `${PATH_REFERENCE_URL}?group=navigation&unit=K`
+    )
+    renderReference(undefined, FILTER_PATHS)
+
+    expect(await screen.findByRole('combobox', { name: 'Group' })).toHaveValue(
+      'navigation'
+    )
+    expect(screen.getByRole('combobox', { name: 'Units' })).toHaveValue('K')
+    expect(screen.getByText('Navigation temperature')).toBeInTheDocument()
+    expect(screen.queryByText('Speed over ground')).not.toBeInTheDocument()
+    expect(screen.queryByText('Water temperature')).not.toBeInTheDocument()
+  })
+
+  it('stores group and unit selections in the URL', async () => {
+    window.history.replaceState(null, '', PATH_REFERENCE_URL)
+    const user = userEvent.setup()
+    renderReference(undefined, FILTER_PATHS)
+
+    await user.selectOptions(
+      await screen.findByRole('combobox', { name: 'Group' }),
+      'environment'
+    )
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Units' }),
+      'K'
+    )
+
+    expect(window.location.hash).toBe(
+      '#/documentation/paths?group=environment&unit=K'
+    )
+    expect(screen.getByText('Water temperature')).toBeInTheDocument()
+    expect(screen.queryByText('Navigation temperature')).not.toBeInTheDocument()
+
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Group' }),
+      'all'
+    )
+    expect(window.location.hash).toBe('#/documentation/paths?unit=K')
+  })
+
+  it('links each path to a search for that path', async () => {
+    window.history.replaceState(null, '', `${PATH_REFERENCE_URL}?unit=K`)
+    const user = userEvent.setup()
+    renderReference(undefined, FILTER_PATHS)
+
+    await user.click(
+      await screen.findByRole('link', { name: 'environment.water.temperature' })
+    )
+
+    expect(window.location.hash).toBe(
+      '#/documentation/paths?q=environment.water.temperature'
+    )
+    expect(screen.getByRole('textbox', { name: 'Search' })).toHaveValue(
+      'environment.water.temperature'
+    )
+    expect(screen.getByText('Water temperature')).toBeInTheDocument()
+    expect(screen.queryByText('Navigation temperature')).not.toBeInTheDocument()
+    expect(screen.getByText('Water temperature').closest('tr')).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    )
+  })
+
+  it('filters by a unit clicked in the listing', async () => {
+    window.history.replaceState(null, '', `${PATH_REFERENCE_URL}?q=temperature`)
+    const historyLength = window.history.length
+    const user = userEvent.setup()
+    renderReference(undefined, FILTER_PATHS)
+
+    await screen.findByText('Water temperature')
+    await user.click(screen.getAllByRole('link', { name: 'K' })[0]!)
+
+    expect(window.location.hash).toBe(
+      '#/documentation/paths?q=temperature&unit=K'
+    )
+    expect(screen.getByRole('combobox', { name: 'Units' })).toHaveValue('K')
+    expect(window.history.length).toBe(historyLength)
+  })
+})
+
+describe('PathReference update contracts', () => {
   it('marks an event-driven path so its absence of updates reads as intended', async () => {
     renderReference()
     await waitFor(() => {
@@ -93,11 +243,6 @@ describe('PathReference update contracts', () => {
 })
 
 describe('PathReference timeouts', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-    vi.unstubAllGlobals()
-  })
-
   it('shows the configured global fallback for a periodic path', async () => {
     renderReference({
       enforceDataTimeouts: true,

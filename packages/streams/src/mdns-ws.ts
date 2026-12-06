@@ -21,6 +21,7 @@ import { Client } from '@signalk/client'
 import { getMetadata } from '@signalk/signalk-schema'
 import { CreateDebug, DebugLogger } from './types'
 import { stampRemoteUpdates, RemoteUpdate } from './remote-deltas'
+import { bareHost, urlHost } from './ip-host'
 
 interface MdnsWsOptions {
   app: {
@@ -114,7 +115,7 @@ export default class MdnsWs extends Transform {
     }
     if (options.host && options.port) {
       this.signalkClient = new Client({
-        hostname: options.host,
+        hostname: urlHost(options.host),
         port: options.port,
         useTLS: options.type === 'wss',
         reconnect: true,
@@ -137,7 +138,7 @@ export default class MdnsWs extends Transform {
     const protocol = this.options.type === 'wss' ? https : http
     return new Promise((resolve, reject) => {
       const reqOptions = {
-        hostname: this.options.host,
+        hostname: bareHost(this.options.host ?? ''),
         port: this.options.port,
         path: '/signalk/v1/api/self',
         method: 'GET',

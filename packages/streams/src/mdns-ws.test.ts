@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import { WebSocketServer } from 'ws'
+import http from 'http'
 import { Writable } from 'stream'
 import MdnsWs from './mdns-ws'
 import { createMockApp, createDebugStub } from './test-helpers'
@@ -346,6 +347,73 @@ describe('MdnsWs', () => {
         }
       }
       writable.on('data-received', onData)
+    })
+  })
+
+  describe('to an IPv6 address', () => {
+    let httpServer: http.Server | undefined
+
+    // A remote server that has revoked every token.
+    function listenOnIpv6Loopback(): Promise<number | undefined> {
+      return new Promise((resolve) => {
+        httpServer = http.createServer((req, res) => {
+          res.writeHead(req.url === '/signalk/v1/api/self' ? 401 : 404)
+          res.end()
+        })
+        httpServer.once('error', () => resolve(undefined))
+        httpServer.listen(0, '::1', () => {
+          const wss = new WebSocketServer({
+            server: httpServer,
+            path: '/signalk/v1/stream'
+          })
+          wss.on('connection', (ws: { send: (data: string) => void }) => {
+            ws.send(SK_HELLO)
+          })
+          resolve((httpServer!.address() as { port: number }).port)
+        })
+      })
+    }
+
+    afterEach(() => {
+      httpServer?.closeAllConnections()
+      httpServer?.close()
+      httpServer = undefined
+    })
+    ;['::1', '[::1]'].forEach((host) => {
+      it(`connects and checks the token when entered as ${host}`, async function () {
+        this.timeout(10000)
+        const port = await listenOnIpv6Loopback()
+        if (port === undefined) {
+          this.skip()
+        }
+        const app = createMockApp()
+        const mdns = trackMdns(
+          new MdnsWs({
+            app,
+            providerId: 'test-mdns',
+            host,
+            port,
+            token: 'revoked-token',
+            createDebug: createDebugStub()
+          })
+        )
+        mdns.pipe(createSink().writable)
+
+        await new Promise<void>((resolve) => {
+          const check = track(
+            setInterval(() => {
+              if (
+                app.providerErrors.some((e) =>
+                  e.msg.includes('Authentication failed for [::1]')
+                )
+              ) {
+                clearInterval(check)
+                resolve()
+              }
+            }, 100)
+          )
+        })
+      })
     })
   })
 })

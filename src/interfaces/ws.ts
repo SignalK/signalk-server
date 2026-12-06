@@ -47,6 +47,10 @@ import {
 } from '../BackpressureManager'
 import { getExternalPort } from '../ports'
 import { ClientAddressObserver } from '../exposureWarning'
+import {
+  isUnsubscribeAll,
+  UnknownSubscriptionIdError
+} from '../unsubscribe-message'
 import { resolvePathDisplayUnits, PathUnitsMetadata } from '../unitpreferences'
 import { Delta, hasMeta, hasValues } from '@signalk/server-api'
 
@@ -122,7 +126,7 @@ interface Spark {
 interface WsMessage {
   updates?: Delta['updates']
   subscribe?: Array<{ path: string }> | string
-  unsubscribe?: Array<{ path: string }>
+  unsubscribe?: Array<{ path: string }> | string[]
   accessRequest?: unknown
   login?: { username: string; password: string }
   put?: { path: string; value: unknown; source?: string }
@@ -1316,6 +1320,7 @@ function processUnsubscribe(
     if (
       Array.isArray(msg.unsubscribe) &&
       msg.unsubscribe.length > 0 &&
+      typeof msg.unsubscribe[0] === 'object' &&
       msg.unsubscribe[0].path === 'log'
     ) {
       if (spark.logUnsubscribe) {
@@ -1324,12 +1329,21 @@ function processUnsubscribe(
       }
     } else {
       app.subscriptionmanager.unsubscribe(msg, unsubscribes)
-      const deltaEvent =
-        spark.sourcePolicy === 'all' ? 'unfilteredDelta' : 'delta'
-      app.signalk.removeListener(deltaEvent, onChange)
-      spark.sentMetaData = {}
+      // Ending single subscriptions leaves the ?subscribe= stream running
+      if (isUnsubscribeAll(msg)) {
+        const deltaEvent =
+          spark.sourcePolicy === 'all' ? 'unfilteredDelta' : 'delta'
+        app.signalk.removeListener(deltaEvent, onChange)
+        spark.sentMetaData = {}
+      }
     }
   } catch (e) {
+    // An id the client no longer holds is its mistake to hear about, not a
+    // reason to drop the connection and its other subscriptions.
+    if (e instanceof UnknownSubscriptionIdError) {
+      spark.write(e.message)
+      return
+    }
     console.log(e)
     spark.write((e as Error).message)
     spark.end()

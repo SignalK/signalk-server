@@ -23,7 +23,7 @@ on:
 permissions:
   contents: read
   issues: write
-  pull-requests: read
+  pull-requests: write
 
 concurrency:
   group: stale
@@ -103,11 +103,11 @@ jobs:
                   name: LABEL
                 })
               } catch (error) {
-                // An event-driven job may have removed the label after the
-                // sweep listed this PR; don't let that abort the loop.
-                if (error.status !== 403 && error.status !== 404) {
+                // A concurrent run may already have removed the label.
+                if (error.status !== 404) {
                   throw error
                 }
+                core.info(`Label "${LABEL}" already absent from #${pr.number}`)
               }
             }
 
@@ -131,12 +131,11 @@ jobs:
                 name: 'awaiting response'
               })
             } catch (error) {
-              // The label may already be gone (removed by a concurrent run or a
-              // stale webhook payload). GitHub answers 403/404 in that case;
-              // treat it as a no-op rather than failing the job.
-              if (error.status !== 403 && error.status !== 404) {
+              // A concurrent run may already have removed the label.
+              if (error.status !== 404) {
                 throw error
               }
+              core.info(`Label "awaiting response" already absent from #${context.issue.number}`)
             }
 
   remove-awaiting-response-pr:
@@ -163,10 +162,9 @@ jobs:
                 name: 'awaiting response'
               })
             } catch (error) {
-              // The label may already be gone (removed by a concurrent run or a
-              // stale webhook payload). GitHub answers 403/404 in that case;
-              // treat it as a no-op rather than failing the job.
-              if (error.status !== 403 && error.status !== 404) {
+              // A concurrent run may already have removed the label.
+              if (error.status !== 404) {
                 throw error
               }
+              core.info(`Label "awaiting response" already absent from #${context.issue.number}`)
             }

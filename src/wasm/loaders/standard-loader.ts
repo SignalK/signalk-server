@@ -203,15 +203,12 @@ export async function loadStandardPlugin(
   } else if (isRustLibraryPlugin) {
     debug(`Initialized Rust library plugin: ${packageName}`)
     // Initialize WASI runtime without calling _start (for library plugins)
-    // This sets up fd_write and other syscalls properly
+    // This sets up fd_write and other syscalls properly, and runs the
+    // module's _initialize export (Rust static constructors), which a
+    // wasi-libc reactor allows to run only once
     if (typeof wasi.initialize === 'function') {
       debug(`Calling wasi.initialize() for Rust library plugin`)
       wasi.initialize(instance)
-    }
-    // Also call _initialize if present (Rust static constructors)
-    if (rawExports._initialize) {
-      debug(`Calling _initialize for Rust library plugin`)
-      rawExports._initialize()
     }
   } else if (isAssemblyScriptPlugin) {
     debug(`Initialized AssemblyScript plugin: ${packageName}`)

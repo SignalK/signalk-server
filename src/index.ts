@@ -85,6 +85,7 @@ import { ThrottledCaller } from './throttledCaller'
 import { Zones } from './zones'
 import { isManagingNotifications } from './api/notifications'
 import checkNodeVersion from './version'
+import { hostWithoutPort } from './hostHeader'
 import helmet from 'helmet'
 const debug = createDebug('signalk-server')
 
@@ -577,6 +578,9 @@ class Server {
             }
 
             if (typeof update.source !== 'undefined') {
+              if (typeof update.source.src === 'number') {
+                update.source.src = String(update.source.src)
+              }
               // Respect an existing label if the upstream provider has
               // already set one that is schema-conformant (no slashes
               // or other special characters that would fail Signal K
@@ -1157,7 +1161,7 @@ function startRedirectToSsl(
 ) {
   const redirectApp = express()
   redirectApp.use((req: Request, res: Response) => {
-    const host = req.headers.host?.split(':')[0]
+    const host = hostWithoutPort(req.headers.host ?? '')
     res.redirect(`https://${host}:${redirectPort}${req.path}`)
   })
   const server = http.createServer(redirectApp)

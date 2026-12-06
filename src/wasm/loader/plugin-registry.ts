@@ -98,32 +98,36 @@ function addNodejsPluginCompat(plugin: WasmPlugin, pluginId: string): void {
 }
 
 /**
- * Mount webapp static files and register with app.webapps for WASM plugins
- * that have the signalk-webapp keyword
+ * Serve a WASM plugin's `public/` directory under its package name, so a
+ * plugin can ship icons, images and pages without returning them from its
+ * HTTP handlers. Only a plugin with the signalk-webapp keyword is also
+ * listed as a webapp; it is served from the package root when it has no
+ * `public/` directory.
  */
-function mountWasmWebapp(
+function mountWasmStaticFiles(
   app: any,
   packageName: string,
   packageJson: any,
   location: string
 ): void {
   const keywords = packageJson.keywords || []
+  const isWebapp = keywords.includes('signalk-webapp')
 
-  // Check if this is a webapp
-  if (!keywords.includes('signalk-webapp')) {
+  const packagePath = path.join(location, packageName)
+  const publicPath = path.join(packagePath, 'public')
+  const staticPath = fs.existsSync(publicPath)
+    ? publicPath
+    : isWebapp
+      ? packagePath
+      : undefined
+  if (staticPath) {
+    debug(`Serving WASM plugin files /${packageName}: ${staticPath}`)
+    app.use('/' + packageName, serveStaticFiles(staticPath))
+  }
+
+  if (!isWebapp) {
     return
   }
-
-  // Find public folder
-  const packagePath = path.join(location, packageName)
-  let webappPath = packagePath
-  if (fs.existsSync(path.join(packagePath, 'public'))) {
-    webappPath = path.join(packagePath, 'public')
-  }
-
-  // Mount static files
-  debug(`Mounting WASM webapp /${packageName}: ${webappPath}`)
-  app.use('/' + packageName, serveStaticFiles(webappPath))
 
   // Create webapp metadata for admin UI
   const webappMetadata = {
@@ -180,8 +184,7 @@ export async function registerWasmPlugin(
 
     const wasmPath = path.join(location, packageName, packageJson.wasmManifest)
 
-    // Mount webapp static files if this is a signalk-webapp
-    mountWasmWebapp(app, packageName, packageJson, location)
+    mountWasmStaticFiles(app, packageName, packageJson, location)
 
     const capabilities: WasmCapabilities = {
       network: packageJson.wasmCapabilities?.network || false,
@@ -198,28 +201,38 @@ export async function registerWasmPlugin(
       bluetooth: packageJson.wasmCapabilities?.bluetooth || false
     }
 
-    // Load WASM module temporarily to extract schema and display name
+    // Derive plugin ID from npm package name (not from WASM exports)
+    // This ensures uniqueness via npm registry and prevents ID conflicts
+    const pluginId = derivePluginId(packageName)
+    const storagePaths = getPluginStoragePaths(
+      configPath,
+      pluginId,
+      packageName
+    )
+    const savedConfig = readPluginConfig(storagePaths.configFile)
+    const isDisabled = savedConfig.enabled === false
+
+    // A disabled plugin is loaded only to read its name and schema, so it
+    // gets a throwaway preopen. Any other plugin keeps this instance, and
+    // node:wasi binds the preopen at load time, so it must be the real VFS.
     const tempVfsRoot = path.join(
       configPath,
       'plugin-config-data',
-      '.temp-' + derivePluginId(packageName)
+      '.temp-' + pluginId
     )
-    if (!fs.existsSync(tempVfsRoot)) {
-      fs.mkdirSync(tempVfsRoot, { recursive: true })
+    if (!isDisabled) {
+      initializePluginVfs(storagePaths)
     }
 
     const runtime = getWasmRuntime()
     const tempInstance = await runtime.loadPlugin(
       packageName,
       wasmPath,
-      tempVfsRoot,
+      isDisabled ? tempVfsRoot : storagePaths.vfsRoot,
       capabilities,
       app
     )
 
-    // Derive plugin ID from npm package name (not from WASM exports)
-    // This ensures uniqueness via npm registry and prevents ID conflicts
-    const pluginId = derivePluginId(packageName)
     // Plugin display name from WASM exports, fallback to package name
     const pluginName = tempInstance.exports.name?.() || packageName
     const schemaJson = tempInstance.exports.schema()
@@ -230,16 +243,8 @@ export async function registerWasmPlugin(
     updateWeatherProviderInstance(pluginId, tempInstance)
     updateRadarProviderInstance(pluginId, tempInstance)
 
-    // Now check config using the REAL plugin ID
-    const storagePaths = getPluginStoragePaths(
-      configPath,
-      pluginId,
-      packageName
-    )
-    const savedConfig = readPluginConfig(storagePaths.configFile)
-
     // If plugin is disabled, create minimal plugin object and return early
-    if (savedConfig.enabled === false) {
+    if (isDisabled) {
       debug(
         `Plugin ${packageName} is disabled, schema already extracted from WASM`
       )
@@ -314,14 +319,9 @@ export async function registerWasmPlugin(
     }
 
     // Plugin is enabled - proceed with full load
-    debug(
-      `Plugin ${packageName} is enabled, initializing VFS and preparing for startup`
-    )
+    debug(`Plugin ${packageName} is enabled, preparing for startup`)
 
-    // Initialize VFS with the real plugin ID
-    initializePluginVfs(storagePaths)
-
-    // Clean up temp VFS
+    // Remove a temp VFS left over from a boot while the plugin was disabled
     if (fs.existsSync(tempVfsRoot)) {
       fs.rmSync(tempVfsRoot, { recursive: true, force: true })
     }

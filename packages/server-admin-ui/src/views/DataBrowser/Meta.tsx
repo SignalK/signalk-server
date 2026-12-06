@@ -1235,6 +1235,8 @@ const ZoneRow: React.FC<ZoneProps> = ({
 }) => {
   const { state, lower, upper, message } = zone
   const zoneId = `${idPrefix}-zone-${index}`
+  const [lowerDraft, setLowerDraft] = useState<string | null>(null)
+  const [upperDraft, setUpperDraft] = useState<string | null>(null)
 
   const hasConversion = displayUnit && displayUnit !== siUnit
   const displayLower = hasConversion
@@ -1245,6 +1247,8 @@ const ZoneRow: React.FC<ZoneProps> = ({
     : upper
 
   const onLowerChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setLowerDraft(e.target.value)
+    if (e.target.value === '') return
     const val = Number(e.target.value)
     if (hasConversion) {
       const si = convertToSI(val, siUnit, displayUnit, unitDefinitions)
@@ -1255,6 +1259,8 @@ const ZoneRow: React.FC<ZoneProps> = ({
   }
 
   const onUpperChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setUpperDraft(e.target.value)
+    if (e.target.value === '') return
     const val = Number(e.target.value)
     if (hasConversion) {
       const si = convertToSI(val, siUnit, displayUnit, unitDefinitions)
@@ -1287,9 +1293,10 @@ const ZoneRow: React.FC<ZoneProps> = ({
             type="number"
             size="sm"
             onChange={onLowerChange}
+            onBlur={() => setLowerDraft(null)}
             value={
               isEditing
-                ? (displayLower ?? lower)
+                ? (lowerDraft ?? displayLower ?? lower)
                 : formatZoneValue(displayLower ?? lower)
             }
           />
@@ -1306,9 +1313,10 @@ const ZoneRow: React.FC<ZoneProps> = ({
             type="number"
             size="sm"
             onChange={onUpperChange}
+            onBlur={() => setUpperDraft(null)}
             value={
               isEditing
-                ? (displayUpper ?? upper)
+                ? (upperDraft ?? displayUpper ?? upper)
                 : formatZoneValue(displayUpper ?? upper)
             }
           />
