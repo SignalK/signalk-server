@@ -683,7 +683,7 @@ describe('route advance', () => {
       autoAdvance?: string
     } = {}
   ) => {
-    let autoAdvance = opts.autoAdvance
+    const autoAdvance = opts.autoAdvance
     let selected: ReturnType<typeof courseDelta>['updates'][number] | undefined
     let held = false
     const calcs = {
@@ -701,17 +701,19 @@ describe('route advance', () => {
               feature: { geometry: { coordinates: ROUTES[id] } }
             }),
       calcsReturn: calcs,
-      // The course as the Course API serves it, matching what was selected;
-      // none before that, as on a server with no course yet.
+      // The course as the Course API serves it when the answer arrives,
+      // after the route below is selected; none on a server with no course.
       course: () =>
-        autoAdvance && selected
-          ? {
-              autoAdvance,
-              activeRoute: selected?.values[0]?.value ?? null,
-              nextPoint: selected?.values[1]?.value ?? null,
-              previousPoint: null
-            }
-          : null
+        Promise.resolve().then(() =>
+          autoAdvance
+            ? {
+                autoAdvance,
+                activeRoute: selected?.values[0]?.value ?? null,
+                nextPoint: selected?.values[1]?.value ?? null,
+                previousPoint: null
+              }
+            : null
+        )
     })
     started.deltaCallback({
       updates: [
@@ -737,9 +739,13 @@ describe('route advance', () => {
     const hold = () => {
       held = true
     }
-    // Sets the mode through the Course API.
+    // Sets the mode through the Course API, which sends it as a delta.
     const setAutoAdvance = (mode: string) => {
-      autoAdvance = mode
+      started.deltaCallback({
+        updates: [
+          { values: [{ path: 'navigation.course.autoAdvance', value: mode }] }
+        ]
+      })
     }
     return { ...started, position, select, hold, setAutoAdvance }
   }
@@ -985,6 +991,59 @@ describe('route advance', () => {
     expect(server.activateRoute.calls).to.deep.equal([
       [{ href: HREF, pointIndex: 1, reverse: false }]
     ])
+    stop()
+  })
+
+  it('reads the mode once at start, not with each position', async () => {
+    const { server, position, stop } = await follow(0, {
+      autoAdvance: 'off'
+    })
+    const reads = server.getCourse.calls.length
+    await position(60)
+    await position(60)
+
+    expect(server.getCourse.calls.length).to.equal(reads)
+    expect(server.activateRoute.called).to.equal(false)
+    stop()
+  })
+
+  it('keeps a mode sent while the start read is pending', async () => {
+    const answers: Array<(course: unknown) => void> = []
+    const { server, deltaCallback, stop } = startPluginCapturingDelta({
+      getResource: () =>
+        Promise.resolve({
+          feature: { geometry: { coordinates: ROUTES['r1'] } }
+        }),
+      calcsReturn: {
+        gc: { distance: 20 },
+        rl: {},
+        passedPerpendicular: true
+      } as CourseData,
+      course: () =>
+        new Promise((resolve) => {
+          answers.push(resolve)
+        })
+    })
+    deltaCallback({
+      updates: [
+        { values: [{ path: 'navigation.course.autoAdvance', value: 'off' }] }
+      ]
+    })
+    for (const answer of answers) {
+      answer({ autoAdvance: 'either', activeRoute: null, nextPoint: null })
+    }
+    await settle()
+    deltaCallback({
+      updates: [
+        { values: [{ path: 'navigation.course.arrivalCircle', value: 50 }] }
+      ]
+    })
+    deltaCallback(courseDelta('r1', 0))
+    await settle()
+    deltaCallback(positionDelta(10, 20))
+    await settle()
+
+    expect(server.activateRoute.called).to.equal(false)
     stop()
   })
 })

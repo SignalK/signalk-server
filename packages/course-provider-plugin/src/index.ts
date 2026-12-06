@@ -138,11 +138,13 @@ const SRC_PATHS = [
   'navigation.course.nextPoint',
   'navigation.course.previousPoint',
   'navigation.course.activeRoute',
+  'navigation.course.autoAdvance',
   'resources.routes.*'
 ]
 
 const PATH_POSITION = 'navigation.position'
 const PATH_ACTIVE_ROUTE = 'navigation.course.activeRoute'
+const PATH_AUTO_ADVANCE = 'navigation.course.autoAdvance'
 const PATH_RESOURCES_ROUTE_PREFIX = 'resources.route'
 
 module.exports = (server: CourseComputerApp): Plugin => {
@@ -189,6 +191,7 @@ module.exports = (server: CourseComputerApp): Plugin => {
 
   // When the route moves on, as set through the Course API.
   let autoAdvance: AutoAdvance = DEFAULT_AUTO_ADVANCE
+  let autoAdvanceDeltas = 0
 
   // ******** REQUIRED PLUGIN DEFINITION *******
   const plugin: Plugin = {
@@ -321,10 +324,10 @@ module.exports = (server: CourseComputerApp): Plugin => {
                 )
               }
               srcPaths[p] = v.value
-              readAutoAdvance()
               calc()
+            } else if (p === PATH_AUTO_ADVANCE) {
+              setAutoAdvance(v.value)
             } else if (p === PATH_ACTIVE_ROUTE) {
-              readAutoAdvance()
               handleActiveRoute(v.value ? { ...v.value } : null).catch(() => {
                 if (server.debug.enabled) {
                   server.debug(
@@ -783,15 +786,26 @@ module.exports = (server: CourseComputerApp): Plugin => {
 
   // ********* Route advance *****************
 
-  // The Course API publishes no delta for the setting, so it is read when a
-  // route is selected and with each position; a change applies from the
-  // next position on.
+  const setAutoAdvance = (mode: unknown) => {
+    autoAdvanceDeltas++
+    if (AUTO_ADVANCE_MODES.has(mode)) {
+      autoAdvance = mode as AutoAdvance
+    }
+  }
+
+  // The Course API sends the setting as a delta only when it changes, so
+  // the current one is read at start. A delta that arrives while the read
+  // is pending is newer and stands.
   const readAutoAdvance = () => {
+    const deltasBefore = autoAdvanceDeltas
     server
       .getCourse()
       .then((course) => {
         const mode: unknown = course?.autoAdvance
-        if (AUTO_ADVANCE_MODES.has(mode)) {
+        if (
+          deltasBefore === autoAdvanceDeltas &&
+          AUTO_ADVANCE_MODES.has(mode)
+        ) {
           autoAdvance = mode as AutoAdvance
         }
       })
