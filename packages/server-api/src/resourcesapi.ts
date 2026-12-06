@@ -186,8 +186,8 @@ export interface ResourceProvider {
  * {@link ResourceProviderMethods.deleteResource} to refuse a write.
  *
  * The server returns `message` to the client, so it should say why the write
- * was refused, and answers with `statusCode` when it is between 400 and 599,
- * otherwise 400.
+ * was refused, and answers with `statusCode` when it is a whole number from
+ * 400 to 599, otherwise 400.
  *
  * The server reads these properties from whatever the provider throws, so an
  * ordinary `Error` is answered 400 with its message, and a provider that
