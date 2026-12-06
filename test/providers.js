@@ -302,6 +302,15 @@ describe('Providers that run shell commands', () => {
     enabled: false
   }
 
+  const savedPipeExecute = {
+    id: 'savedPipeExecute',
+    pipeElements: [
+      { type: 'providers/execute', options: { command: 'cat /dev/null' } },
+      { type: 'providers/liner' }
+    ],
+    enabled: false
+  }
+
   before(async function () {
     const port = await freeport()
     url = `http://0.0.0.0:${port}`
@@ -310,7 +319,7 @@ describe('Providers that run shell commands', () => {
         settings: {
           port,
           interfaces: { plugins: false },
-          pipedProviders: [savedExecute]
+          pipedProviders: [savedExecute, savedPipeExecute]
         }
       }
     })
@@ -396,6 +405,19 @@ describe('Providers that run shell commands', () => {
     res.status.should.equal(400)
     server.app.config.settings.pipedProviders
       .find((p) => p.id === 'savedExecute')
+      .enabled.should.equal(false)
+  })
+
+  it('refuses updating a connection with an Execute pipe element', async function () {
+    const res = await send('put', '/savedPipeExecute', {
+      id: 'savedPipeExecute',
+      enabled: true,
+      type: 'NMEA0183',
+      options: {}
+    })
+    res.status.should.equal(400)
+    server.app.config.settings.pipedProviders
+      .find((p) => p.id === 'savedPipeExecute')
       .enabled.should.equal(false)
   })
 

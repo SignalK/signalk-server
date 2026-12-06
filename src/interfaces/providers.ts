@@ -152,7 +152,13 @@ function allowsExecuteConnections(): boolean {
 }
 
 function isExecute(provider: PipedProvider | undefined): boolean {
-  return provider?.pipeElements[0]?.options.type === 'Execute'
+  return (
+    provider?.pipeElements.some(
+      (element) =>
+        element.type === 'providers/execute' ||
+        element.options?.type === 'Execute'
+    ) ?? false
+  )
 }
 
 // An Execute connection runs any command on the host, so only the operator
