@@ -37,6 +37,11 @@ const AUTO_INTERVAL_MULTIPLIER = 5
 const AUTO_MIN_TIMEOUT_MS = 2 * 1000
 const AUTO_MAX_TIMEOUT_MS = 300 * 1000
 
+// Notifications are raised and cleared on events, not refreshed on a
+// schedule, so they never time out and need no arrival-rate sampling.
+const isEventPath = (path: string): boolean =>
+  path === NOTIFICATIONS_ROOT || path.startsWith(NOTIFICATIONS_PREFIX)
+
 interface AutoSampler {
   // Fixed-size ring of inter-arrival intervals in ms. `head` marks the
   // most recent write and wraps modulo the ring length; the median
@@ -144,6 +149,7 @@ export class StalenessEnforcer {
   onIncoming(context: string, path: string, sourceRef: string): void {
     const key = makeKey(context, path, sourceRef)
     if (this.timedOut.size > 0) this.timedOut.delete(key)
+    if (isEventPath(path)) return
     this.recordAutoSample(key)
   }
 
@@ -256,9 +262,7 @@ export class StalenessEnforcer {
     context: string,
     now: number
   ): void {
-    if (path === NOTIFICATIONS_ROOT || path.startsWith(NOTIFICATIONS_PREFIX)) {
-      return
-    }
+    if (isEventPath(path)) return
 
     const meta = this.lookupMeta(context, path)
     const updateContract = this.resolveUpdateContract(context, path, meta)
