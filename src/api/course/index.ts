@@ -149,6 +149,7 @@ export class CourseApi {
 
   private store: Store
   private courseWrites: Promise<void> = Promise.resolve()
+  private stopped = false
   private restored: Promise<void> = Promise.resolve()
   private cmdSource: CommandSource | null = null // source which set the destination
   private unsubscribes: Unsubscribes = []
@@ -470,13 +471,15 @@ export class CourseApi {
     }
   }
 
-  // Server.stop() runs this before a restart in the same process; a timer
-  // or subscription left behind would clear or rewrite the course of the
-  // Course API that the restart creates.
-  stop() {
+  // Server.stop() runs this before a restart in the same process; a timer,
+  // subscription or queued write left behind would clear or rewrite the
+  // course of the Course API that the restart creates.
+  async stop() {
+    this.stopped = true
     this.unsubscribes.forEach((unsubscribe) => unsubscribe())
     this.unsubscribes.length = 0
     this.clearExternalNavigationState()
+    await this.courseWrites
   }
 
   private markExternalNavigationUpdate() {
@@ -1671,6 +1674,9 @@ export class CourseApi {
     snapshot: () => CourseInfo,
     onSaved?: () => void
   ): Promise<void> {
+    if (this.stopped) {
+      return Promise.reject(new Error('Course API stopped'))
+    }
     const write = this.courseWrites.then(async () => {
       await this.store.write(snapshot())
       onSaved?.()

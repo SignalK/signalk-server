@@ -934,6 +934,50 @@ describe('Course Api', () => {
     stop()
   })
 
+  it('saves queued course writes before it stops, and no later ones', async function () {
+    const { server, selfPut, stop } = await startServer()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const courseApi = server.app.courseApi as any
+    const store = courseApi.store
+    const write = store.write.bind(store)
+    const held: Array<() => void> = []
+    const written: CourseInfo[] = []
+    store.write = (data: CourseInfo) => {
+      const copy = structuredClone(data)
+      return new Promise<void>((resolve) => held.push(resolve)).then(() => {
+        written.push(copy)
+        return write(copy)
+      })
+    }
+    const pending = selfPut('navigation/course/autoAdvance', { value: 'off' })
+    while (held.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    await courseApi.clearDestination()
+
+    let stopped = false
+    const stopping = courseApi.stop().then(() => {
+      stopped = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(stopped).to.equal(false)
+    while (!stopped) {
+      held.shift()?.()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    await stopping
+    const queued = written.length
+
+    await courseApi.clearDestination()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(queued).to.equal(2)
+    expect(written.length).to.equal(queued)
+    await pending
+    store.write = write
+    await stop()
+  })
+
   it('keeps autoAdvance across a cleared course and a restart', async function () {
     const first = await startServer()
     await first.sendDelta('navigation.position', {
