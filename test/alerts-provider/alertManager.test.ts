@@ -535,15 +535,65 @@ describe('AlertManager', () => {
       expect(manager.list()).to.have.lengthOf(3)
     })
 
+    it('brings a set restored past the cap back within it for a more urgent alert', async () => {
+      const store = new MockAlertStore()
+      store.prePopulate([
+        storedAlert({ id: 'a', path: 'one', priority: 'caution' }),
+        storedAlert({ id: 'b', path: 'two', priority: 'warning' }),
+        storedAlert({ id: 'c', path: 'three', priority: 'emergency' })
+      ])
+      manager.stop()
+      manager = new AlertManager(
+        { ...defaultConfig, maxActiveAlerts: 2 },
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      await manager.loadFromStore()
+
+      await captureConsole(() =>
+        manager.raise(...raiseArgs({ path: 'flooding', priority: 'alarm' }))
+      )
+
+      expect(manager.list().map((alert) => alert.path)).to.have.members([
+        'three',
+        'flooding'
+      ])
+    })
+
+    it('displaces nothing when it cannot make room for all of an incoming alert', async () => {
+      const store = new MockAlertStore()
+      store.prePopulate([
+        storedAlert({ id: 'a', path: 'one', priority: 'caution' }),
+        storedAlert({ id: 'b', path: 'two', priority: 'alarm' }),
+        storedAlert({ id: 'c', path: 'three', priority: 'alarm' })
+      ])
+      manager.stop()
+      manager = new AlertManager(
+        { ...defaultConfig, maxActiveAlerts: 2 },
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      await manager.loadFromStore()
+
+      const { result: error } = await captureConsole(() =>
+        rejectionOf(
+          manager.raise(...raiseArgs({ path: 'flooding', priority: 'alarm' }))
+        )
+      )
+
+      expect(error).to.be.instanceOf(AlertLimitReachedError)
+      expect(manager.list()).to.have.lengthOf(3)
+    })
+
     it('keeps one alert per path when two raises race at the cap', async () => {
       const { errors } = await captureConsole(async () => {
         await raisePath('one')
         await raisePath('two')
 
-        // Displacing an alert awaits a store commit. The raise that suspends
-        // there resumes after the other has already created the alert and
-        // claimed the index key, so it must join that alert rather than mint a
-        // second one nothing can reach.
+        // The second raise must join the alert the first one created rather
+        // than mint a second one nothing can reach.
         await Promise.all([
           manager.raise(...raiseArgs({ path: 'three', priority: 'emergency' })),
           manager.raise(...raiseArgs({ path: 'three', priority: 'emergency' }))
@@ -564,8 +614,7 @@ describe('AlertManager', () => {
         await raisePath('one')
         await raisePath('two')
 
-        // The second raise finds the slot the first one freed and fills it
-        // while the first is still suspended on its displacement commit.
+        // Each displaces an alert of its own; neither can take the other's.
         await Promise.all([
           manager.raise(...raiseArgs({ path: 'three', priority: 'emergency' })),
           manager.raise(...raiseArgs({ path: 'four', priority: 'emergency' }))
@@ -575,6 +624,40 @@ describe('AlertManager', () => {
       expect(manager.list()).to.have.lengthOf(2)
       expect(manager.getByPath(asPath('three'))).to.not.be.null
       expect(manager.getByPath(asPath('four'))).to.not.be.null
+    })
+
+    it('does not let a newcomer take a slot freed for a more urgent one', async () => {
+      await manager.raise(...raiseArgs({ path: 'one', priority: 'caution' }))
+      await manager.raise(...raiseArgs({ path: 'two', priority: 'caution' }))
+      events = []
+      manager.on('alert', (event: AlertEvent) => events.push(event))
+
+      // Both arrive in the same tick. The caution must meet a full set of
+      // alerts at least as urgent as itself, never the slot the emergency
+      // freed, or the emergency goes on to displace an older equal of it.
+      const { result } = await captureConsole(() =>
+        Promise.allSettled([
+          manager.raise(
+            ...raiseArgs({ path: 'flooding', priority: 'emergency' })
+          ),
+          manager.raise(...raiseArgs({ path: 'three', priority: 'caution' }))
+        ])
+      )
+
+      expect(result[0].status).to.equal('fulfilled')
+      expect(result[1].status).to.equal('rejected')
+      const reason: unknown =
+        result[1].status === 'rejected' ? result[1].reason : undefined
+      expect(reason).to.be.instanceOf(AlertLimitReachedError)
+      expect(manager.list().map((alert) => alert.path)).to.have.members([
+        'two',
+        'flooding'
+      ])
+      expect(
+        events
+          .filter((event) => event.type === 'cleared')
+          .map((event) => event.alert.path)
+      ).to.deep.equal(['one'])
     })
   })
 
@@ -2549,18 +2632,28 @@ describe('AlertManager', () => {
       await manager.raise(...raiseArgs({ path: 'one', priority: 'caution' }))
       await manager.raise(...raiseArgs({ path: 'two', priority: 'caution' }))
 
-      // The displacement's removal fails; the raise it made room for lands.
+      // The displacement's removal fails. The raise it made room for was
+      // queued alongside it, before the failure was known, so the entry waits
+      // for the write after that.
       store.failAttempt = (attempt) => attempt === 3
-      await captureConsole(() =>
+      const { result: flooding } = await captureConsole(() =>
         manager.raise(...raiseArgs({ path: 'flooding', priority: 'alarm' }))
       )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await manager.silence(flooding.id, undefined, operator())
       await new Promise((resolve) => setTimeout(resolve, 0))
 
       expect(manager.status().degraded).to.equal(false)
       expect(
         store.history.map((entry) => `${entry.eventType} ${entry.path}`)
-      ).to.deep.equal(['raise one', 'raise two', 'clear one', 'raise flooding'])
-      expect(store.history[2].details).to.deep.equal({
+      ).to.deep.equal([
+        'raise one',
+        'raise two',
+        'raise flooding',
+        'clear one',
+        'silence flooding'
+      ])
+      expect(store.history[3].details).to.deep.equal({
         reason: 'displaced',
         by: 'alarm'
       })

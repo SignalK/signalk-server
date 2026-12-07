@@ -343,23 +343,14 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     // taking updates at the cap, and only genuinely new ones are refused. The
     // cap lives here rather than at the REST boundary, so the delta and plugin
     // surfaces that call the manager directly obey the same limit.
-    // A loop, because a concurrent raise on another path can take the freed
-    // slot while this one awaits the displacement commit.
-    while (this.alerts.size >= this.config.maxActiveAlerts) {
-      await this.makeRoomFor(params.priority)
+    const victims = this.victimsFor(params.priority)
 
-      // That await is the only suspension point between reading the index and
-      // writing it, so a concurrent raise for this same path can have created
-      // the alert meanwhile. Overwriting the index key here would strand the
-      // first alert: still holding a slot and a timer, reachable by nobody.
-      const racedId = this.alertIndex.get(
-        this.getIndexKey(params.path, context)
-      )
-      const raced = racedId ? this.alerts.get(racedId) : undefined
-      if (raced) {
-        return this.raiseExisting(raced, params, actor)
-      }
-    }
+    // Eviction and insertion happen in one synchronous step, with the writes
+    // only queued. An await in between would let a concurrent raise take the
+    // freed slot, and this one would then evict a second alert for it.
+    const writes = victims.map((victim) =>
+      this.displace(victim, params.priority)
+    )
 
     const alert = createAlert(params)
 
@@ -370,11 +361,14 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     const history = [
       this.historyEntry('raise', alert, { actor, newState: alert.state })
     ]
-    await this.commitAndAnnounce(
-      { alertId: alert.id, alert, history },
-      'raised',
-      alert
+    writes.push(
+      this.commitAndAnnounce(
+        { alertId: alert.id, alert, history },
+        'raised',
+        alert
+      )
     )
+    await Promise.all(writes)
 
     return alert
   }
@@ -1127,16 +1121,28 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
   }
 
   /**
-   * Free a slot for an incoming alert, or refuse it.
+   * The alerts that give way to an incoming one, or a refusal.
    *
    * A device that mints a path per message would otherwise fill the set with
-   * trivia and lock out the emergency that matters. The least urgent alert
-   * gives way to a more urgent one; nothing gives way to an equal.
+   * trivia and lock out the emergency that matters. The least urgent alerts
+   * give way to a more urgent one; nothing gives way to an equal. More than
+   * one gives way only when a restore left the set above the cap.
    */
-  private async makeRoomFor(priority: AlertPriority): Promise<void> {
-    const victim = this.leastUrgentAlert()
+  private victimsFor(priority: AlertPriority): Alert[] {
+    const excess = this.alerts.size - this.config.maxActiveAlerts + 1
+    if (excess <= 0) {
+      return []
+    }
 
-    if (!victim || PRIORITY_RANK[victim.priority] >= PRIORITY_RANK[priority]) {
+    const victims = Array.from(this.alerts.values())
+      .sort(byUrgency)
+      .slice(0, excess)
+    const mostUrgent = victims.at(-1)
+    if (
+      victims.length < excess ||
+      !mostUrgent ||
+      PRIORITY_RANK[mostUrgent.priority] >= PRIORITY_RANK[priority]
+    ) {
       if (!this.limitReported) {
         this.limitReported = true
         console.error(
@@ -1147,15 +1153,19 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       }
       throw new AlertLimitReachedError(this.config.maxActiveAlerts)
     }
+    return victims
+  }
 
+  /** Drop an alert to make room, and queue and announce its removal. */
+  private displace(victim: Alert, by: AlertPriority): Promise<void> {
     console.error(
       `The alerts subsystem is full, so the ${victim.priority} alert on ` +
-        `${victim.path} was dropped to make room for a ${priority} alert.`
+        `${victim.path} was dropped to make room for a ${by} alert.`
     )
 
     const terminal = this.terminalAlert(victim, 'displaced')
     this.removeFromRegistry(victim.id, victim)
-    await this.commitAndAnnounce(
+    return this.commitAndAnnounce(
       {
         alertId: victim.id,
         alert: null,
@@ -1163,7 +1173,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
           this.historyEntry('clear', terminal, {
             previousState: victim.state,
             newState: 'normal',
-            details: { reason: 'displaced', by: priority }
+            details: { reason: 'displaced', by }
           })
         ]
       },
@@ -1171,22 +1181,6 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       terminal,
       victim.state
     )
-  }
-
-  /** The alert that gives way first: lowest priority, then least recent. */
-  private leastUrgentAlert(): Alert | undefined {
-    let victim: Alert | undefined
-    for (const alert of this.alerts.values()) {
-      if (
-        !victim ||
-        PRIORITY_RANK[alert.priority] < PRIORITY_RANK[victim.priority] ||
-        (PRIORITY_RANK[alert.priority] === PRIORITY_RANK[victim.priority] &&
-          alert.stateChangedAt < victim.stateChangedAt)
-      ) {
-        victim = alert
-      }
-    }
-    return victim
   }
 
   /**
@@ -1653,6 +1647,14 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       unsilenced
     )
   }
+}
+
+/** Orders alerts by which gives way first: lowest priority, then stalest. */
+function byUrgency(a: Alert, b: Alert): number {
+  return (
+    PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
+    a.stateChangedAt.localeCompare(b.stateChangedAt)
+  )
 }
 
 function mergeLost(
