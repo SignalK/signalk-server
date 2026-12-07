@@ -255,6 +255,103 @@ describe('alerts deltas', () => {
       ])
     })
 
+    describe('across a provider change', () => {
+      const OTHER_PLUGIN = 'other-provider-plugin'
+      const x = alertFixture({ id: 'x', path: 'engine.overheat' as Path })
+      const y = alertFixture({ id: 'y', path: 'engine.fire' as Path })
+      const xLeaf = `${SELF_CONTEXT} alerts.engine.overheat`
+      const yLeaf = `${SELF_CONTEXT} alerts.engine.fire`
+
+      function providerHolding(...alerts: Alert[]): FakeProvider {
+        const next = fakeProvider()
+        next.list = () => alerts
+        return next
+      }
+
+      function publishedPaths(): string[] {
+        return publishedAlerts().map((p) => `${p.context} ${p.path}`)
+      }
+
+      beforeEach(() => {
+        registry.providerUpdate(PROVIDER_PLUGIN, x)
+        registry.providerUpdate(PROVIDER_PLUGIN, y)
+        hub.events.length = 0
+        hub.published.length = 0
+      })
+
+      it('keeps the mirrored alerts while no provider is registered', () => {
+        registry.unregister(PROVIDER_PLUGIN)
+
+        expect(hub.events).to.deep.equal([])
+        expect(deltas.holdsActiveAlerts(SELF_CONTEXT)).to.equal(true)
+      })
+
+      // A `normal` value would tell every subscriber the condition is over,
+      // and nothing has said so: the new provider just does not hold it.
+      it('evicts what a new provider does not hold without publishing it', () => {
+        registry.unregister(PROVIDER_PLUGIN)
+
+        registry.register(OTHER_PLUGIN, providerHolding(y))
+
+        expect(publishedPaths()).to.deep.equal([yLeaf])
+        expect(hub.events).to.have.members([
+          `cache - ${xLeaf}`,
+          `model - ${xLeaf}`,
+          'publish'
+        ])
+        expect(hub.events).to.have.lengthOf(3)
+      })
+
+      it('mirrors only the new provider set after an eviction', () => {
+        registry.unregister(PROVIDER_PLUGIN)
+        registry.register(OTHER_PLUGIN, providerHolding(y))
+        registry.unregister(OTHER_PLUGIN)
+        hub.events.length = 0
+
+        registry.register(PROVIDER_PLUGIN, providerHolding())
+
+        expect(hub.events).to.deep.equal([
+          `cache - ${yLeaf}`,
+          `model - ${yLeaf}`
+        ])
+      })
+
+      it('evicts nothing when a provider restarts holding the same set', () => {
+        registry.unregister(PROVIDER_PLUGIN)
+
+        registry.register(PROVIDER_PLUGIN, providerHolding(x, y))
+
+        expect(publishedPaths()).to.deep.equal([xLeaf, yLeaf])
+        expect(hub.events).to.deep.equal(['publish', 'publish'])
+      })
+
+      it('evicts a mirrored alert held on the same path in another context', () => {
+        registry.unregister(PROVIDER_PLUGIN)
+
+        registry.register(
+          OTHER_PLUGIN,
+          providerHolding(y, { ...x, context: AIS_CONTEXT as Context })
+        )
+
+        expect(hub.events.filter((e) => e !== 'publish')).to.deep.equal([
+          `cache - ${xLeaf}`,
+          `model - ${xLeaf}`
+        ])
+        expect(deltas.holdsActiveAlerts(AIS_CONTEXT)).to.equal(true)
+      })
+
+      it('releases a context whose last mirrored alert was evicted', () => {
+        const ais = { ...x, id: 'ais', context: AIS_CONTEXT as Context }
+        registry.providerUpdate(PROVIDER_PLUGIN, ais)
+        registry.unregister(PROVIDER_PLUGIN)
+
+        registry.register(OTHER_PLUGIN, providerHolding(x, y))
+
+        expect(deltas.holdsActiveAlerts(AIS_CONTEXT)).to.equal(false)
+        expect(deltas.holdsActiveAlerts(SELF_CONTEXT)).to.equal(true)
+      })
+    })
+
     it('passes its own egress through the chain untouched', async () => {
       registry.providerUpdate(PROVIDER_PLUGIN, alertFixture())
       const own = hub.published[0].delta
@@ -800,6 +897,41 @@ describe('alerts deltas in the data model', () => {
       )
       // Control: the active alert is replayed, so the resolved one's
       // absence is the eviction rather than a replay that sent nothing.
+      expect(replayed).to.include(`alerts.${ACTIVE_PATH}`)
+      expect(replayed).to.not.include(`alerts.${RESOLVED_PATH}`)
+    } finally {
+      ws.close()
+    }
+
+    const model = await server.selfGetJsonV1('alerts')
+    expect(Object.keys(model.engine)).to.deep.equal(['overheat'])
+  })
+
+  it('evicts what a new provider does not hold from the model and replay', async () => {
+    const kept = alertFixture({ id: 'kept', path: ACTIVE_PATH as Path })
+    registry.providerUpdate(PROVIDER_PLUGIN, kept)
+    registry.providerUpdate(
+      PROVIDER_PLUGIN,
+      alertFixture({ id: 'dropped', path: RESOLVED_PATH as Path })
+    )
+    registry.unregister(PROVIDER_PLUGIN)
+    const next = fakeProvider()
+    next.list = () => [kept]
+
+    registry.register('other-provider-plugin', next)
+
+    const ws = new WsPromiser(
+      server.host.replace('http', 'ws') +
+        '/signalk/v1/stream?subscribe=self&metaDeltas=none'
+    )
+    try {
+      await ws.nthMessage(2)
+      await new Promise((resolve) => setTimeout(resolve, REPLAY_SETTLE_MS))
+      const replayed = (ws.parsedMessages() as Delta[]).flatMap((delta) =>
+        (delta.updates ?? []).flatMap((update) =>
+          'values' in update ? update.values.map((v) => v.path) : []
+        )
+      )
       expect(replayed).to.include(`alerts.${ACTIVE_PATH}`)
       expect(replayed).to.not.include(`alerts.${RESOLVED_PATH}`)
     } finally {

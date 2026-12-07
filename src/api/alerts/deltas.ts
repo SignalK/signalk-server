@@ -158,8 +158,39 @@ export class AlertDeltas {
    * transition to announce it by.
    */
   private publishActiveSet(): void {
-    for (const alert of this.registry.currentProvider()?.list() ?? []) {
+    const alerts = this.registry.currentProvider()?.list() ?? []
+    this.evictUnheld(alerts)
+    for (const alert of alerts) {
       this.publish(alert)
+    }
+  }
+
+  /**
+   * Take out of the model what an earlier provider mirrored and this one
+   * does not hold. No value is published for it: `normal` would tell every
+   * subscriber the condition is over, and nothing has said so.
+   */
+  private evictUnheld(held: Alert[]): void {
+    const heldPaths = new Map<Context, Set<string>>()
+    for (const alert of held) {
+      const context = canonicalContext(alert.context, this.app.selfContext)
+      const paths = heldPaths.get(context)
+      if (paths) {
+        paths.add(alert.path)
+      } else {
+        heldPaths.set(context, new Set([alert.path]))
+      }
+    }
+    for (const [context, paths] of this.mirrored) {
+      for (const path of paths) {
+        if (heldPaths.get(context)?.has(path)) {
+          continue
+        }
+        const leaf = `${ALERTS_PREFIX}${path}` as Path
+        this.app.deltaCache.removePath(context, leaf)
+        this.app.signalk.deletePath(context, leaf)
+        this.forget(context, path)
+      }
     }
   }
 
