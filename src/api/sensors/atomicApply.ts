@@ -169,6 +169,10 @@ function runApplyGnssSensorsAtomic(
   })
 }
 
+// Depth saves run one at a time, so each starts from the rows the last
+// acknowledged save left and a failed write never restores over a later one.
+let depthSaves: Promise<void> = Promise.resolve()
+
 // Save the depth transducer positions to settings.json, restoring the
 // previous rows in memory when the write fails. `next === undefined` clears
 // them (DELETE). Unlike the GNSS rows there are no legacy base-delta entries
@@ -177,6 +181,28 @@ export function applyDepthSensors(
   app: SensorsApplication,
   next: DepthSensorsPayload | undefined,
   res: Response
+): void {
+  depthSaves = depthSaves.then(
+    () =>
+      new Promise<void>((done) => {
+        try {
+          saveDepthSensors(app, next, res, done)
+        } catch (err) {
+          console.error('Error applying depthSensors:', err)
+          if (!res.headersSent) {
+            res.status(500).send('Internal error applying depthSensors')
+          }
+          done()
+        }
+      })
+  )
+}
+
+function saveDepthSensors(
+  app: SensorsApplication,
+  next: DepthSensorsPayload | undefined,
+  res: Response,
+  done: () => void
 ): void {
   const settings = app.config.settings
   const hadDepthSensors = Object.prototype.hasOwnProperty.call(
@@ -190,23 +216,27 @@ export function applyDepthSensors(
     settings.depthSensors = next
   }
   writeSettingsFile(app, settings, (err: unknown) => {
-    if (err) {
-      if (hadDepthSensors) {
-        settings.depthSensors = previous
-      } else {
-        delete settings.depthSensors
-      }
-      res.status(500).send('Unable to save depthSensors in settings file')
-      return
-    }
     try {
-      app.emit('serverevent', {
-        type: 'DEPTH_SENSORS',
-        data: { sensors: next ?? [] }
-      })
-    } catch (emitErr) {
-      console.error('DEPTH_SENSORS listener error:', emitErr)
+      if (err) {
+        if (hadDepthSensors) {
+          settings.depthSensors = previous
+        } else {
+          delete settings.depthSensors
+        }
+        res.status(500).send('Unable to save depthSensors in settings file')
+        return
+      }
+      try {
+        app.emit('serverevent', {
+          type: 'DEPTH_SENSORS',
+          data: { sensors: next ?? [] }
+        })
+      } catch (emitErr) {
+        console.error('DEPTH_SENSORS listener error:', emitErr)
+      }
+      res.json({ result: 'ok' })
+    } finally {
+      done()
     }
-    res.json({ result: 'ok' })
   })
 }

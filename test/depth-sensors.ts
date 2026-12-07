@@ -179,3 +179,55 @@ describe('Sensors API - depth', () => {
     expect(depthEvents.map((e) => e.data)).to.deep.equal([['test.35']])
   })
 })
+
+describe('depth sensor saves', () => {
+  type Rows = Array<{ sensorId: string; $source: string }>
+  type Settings = { depthSensors?: Rows }
+  const rows = (sensorId: string): Rows => [{ sensorId, $source: 'test.35' }]
+
+  it('lets a later save start from the rows a failed save restored', async function () {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const config = require('../dist/config/config')
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { applyDepthSensors } = require('../dist/api/sensors/atomicApply')
+    const original = config.writeSettingsFile
+    const writes: Array<{ rows?: Rows; cb: (err?: Error) => void }> = []
+    config.writeSettingsFile = (
+      _app: unknown,
+      settings: Settings,
+      cb: (err?: Error) => void
+    ) => writes.push({ rows: settings.depthSensors, cb })
+    try {
+      const app = {
+        config: { settings: { depthSensors: rows('a') } as Settings },
+        emit: () => undefined
+      }
+      const replies: number[] = []
+      const res = () => ({
+        headersSent: false,
+        status(code: number) {
+          replies.push(code)
+          return { send: () => undefined }
+        },
+        json: () => replies.push(200)
+      })
+      const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+      applyDepthSensors(app, rows('b'), res())
+      applyDepthSensors(app, rows('c'), res())
+      await settle()
+      expect(writes.map((w) => w.rows)).to.deep.equal([rows('b')])
+
+      writes[0].cb(new Error('disk full'))
+      await settle()
+      expect(writes.map((w) => w.rows)).to.deep.equal([rows('b'), rows('c')])
+
+      writes[1].cb()
+      await settle()
+      expect(replies).to.deep.equal([500, 200])
+      expect(app.config.settings.depthSensors).to.deep.equal(rows('c'))
+    } finally {
+      config.writeSettingsFile = original
+    }
+  })
+})
