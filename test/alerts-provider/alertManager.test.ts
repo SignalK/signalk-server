@@ -1165,7 +1165,9 @@ describe('AlertManager', () => {
       expect(store.getStoredAlert(alert.id)?.data).to.deep.equal({ rpm: 1200 })
     })
 
-    it('records a source taking the alert over', async () => {
+    // A repeat changes nothing in the alert's lifecycle, whichever source
+    // sends it; the stored alert names the source heard last.
+    it('stores a new report from another source without an audit entry', async () => {
       const store = new MockAlertStore()
       manager.stop()
       manager = new AlertManager(
@@ -1174,12 +1176,61 @@ describe('AlertManager', () => {
         fakeTimers,
         store
       )
-      await manager.raise(...raiseArgs({ $source: 'source-a' }))
+      const alert = await manager.raise(...raiseArgs({ $source: 'source-a' }))
+      store.resetHistory()
+
+      await manager.raise(
+        ...raiseArgs({ $source: 'source-b', message: 'Reported by B' })
+      )
+
+      expect(store.eventTypes()).to.deep.equal([])
+      expect(store.getStoredAlert(alert.id)?.$source).to.equal('source-b')
+      expect(store.getStoredAlert(alert.id)?.message).to.equal('Reported by B')
+    })
+
+    it('audits nothing for a reading heard through two gateways', async () => {
+      const store = new MockAlertStore()
+      manager.stop()
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      await manager.raise(
+        ...raiseArgs({ $source: 'gateway-A', message: 'Oil 0 bar' })
+      )
+      store.resetHistory()
+
+      for (let reading = 1; reading <= 5; reading++) {
+        const first = reading % 2 === 0 ? 'gateway-A' : 'gateway-B'
+        const second = first === 'gateway-A' ? 'gateway-B' : 'gateway-A'
+        for (const $source of [first, second]) {
+          await manager.raise(
+            ...raiseArgs({ $source, message: `Oil ${reading} bar` })
+          )
+        }
+      }
+
+      expect(store.eventTypes()).to.deep.equal([])
+    })
+
+    it('follows a source repeating the same report without recording it', async () => {
+      const store = new MockAlertStore()
+      manager.stop()
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      const alert = await manager.raise(...raiseArgs({ $source: 'source-a' }))
       store.resetHistory()
 
       await manager.raise(...raiseArgs({ $source: 'source-b' }))
 
-      expect(store.eventTypes()).to.deep.equal(['raise'])
+      expect(store.eventTypes()).to.deep.equal([])
+      expect(manager.get(alert.id)?.$source).to.equal('source-b')
     })
   })
 
@@ -2329,7 +2380,7 @@ describe('AlertManager', () => {
       expect(second.$source).to.equal('source-B')
     })
 
-    it('should record the ownership change in history', async () => {
+    it('should store the new owner of an active alert', async () => {
       const store = new MockAlertStore()
       manager.stop()
       manager = new AlertManager(
@@ -2340,7 +2391,7 @@ describe('AlertManager', () => {
       )
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      await manager.raise(
+      const alert = await manager.raise(
         ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-A',
@@ -2355,13 +2406,9 @@ describe('AlertManager', () => {
         })
       )
 
-      const raises = store.entriesOfType('raise')
-      expect(raises).to.have.lengthOf(2)
-      expect(raises[1].path).to.equal('propulsion.port.oilPressureLow')
-      expect(raises[1].$source).to.equal('source-B')
-      expect(raises[1].priority).to.equal('alarm')
-      expect(raises[1].message).to.equal('From B')
-      expect(raises[1].details).to.deep.equal({ previousSource: 'source-A' })
+      expect(store.entriesOfType('raise')).to.have.lengthOf(1)
+      expect(store.getStoredAlert(alert.id)?.$source).to.equal('source-B')
+      expect(store.getStoredAlert(alert.id)?.message).to.equal('From B')
     })
 
     it('should not record history when the same source re-raises', async () => {
@@ -2391,6 +2438,39 @@ describe('AlertManager', () => {
       )
 
       expect(store.entriesOfType('raise')).to.have.lengthOf(1)
+    })
+
+    // One device seen through two gateways repeats one alert under two
+    // $source values. Neither repeat says anything new.
+    it('treats an identical repeat from another source as a heartbeat', async () => {
+      const store = new MockAlertStore()
+      const published: Alert[] = []
+      manager.stop()
+      manager = new AlertManager(
+        defaultConfig,
+        (alert: Alert) => published.push(alert),
+        fakeTimers,
+        store
+      )
+
+      const first = await manager.raise(
+        ...raiseArgs({ $source: 'gateway-A', message: 'Oil pressure low' })
+      )
+      const commits = store.commitCount
+      for (let i = 0; i < 10; i++) {
+        await manager.raise(
+          ...raiseArgs({
+            $source: i % 2 === 0 ? 'gateway-B' : 'gateway-A',
+            message: 'Oil pressure low'
+          })
+        )
+      }
+
+      expect(store.commitCount).to.equal(commits)
+      expect(store.entriesOfType('raise')).to.have.lengthOf(1)
+      expect(published).to.have.lengthOf(1)
+      expect(manager.get(first.id)?.$source).to.equal('gateway-A')
+      expect(store.getStoredAlert(first.id)?.$source).to.equal('gateway-A')
     })
   })
 

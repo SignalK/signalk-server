@@ -651,7 +651,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       return this.raiseOccurrence(existing, params, actor)
     }
     return isRepeat(existing, params)
-      ? this.refreshAlert(existing, params, actor)
+      ? this.refreshAlert(existing, params)
       : this.updateExistingAlert(existing, params, actor)
   }
 
@@ -743,8 +743,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
    */
   private async refreshAlert(
     alert: Alert,
-    params: CreateAlertParams,
-    actor: AlertActor
+    params: CreateAlertParams
   ): Promise<Alert> {
     // An omitted field means unchanged, as it does for any raise.
     const updated: Alert = {
@@ -768,31 +767,32 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     // writes it then. Until that write the store can lag by however long the
     // source has been repeating itself.
     //
+    // The same holds for an identical repeat under another $source, such as
+    // one device heard through two gateways: the registry follows the source
+    // heard last, and the store and the model take it with the next write.
+    // Recording each change of source would turn every repeat into a store
+    // write, an audit entry and a delta.
+    //
     // A source that repeats after going quiet is not that case. The alert is
     // marked stale and its source offline, and saying so again is exactly what
     // clears both, so that one is published and stored.
     const wasOffline = alert.stale || !alert.sourceOnline
-    if (sameDescription(alert, updated) && !wasOffline) {
+    const sameReport = sameDescription(alert, {
+      ...updated,
+      $source: alert.$source
+    })
+    if (sameReport && !wasOffline) {
       this.alerts.set(alert.id, updated)
       return updated
     }
 
     this.alerts.set(alert.id, updated)
-    // Nothing happened to the alert itself, so only a source taking it over
-    // is worth an audit entry.
-    const history =
-      params.$source === alert.$source
-        ? []
-        : [
-            this.historyEntry('raise', updated, {
-              actor,
-              previousState: alert.state,
-              newState: updated.state,
-              details: { previousSource: alert.$source }
-            })
-          ]
+    // Nothing happened to the alert itself, so there is no audit entry, not
+    // even when another source sent the repeat: one device heard through two
+    // gateways would record a takeover with nearly every reading. The stored
+    // alert names the source heard last.
     await this.commitAndAnnounce(
-      { alertId: alert.id, alert: updated, history },
+      { alertId: alert.id, alert: updated, history: [] },
       'updated',
       updated
     )
