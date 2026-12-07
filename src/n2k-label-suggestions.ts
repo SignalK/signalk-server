@@ -30,10 +30,7 @@ const SWITCH_BANK_PREFIX = 'electrical.switches.bank'
 const ALERT_INDEX_FIELD = 'dataSourceIndex-Source'
 const CAN_NAME_RE = /^[0-9a-f]{16}$/i
 
-const UINT64 = (1n << 64n) - 1n
 const LOW_WORD = (1n << 32n) - 1n
-// A 64-bit NAME as a JS number keeps 53 significant bits.
-const IMPRECISE_BITS = (1n << 12n) - 1n
 const SYSTEM_INSTANCE = 0xfn << 56n
 const SYSTEM_INSTANCE_SWAPPED = 0xfn << 24n
 
@@ -84,7 +81,8 @@ function deviceCanName(
   sourceRef: unknown
 ): bigint | undefined {
   if (typeof sourceRef !== 'string') return undefined
-  const dot = sourceRef.indexOf('.')
+  // A connection label may itself contain dots; the device part never does.
+  const dot = sourceRef.lastIndexOf('.')
   if (dot === -1) return undefined
   const label = sourceRef.slice(0, dot)
   const suffix = sourceRef.slice(dot + 1)
@@ -108,8 +106,11 @@ export function isSameDevice(alertName: number, canName: bigint): boolean {
       [swapped, SYSTEM_INSTANCE_SWAPPED]
     ] as const
   ).some(([name, systemInstance]) => {
-    const mask = UINT64 & ~(IMPRECISE_BITS | systemInstance)
-    return (BigInt(Number(name)) & mask) === (alert & mask)
+    // Take the alert's system instance, then round the NAME to a JS number
+    // the way n2k-signalk did, so every bit that survived rounding counts.
+    const withAlertInstance =
+      (name & ~systemInstance) | (alert & systemInstance)
+    return BigInt(Number(withAlertInstance)) === alert
   })
 }
 

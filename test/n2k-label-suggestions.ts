@@ -222,6 +222,13 @@ describe('buildLabelSuggestions', function () {
       ).to.deep.equal([])
     })
 
+    it('resolves the switch device behind a connection label with dots', function () {
+      const tree = treeWithAlertFrom(Number(0x2235b49ac0a0aad7n))
+      tree.electrical.switches.bank['215']['1'].state.$source = 'IPG.100.237'
+      const dotted = { 'IPG.100': { '237': { n2k: { canName: SIM100 } } } }
+      expect(buildLabelSuggestions(tree, dotted)).to.deep.equal([])
+    })
+
     it('reads a canName sourceRef without the sources tree', function () {
       const tree = treeWithAlertFrom(SIM100_IN_ALERT)
       tree.electrical.switches.bank['215']['1'].state.$source = `IPG.${SIM100}`
@@ -246,6 +253,12 @@ describe('buildLabelSuggestions', function () {
       expect(
         isSameDevice(Number(0x1135b49ac0a0aad7n), 0xcaa0aad71135b49an)
       ).to.equal(true)
+    })
+
+    it('tells apart NAMEs that differ in a bit rounding keeps', function () {
+      expect(
+        isSameDevice(Number(0xc0a0aad71135b800n), 0xc0a0aad71135b000n)
+      ).to.equal(false)
     })
 
     it('tells devices with another unique number apart', function () {
