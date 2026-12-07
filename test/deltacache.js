@@ -164,6 +164,11 @@ const expectedOrder = [
 const EMIT_DEBOUNCE_MS = 1000
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// The server publishes each connection's delta rates under providers.<id>
+// on a timer, so whether they are cached yet depends on startup timing.
+const RATES_SOURCE = 'signalk-server'
+const isRateDelta = (delta) => delta.updates[0].$source === RATES_SOURCE
+
 describe('Deltacache', () => {
   let doStop, theServer, doSendADelta
 
@@ -194,6 +199,7 @@ describe('Deltacache', () => {
 
     delete self.imaginary
     delete self.navigation.course //FIXME until in schema
+    delete self.providers
     fullTree.should.be.validSignalK
   })
 
@@ -201,6 +207,7 @@ describe('Deltacache', () => {
     var deltas = theServer.app.deltaCache
       .getCachedDeltas(() => true, null)
       .filter((delta) => delta.updates[0].$source !== 'courseApi')
+      .filter((delta) => !isRateDelta(delta))
     // console.log(JSON.stringify(deltas, null, 2))
     deltas.length.should.equal(expectedOrder.length)
     for (var i = 0; i < expectedOrder.length; i++) {
@@ -221,6 +228,8 @@ describe('Deltacache', () => {
     const self = _.get(fullTree, fullTree.self)
     delete self.imaginary
     delete self.navigation.course //FIXME until in schema
+    delete self.providers
+    delete fullTree.sources[RATES_SOURCE]
     fullTree.should.be.validSignalK
     fullTree.sources.should.deep.equal({
       defaults: {},
