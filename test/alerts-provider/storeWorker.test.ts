@@ -16,13 +16,14 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Alert } from '@signalk/server-api'
 import {
   AlertManager,
+  type AlertEvent,
   type StoreFailureEvent
 } from '../../packages/alerts-provider-plugin/src/alertManager'
 import { parseConfig } from '../../packages/alerts-provider-plugin/src/config'
 import { WorkerAlertStore } from '../../packages/alerts-provider-plugin/src/store/workerAlertStore'
 import type { IAlertStore } from '../../packages/alerts-provider-plugin/src/types'
 import { FakeTimerFunctions } from './helpers/fakeTimerFunctions'
-import { captureConsole, raiseArgs } from './helpers/fixtures'
+import { captureConsole, operator, raiseArgs } from './helpers/fixtures'
 
 /** How long the test's own connection holds the write lock. */
 const LOCK_HELD_MS = 200
@@ -222,5 +223,32 @@ describe('alerts store worker', () => {
       n: number
     }
     expect(count.n).to.equal(QUEUED_PATHS.length)
+  })
+
+  it('persists an acknowledgment made while the raise is announced after the raise', async () => {
+    const first = await openStore()
+    const manager = openManager(first)
+    let acknowledging: Promise<unknown> | undefined
+    manager.on('alert', (event: AlertEvent) => {
+      if (event.type === 'raised') {
+        acknowledging = manager.acknowledge(event.alert.id, {}, operator())
+      }
+    })
+
+    const raised = await manager.raise(...raiseArgs())
+    await acknowledging
+    manager.stop()
+    await first.close()
+
+    const second = await openStore()
+    const restarted = openManager(second)
+    await restarted.loadFromStore()
+
+    expect(restarted.get(raised.id)?.state).to.equal('acknowledged')
+    const { entries } = await second.queryHistory({ alertId: raised.id })
+    expect(
+      entries.map((entry) => entry.eventType).reverse(),
+      'the audit trail lists the raise before the acknowledgment'
+    ).to.deep.equal(['raise', 'acknowledge'])
   })
 })

@@ -168,8 +168,9 @@ interface HistoryDetails {
  * priority promotion and optionally persists through an IAlertStore.
  *
  * Annunciation never waits on the store. Every lifecycle change is applied
- * to the registry, published, and only then committed, so a store that cannot
- * be written costs durability across a restart rather than the alarm itself. A
+ * to the registry, its write queued, and then published without waiting for
+ * the write to land, so a store that cannot be written costs durability
+ * across a restart rather than the alarm itself. A
  * failed commit sets the degraded flag and emits `storeError`, and its audit
  * entries are held for the next write that lands.
  *
@@ -368,9 +369,11 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     const history = [
       this.historyEntry('raise', alert, { actor, newState: alert.state })
     ]
-    this.emitEvent('raised', alert)
-
-    await this.commit({ alertId: alert.id, alert, history })
+    await this.commitAndAnnounce(
+      { alertId: alert.id, alert, history },
+      'raised',
+      alert
+    )
 
     return alert
   }
@@ -413,8 +416,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
           newState: 'normal'
         })
       ]
-      this.emitEvent('cleared', terminal, result.previousState)
-      await this.commit({ alertId, alert: null, history })
+      await this.commitAndAnnounce(
+        { alertId, alert: null, history },
+        'cleared',
+        terminal,
+        result.previousState
+      )
       return result
     }
 
@@ -428,8 +435,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
           newState: updated.state
         })
       ]
-      this.emitEvent('acknowledged', updated, result.previousState)
-      await this.commit({ alertId, alert: updated, history })
+      await this.commitAndAnnounce(
+        { alertId, alert: updated, history },
+        'acknowledged',
+        updated,
+        result.previousState
+      )
     }
 
     return result
@@ -492,9 +503,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
         newPriority
       })
     ]
-    this.emitEvent('escalated', updated, alert.state)
-
-    await this.commit({ alertId, alert: updated, history })
+    await this.commitAndAnnounce(
+      { alertId, alert: updated, history },
+      'escalated',
+      updated,
+      alert.state
+    )
 
     return updated
   }
@@ -533,9 +547,11 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
         details: { silencedUntil: silenced.silencedUntil }
       })
     ]
-    this.emitEvent('silenced', silenced)
-
-    await this.commit({ alertId, alert: silenced, history })
+    await this.commitAndAnnounce(
+      { alertId, alert: silenced, history },
+      'silenced',
+      silenced
+    )
 
     return silenced
   }
@@ -575,9 +591,11 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
           details: { silencedUntil: silenced.silencedUntil }
         })
       ]
-      this.emitEvent('silenced', silenced)
-
-      await this.commit({ alertId, alert: silenced, history })
+      await this.commitAndAnnounce(
+        { alertId, alert: silenced, history },
+        'silenced',
+        silenced
+      )
     }
   }
 
@@ -665,9 +683,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
             : { previousSource: existing.$source }
       })
     )
-    this.emitEvent('raised', occurrence, existing.state)
-
-    await this.commit({ alertId: existing.id, alert: occurrence, history })
+    await this.commitAndAnnounce(
+      { alertId: existing.id, alert: occurrence, history },
+      'raised',
+      occurrence,
+      existing.state
+    )
 
     return occurrence
   }
@@ -726,9 +747,11 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
               details: { previousSource: alert.$source }
             })
           ]
-    this.emitEvent('updated', updated)
-
-    await this.commit({ alertId: alert.id, alert: updated, history })
+    await this.commitAndAnnounce(
+      { alertId: alert.id, alert: updated, history },
+      'updated',
+      updated
+    )
 
     return updated
   }
@@ -757,8 +780,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
           newState: 'normal'
         })
       ]
-      this.emitEvent('cleared', terminal, result.previousState)
-      await this.commit({ alertId, alert: null, history })
+      await this.commitAndAnnounce(
+        { alertId, alert: null, history },
+        'cleared',
+        terminal,
+        result.previousState
+      )
       return result
     }
 
@@ -793,8 +820,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
             newState: updated.state
           })
         ]
-        this.emitEvent('updated', updated, result.previousState)
-        await this.commit({ alertId, alert: updated, history })
+        await this.commitAndAnnounce(
+          { alertId, alert: updated, history },
+          'updated',
+          updated,
+          result.previousState
+        )
       }
     }
 
@@ -883,10 +914,13 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
 
     const stale: Alert = { ...alert, stale: true, sourceOnline: false }
     this.alerts.set(alertId, stale)
-    this.emitEvent('updated', stale)
     // No audit entry: staleness is a fact about the source, not something
     // that happened to the alert.
-    await this.commit({ alertId, alert: stale, history: [] })
+    await this.commitAndAnnounce(
+      { alertId, alert: stale, history: [] },
+      'updated',
+      stale
+    )
   }
 
   private cancelLivenessTimer(alertId: string): void {
@@ -947,9 +981,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
         newPriority: 'alarm'
       })
     ]
-    this.emitEvent('escalated', escalated, alert.state)
-
-    void this.commit({ alertId, alert: escalated, history })
+    void this.commitAndAnnounce(
+      { alertId, alert: escalated, history },
+      'escalated',
+      escalated,
+      alert.state
+    )
   }
 
   /**
@@ -1050,13 +1087,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       : escalated
         ? 'escalated'
         : 'updated'
-    this.emitEvent(
+    await this.commitAndAnnounce(
+      { alertId: existing.id, alert: announced, history },
       eventType,
       announced,
       reAnnounced || escalated ? reactivation.previousState : undefined
     )
-
-    await this.commit({ alertId: existing.id, alert: announced, history })
 
     return announced
   }
@@ -1090,18 +1126,22 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
 
     const terminal = this.terminalAlert(victim, 'displaced')
     this.removeFromRegistry(victim.id, victim)
-    this.emitEvent('cleared', terminal, victim.state)
-    await this.commit({
-      alertId: victim.id,
-      alert: null,
-      history: [
-        this.historyEntry('clear', terminal, {
-          previousState: victim.state,
-          newState: 'normal',
-          details: { reason: 'displaced', by: priority }
-        })
-      ]
-    })
+    await this.commitAndAnnounce(
+      {
+        alertId: victim.id,
+        alert: null,
+        history: [
+          this.historyEntry('clear', terminal, {
+            previousState: victim.state,
+            newState: 'normal',
+            details: { reason: 'displaced', by: priority }
+          })
+        ]
+      },
+      'cleared',
+      terminal,
+      victim.state
+    )
   }
 
   /** The alert that gives way first: lowest priority, then least recent. */
@@ -1215,9 +1255,11 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     const unsilenced = this.stateMachine.unsilence(alert)
     this.alerts.set(alertId, unsilenced)
     const history = [this.historyEntry('unsilence', unsilenced)]
-    this.emitEvent('unsilenced', unsilenced)
-
-    await this.commit({ alertId, alert: unsilenced, history })
+    await this.commitAndAnnounce(
+      { alertId, alert: unsilenced, history },
+      'unsilenced',
+      unsilenced
+    )
   }
 
   private getIndexKey(path: string, context?: string): string {
@@ -1264,8 +1306,8 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
   /**
    * Commit one lifecycle transition.
    *
-   * The change has already been applied and announced by the time this runs,
-   * so a failure degrades durability rather than the alert.
+   * The store is called before the first await, so the write is queued by the
+   * time this returns. A failure degrades durability rather than the alert.
    */
   private async commit(transition: AlertTransition): Promise<void> {
     const store = this.store
@@ -1474,6 +1516,25 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     }
   }
 
+  /**
+   * Queue a transition's write, then announce it.
+   *
+   * Queued first, so writes reach the store in the order the transitions
+   * happened: a listener that reacts to the announcement with a transition of
+   * its own, such as an immediate acknowledgment, queues that write behind
+   * this one rather than ahead of it.
+   */
+  private commitAndAnnounce(
+    transition: AlertTransition,
+    type: AlertEventType,
+    alert: Alert,
+    previousState?: AlertState
+  ): Promise<void> {
+    const written = this.commit(transition)
+    this.emitEvent(type, alert, previousState)
+    return written
+  }
+
   private emitEvent(
     type: AlertEventType,
     alert: Alert,
@@ -1557,9 +1618,11 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     this.alerts.set(alertId, unsilenced)
 
     const history = [this.historyEntry('unsilence', unsilenced)]
-    this.emitEvent('unsilenced', unsilenced)
-
-    void this.commit({ alertId, alert: unsilenced, history })
+    void this.commitAndAnnounce(
+      { alertId, alert: unsilenced, history },
+      'unsilenced',
+      unsilenced
+    )
   }
 }
 
