@@ -399,7 +399,7 @@ export class AlertDeltas {
     // A momentary event has no condition for a clear to end, so the clear
     // after it changes nothing, while replacing the event would lose it.
     const previous = this.held.get(key)
-    if (previous && isLatchingRaise(previous.value) && isClear(value.value)) {
+    if (previous && isLatchingRaise(previous.value) && value.value === null) {
       return
     }
     // Deleted first so the map keeps the paths in the order their last
@@ -429,6 +429,17 @@ export class AlertDeltas {
   }
 
   private async apply(value: IngressValue): Promise<void> {
+    if (isMirroredAlert(value.value)) {
+      // A forwarded update keeps the other server's own $source, so the
+      // report cannot name the connection.
+      this.warnOnce(
+        `mirror:${value.$source}`,
+        `Ignoring an alert at ${value.alertPath} that another server ` +
+          'published, forwarded by a Signal K connection: alerts are not ' +
+          'shared between servers.'
+      )
+      return
+    }
     const provider = this.registry.currentProvider()
     if (!provider) {
       this.hold(value)
@@ -447,11 +458,8 @@ export class AlertDeltas {
     checkAlertPathSegments(alertPath)
     const actor: AlertActor = { $source: value.$source }
 
-    if (isClear(value.value)) {
+    if (value.value === null) {
       await clear(provider, alertPath, value.context, actor)
-      return
-    }
-    if (isResolved(value.value)) {
       return
     }
 
@@ -518,29 +526,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** A resolved alert's terminal value, whatever resolved it. */
-function isResolved(value: unknown): boolean {
-  return isRecord(value) && value.state === 'normal'
-}
-
 /**
- * Whether the value says the condition is over: null, or a terminal value
- * that ended on its condition. An alert displaced from a full active set or
- * acknowledged away may still have its condition present, so its terminal
- * value is no recovery.
+ * An alert as another server publishes it, which a Signal K connection to
+ * that server forwards. Only a provider assigns an id, a state and an
+ * occurrence count; a device may label its alarm with an id and a state of
+ * its own, and that is still a raise.
  */
-function isClear(value: unknown): boolean {
-  if (value === null) {
-    return true
-  }
-  if (!isRecord(value) || value.state !== 'normal') {
-    return false
-  }
-  return value.clearReason === undefined || value.clearReason === 'condition'
+function isMirroredAlert(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    'id' in value &&
+    'state' in value &&
+    typeof value.occurrence === 'number'
+  )
 }
 
 function isLatchingRaise(value: unknown): boolean {
-  return isRecord(value) && value.latching === true && !isClear(value)
+  return isRecord(value) && value.latching === true
 }
 
 /**

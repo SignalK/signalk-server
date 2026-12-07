@@ -443,42 +443,83 @@ describe('alerts deltas', () => {
       expect(provider.callsTo('raise')).to.have.lengthOf(0)
     })
 
-    it('clears for a normal value that ended on its condition', async () => {
-      await ingest(deltaWith('alerts.engine.overheat', { state: 'normal' }))
-      await ingest(
-        deltaWith('alerts.engine.fire', {
-          state: 'normal',
-          clearReason: 'condition'
+    // A Signal K connection to another server subscribes to all of its data,
+    // its mirrored alerts included. Those report the other server's
+    // lifecycle, which no source here can stand for.
+    describe("another server's alert", () => {
+      const mirrored = {
+        id: 'remote-1',
+        priority: 'alarm',
+        message: 'Hot',
+        latching: true,
+        occurrence: 3
+      }
+      const states = [
+        { state: 'unacknowledged', condition: true },
+        { state: 'unacknowledged', condition: false },
+        { state: 'acknowledged', condition: true },
+        { state: 'normal', condition: false, clearReason: 'condition' },
+        { state: 'normal', condition: false, clearReason: 'displaced' }
+      ]
+
+      for (const lifecycle of states) {
+        it(`is ignored in state ${lifecycle.state}, ${lifecycle.clearReason ?? `condition ${String(lifecycle.condition)}`}`, async () => {
+          const { result: passed } = await captureConsole(() =>
+            ingest(
+              deltaWith('alerts.engine.overheat', { ...mirrored, ...lifecycle })
+            )
+          )
+
+          expect(passed).to.have.lengthOf(0)
+          expect(provider.callsTo('raise')).to.have.lengthOf(0)
+          expect(provider.callsTo('clearCondition')).to.have.lengthOf(0)
         })
-      )
+      }
 
-      expect(provider.callsTo('clearCondition')).to.have.lengthOf(2)
-    })
+      it('is reported once per source', async () => {
+        const { warnings } = await captureConsole(async () => {
+          await ingest(deltaWith('alerts.engine.overheat', mirroredValue()))
+          await ingest(deltaWith('alerts.engine.fire', mirroredValue()))
+        })
 
-    // A forwarded alert that another server displaced from a full active
-    // set, or that an operator acknowledged away, says nothing about whether
-    // its condition ended. Treating it as recovery would end an alarm whose
-    // cause is still present.
-    for (const clearReason of ['displaced', 'acknowledged']) {
-      it(`does not clear for a normal value with clearReason ${clearReason}`, async () => {
+        expect(warnings).to.have.lengthOf(1)
+      })
+
+      it('leaves a device alarm labelled with an id and a state to raise', async () => {
         await ingest(
-          deltaWith('alerts.engine.overheat', {
-            state: 'normal',
-            clearReason,
+          deltaWith('alerts.bilge.high', {
+            id: 'a1',
+            state: 'active',
             priority: 'alarm',
-            message: 'Hot'
+            message: 'Bilge high'
           })
         )
 
-        expect(provider.callsTo('clearCondition')).to.have.lengthOf(0)
-        expect(provider.callsTo('raise')).to.have.lengthOf(0)
+        expect(provider.callsTo('raise')).to.have.lengthOf(1)
       })
-    }
+
+      it('is not held while no provider is registered', async () => {
+        registry.unregister(PROVIDER_PLUGIN)
+        await captureConsole(() =>
+          ingest(deltaWith('alerts.engine.overheat', mirroredValue()))
+        )
+        const next = fakeProvider()
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await deltas.settled()
+
+        expect(next.callsTo('raise')).to.have.lengthOf(0)
+        expect(next.callsTo('clearCondition')).to.have.lengthOf(0)
+      })
+
+      function mirroredValue(): Record<string, unknown> {
+        return { ...mirrored, state: 'unacknowledged', condition: true }
+      }
+    })
 
     it('takes only the descriptive fields of a value', async () => {
       await ingest(
         deltaWith('alerts.engine.overheat', {
-          id: 'forged',
           state: 'acknowledged',
           acknowledgedBy: 'nobody',
           priority: 'alarm',

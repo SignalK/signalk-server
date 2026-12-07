@@ -143,9 +143,11 @@ A device that already sends deltas can raise an alert on the same connection, wi
 }
 ```
 
-Only the descriptive fields are read: `priority`, `message`, `group`, `latching`, `references` and `data`. Lifecycle fields in an incoming value are ignored, so a device cannot declare its own alert acknowledged. A `group`, `latching`, `references` or `data` of the wrong type is dropped and the alert is raised without it; a value with no usable `priority` or `message` is ignored with a log line. Re-sending the value is the repeat described in [Sources and liveness](#sources-and-liveness).
+Only the descriptive fields are read: `priority`, `message`, `group`, `latching`, `references` and `data`. Lifecycle fields in an incoming value are ignored, so a device cannot declare its own alert acknowledged; a value that carries all three that a provider assigns is not a raise at all, as described below. A `group`, `latching`, `references` or `data` of the wrong type is dropped and the alert is raised without it; a value with no usable `priority` or `message` is ignored with a log line. Re-sending the value is the repeat described in [Sources and liveness](#sources-and-liveness).
 
-Sending `null` at the path reports that the condition ended. So does a value with `state: normal` and a `clearReason` that is absent or `condition`. A terminal value with any other `clearReason` is not a report about the condition and is ignored. Any source may report the end of a condition, not only the one that raised the alert; the audit trail records who did.
+Sending `null` at the path reports that the condition ended. Any source may report the end of a condition, not only the one that raised the alert; the audit trail records who did.
+
+A value carrying `id`, `state` and a numeric `occurrence` is an alert as another server publishes it, which a Signal K connection to that server forwards, since the connection subscribes to all of its data. Such values are ignored with one log line per source: alerts are not shared between servers.
 
 ## The plugin API
 
