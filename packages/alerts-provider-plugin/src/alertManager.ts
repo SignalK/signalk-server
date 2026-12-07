@@ -736,14 +736,18 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
 
     // A source that repeats an identical alert is the common case, and it
     // must stay free: no delta to every subscriber and no durable write for a
-    // message that says nothing new.
+    // message that says nothing new. The registry still keeps when it was
+    // heard, so a later stale transition reports the last heartbeat and
+    // writes it then. Until that write the store can lag by however long the
+    // source has been repeating itself.
     //
     // A source that repeats after going quiet is not that case. The alert is
     // marked stale and its source offline, and saying so again is exactly what
     // clears both, so that one is published and stored.
     const wasOffline = alert.stale || !alert.sourceOnline
     if (sameDescription(alert, updated) && !wasOffline) {
-      return alert
+      this.alerts.set(alert.id, updated)
+      return updated
     }
 
     this.alerts.set(alert.id, updated)

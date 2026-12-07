@@ -1118,7 +1118,10 @@ describe('AlertManager', () => {
 
       // A source repeating an identical alert is the common case. It must
       // cost neither a delta to every subscriber nor a durable write.
-      expect(same).to.equal(alert)
+      expect(same).to.deep.equal({
+        ...alert,
+        lastSourceUpdate: same.lastSourceUpdate
+      })
       expect(events).to.have.lengthOf(0)
       expect(store.commitCount).to.equal(commitsAfterRaise)
     })
@@ -1419,6 +1422,45 @@ describe('AlertManager', () => {
       expect(recovered.sourceOnline).to.equal(true)
       expect(events.map((event) => event.type)).to.deep.equal(['updated'])
       expect(store.getStoredAlert(alert.id)?.stale).to.equal(false)
+    })
+
+    it('reports the last heartbeat, not the last change, when it goes stale', async () => {
+      const store = new MockAlertStore()
+      manager.stop()
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      manager.on('alert', (event: AlertEvent) => events.push(event))
+      const alert = await manager.raise(...raiseArgs())
+      events.length = 0
+      const commitsAtStart = store.commitCount
+
+      // Identical repeats at 10 s and 50 s. The fake timers do not move the
+      // clock the timestamps come from, so each repeat waits for it to tick.
+      fakeTimers.advanceTime(10 * 1000)
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      await manager.raise(...raiseArgs())
+      fakeTimers.advanceTime(40 * 1000)
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      const lastHeartbeat = new Date().toISOString()
+      await manager.raise(...raiseArgs())
+      const heartbeatCommits = store.commitCount - commitsAtStart
+      // A heartbeat is not news: nothing is published or written for it.
+      expect(events).to.deep.equal([])
+
+      fakeTimers.advanceTime(defaultConfig.sourceTimeoutSeconds * 1000)
+      await Promise.resolve()
+
+      const stale = manager.get(alert.id)
+      expect(stale?.stale).to.equal(true)
+      expect((stale?.lastSourceUpdate ?? '') >= lastHeartbeat).to.equal(true)
+      expect(heartbeatCommits).to.equal(0)
+      expect(store.getStoredAlert(alert.id)?.lastSourceUpdate).to.equal(
+        stale?.lastSourceUpdate
+      )
     })
 
     it('follows the source that owns the alert now', async () => {
