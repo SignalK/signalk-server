@@ -49,6 +49,11 @@ export type AcknowledgeAlertOptions = AcknowledgeAlertRequest
  * server decides what state the alert is in. Raising an alert on a path that
  * already has one updates that alert rather than creating a second.
  *
+ * The lifecycle runs in an alerts provider plugin. While none is registered,
+ * every operation that changes state rejects with
+ * {@link AlertsProviderUnavailableError}, and the read methods report no
+ * alerts.
+ *
  * @category Alerts API
  */
 export interface AlertsApi {
@@ -63,6 +68,11 @@ export interface AlertsApi {
    * active alert demand attention again. A `latching` raise reports a
    * momentary event instead: send it once per occurrence, and never repeat or
    * clear it.
+   *
+   * Plugins start in no fixed order, so a raise from a plugin's own `start()`
+   * can reject with {@link AlertsProviderUnavailableError} before the
+   * provider has registered. Raise again later; the regular repeat does this
+   * for a condition that persists.
    *
    * @example
    * ```typescript

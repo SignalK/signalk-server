@@ -29,6 +29,8 @@ export * as typebox from './typebox'
 export * from './notificationsapi'
 /** @category Alerts API */
 export * from './alertsapi'
+/** @category Alerts API */
+export * from './alertsprovider'
 export { FullSignalK, SourceMetaEntry } from './fullsignalk'
 export {
   getSourceId,
