@@ -190,7 +190,9 @@ describe('AlertsApiRegistry', () => {
 
     it('tells provider-change listeners about register, replace and unregister', () => {
       const changes: (string | null)[] = []
-      registry.onProviderChange((pluginId) => changes.push(pluginId))
+      registry.onProviderChange((pluginId) => {
+        changes.push(pluginId)
+      })
 
       registry.register('plugin-a', fakeProvider())
       registry.register('plugin-a', fakeProvider())
@@ -254,8 +256,11 @@ describe('AlertsApiRegistry', () => {
       expect(serverEvents).to.deep.equal([event(null)])
     })
 
-    it('announces the plugin that registers and the slot emptying', () => {
+    const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+    it('announces the plugin that registers and the slot emptying', async () => {
       registry.register('plugin-a', fakeProvider())
+      await settle()
       registry.unregister('plugin-a')
 
       expect(serverEvents).to.deep.equal([
@@ -265,9 +270,11 @@ describe('AlertsApiRegistry', () => {
       ])
     })
 
-    it('announces again when the holder replaces its provider', () => {
+    it('announces again when the holder replaces its provider', async () => {
       registry.register('plugin-a', fakeProvider())
+      await settle()
       registry.register('plugin-a', fakeProvider())
+      await settle()
 
       expect(serverEvents.slice(1)).to.deep.equal([
         event('plugin-a'),
@@ -275,12 +282,52 @@ describe('AlertsApiRegistry', () => {
       ])
     })
 
-    it('stays silent when the slot does not change hands', () => {
+    it('stays silent when the slot does not change hands', async () => {
       registry.register('plugin-a', fakeProvider())
       expect(() => registry.register('plugin-b', fakeProvider())).to.throw()
       registry.unregister('plugin-b')
+      await settle()
 
       expect(serverEvents.slice(1)).to.deep.equal([event('plugin-a')])
+    })
+
+    // A plugin raising from its listener would otherwise reach a provider
+    // whose registerAlertsProvider call has not returned, and which so
+    // cannot publish yet.
+    it('announces a provider only after its registration returns', async () => {
+      registry.register('plugin-a', fakeProvider())
+      const announcedDuringRegister = serverEvents.length > 1
+      await settle()
+
+      expect(announcedDuringRegister).to.equal(false)
+      expect(serverEvents.slice(1)).to.deep.equal([event('plugin-a')])
+    })
+
+    it('announces a provider once its handover is done', async () => {
+      let finish = (): void => {}
+      registry.onProviderChange(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve
+          })
+      )
+
+      registry.register('plugin-a', fakeProvider())
+      await settle()
+      const announcedEarly = serverEvents.length > 1
+      finish()
+      await settle()
+
+      expect(announcedEarly).to.equal(false)
+      expect(serverEvents.slice(1)).to.deep.equal([event('plugin-a')])
+    })
+
+    it('does not announce a provider that left before its handover was done', async () => {
+      registry.register('plugin-a', fakeProvider())
+      registry.unregister('plugin-a')
+      await settle()
+
+      expect(serverEvents).to.deep.equal([event(null), event(null)])
     })
   })
 

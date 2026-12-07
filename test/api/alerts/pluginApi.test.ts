@@ -186,7 +186,7 @@ describe('alerts plugin API', function () {
     )
   })
 
-  it('lets a plugin watch for the provider through server events', () => {
+  it('lets a plugin watch for the provider through server events', async () => {
     // ServerAPI does not declare the EventEmitter methods every plugin's app
     // has at runtime; the alerts API docs point plugins at this event.
     const events = pluginB.app as unknown as {
@@ -198,6 +198,8 @@ describe('alerts plugin API', function () {
     })
 
     pluginA.app.registerAlertsProvider(fakeProvider())
+    // Announced once the server has published the new provider's alerts.
+    await new Promise((resolve) => setImmediate(resolve))
     pluginA.app.unregisterAlertsProvider()
 
     expect(seen.map((event) => event.data)).to.deep.equal([

@@ -136,11 +136,9 @@ export class AlertDeltas {
   start(): void {
     this.unsubscribe.push(
       this.registry.onUpdate((alert) => this.publish(alert)),
-      this.registry.onProviderChange((pluginId) => {
-        if (pluginId !== null) {
-          this.handOver()
-        }
-      }),
+      this.registry.onProviderChange((pluginId) =>
+        pluginId !== null ? this.handOver() : undefined
+      ),
       this.app.registerDeltaInputHandler((delta, next) => {
         this.onDelta(delta, next)
       })
@@ -186,10 +184,10 @@ export class AlertDeltas {
    * its active set. The held values go first so that the set the eviction
    * compares against already holds what they raise.
    */
-  private handOver(): void {
+  private handOver(): Promise<void> | undefined {
     if (this.held.size === 0) {
       this.publishActiveSet()
-      return
+      return undefined
     }
     const applied: Array<Promise<void> | undefined> = []
     for (const [key, value] of this.held) {
@@ -211,12 +209,16 @@ export class AlertDeltas {
           this.publishActiveSet()
         }
       })
+      .catch((error: unknown) => {
+        console.error('Alerts provider handover failed:', error)
+      })
       .finally(() => {
         if (this.handover === done) {
           this.handover = null
         }
       })
     this.handover = done
+    return done
   }
 
   /**

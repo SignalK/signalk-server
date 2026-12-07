@@ -53,7 +53,11 @@ class FakeHub implements AlertDeltasApplication {
     }
   }
 
+  /** How many deltas had been published as each server event went out. */
+  readonly announcedAfter: number[] = []
+
   emit(): boolean {
+    this.announcedAfter.push(this.published.length)
     return true
   }
 
@@ -746,6 +750,83 @@ describe('alerts deltas', () => {
           'list'
         ])
         expect(publishedAlerts()).to.have.lengthOf(1)
+      })
+
+      it('announces the provider once the handover has published', async () => {
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        const next = fakeProvider()
+        let release = (): void => {}
+        next.raise = async (...args) => {
+          next.calls.push({ method: 'raise', args })
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+          return alertFixture()
+        }
+        hub.announcedAfter.length = 0
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await new Promise((resolve) => setImmediate(resolve))
+        const announcedEarly = hub.announcedAfter.length > 0
+        release()
+        await deltas.settled()
+        await new Promise((resolve) => setImmediate(resolve))
+
+        expect(announcedEarly).to.equal(false)
+        expect(hub.announcedAfter).to.deep.equal([hub.published.length])
+        expect(hub.published).to.have.lengthOf(1)
+      })
+
+      it('announces the provider when its active set cannot be read', async () => {
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        const next = fakeProvider()
+        next.list = () => {
+          throw new Error('list failed')
+        }
+        hub.announcedAfter.length = 0
+        const unhandled: unknown[] = []
+        const onUnhandled = (reason: unknown) => unhandled.push(reason)
+        process.on('unhandledRejection', onUnhandled)
+
+        try {
+          registry.register(PROVIDER_PLUGIN, next)
+          await deltas.settled()
+          await new Promise((resolve) => setImmediate(resolve))
+        } finally {
+          process.off('unhandledRejection', onUnhandled)
+        }
+
+        expect(unhandled).to.deep.equal([])
+        expect(hub.announcedAfter).to.have.lengthOf(1)
+      })
+
+      it('announces a provider registered again only after its own handover', async () => {
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        const next = fakeProvider()
+        const releases: Array<() => void> = []
+        next.raise = async (...args) => {
+          next.calls.push({ method: 'raise', args })
+          await new Promise<void>((resolve) => releases.push(resolve))
+          return alertFixture()
+        }
+        registry.register(PROVIDER_PLUGIN, next)
+        await new Promise((resolve) => setImmediate(resolve))
+        registry.unregister(PROVIDER_PLUGIN)
+        hub.ingest(deltaWith('alerts.engine.smoke', raise))
+        await new Promise((resolve) => setImmediate(resolve))
+        registry.register(PROVIDER_PLUGIN, next)
+        await new Promise((resolve) => setImmediate(resolve))
+        hub.announcedAfter.length = 0
+
+        releases[0]()
+        await new Promise((resolve) => setImmediate(resolve))
+        const announcedEarly = hub.announcedAfter.length > 0
+        releases[1]()
+        await deltas.settled()
+        await new Promise((resolve) => setImmediate(resolve))
+
+        expect(announcedEarly).to.equal(false)
+        expect(hub.announcedAfter).to.have.lengthOf(1)
       })
 
       it('hands a held value over once', async () => {

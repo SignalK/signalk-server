@@ -74,8 +74,14 @@ export interface AlertsApplication {
 
 export type AlertUpdateListener = (alert: Alert) => void
 
-/** Called with the plugin now holding the slot, or null once it is empty. */
-export type ProviderChangeListener = (pluginId: string | null) => void
+/**
+ * Called with the plugin now holding the slot, or null once it is empty. A
+ * listener handing state over to the new provider returns a promise that
+ * settles once it is done.
+ */
+export type ProviderChangeListener = (
+  pluginId: string | null
+) => Promise<void> | void
 
 /**
  * The one context a vessel is known by to the provider. Self arrives as
@@ -142,17 +148,31 @@ export class AlertsApiRegistry {
     if (this.holder && this.holder.pluginId !== pluginId) {
       throw new AlertsProviderAlreadyRegisteredError(this.holder.pluginId)
     }
-    this.holder = { pluginId, provider }
+    const holder = { pluginId, provider }
+    this.holder = holder
     this.clearGrace()
     if (this.notifiedUnavailable) {
       this.notifiedUnavailable = false
       this.notify('normal', `Alerts are provided by plugin ${pluginId}`)
     }
     debug(`Registered alerts provider ${pluginId}`)
+    const handovers: Promise<void>[] = []
     for (const listener of this.providerListeners) {
-      listener(pluginId)
+      const handover = listener(pluginId)
+      if (handover) {
+        handovers.push(handover)
+      }
     }
-    this.emitProviderState()
+    // Announced once the provider's active set is out, and never before the
+    // plugin's registration call returns: a plugin raising as it hears the
+    // news would otherwise reach a provider that cannot publish yet. Compared
+    // by registration, not provider, since a plugin may register the same
+    // provider again while this handover is still running.
+    void Promise.all(handovers).finally(() => {
+      if (this.holder === holder) {
+        this.emitProviderState()
+      }
+    })
   }
 
   /** Empty the slot if `pluginId` holds it; otherwise do nothing. */
