@@ -585,10 +585,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       .filter((a) => AlertStateMachine.isUnacknowledged(a) && !a.silenced)
       .map((a) => a.id)
 
+    // Every silence is applied before any write is awaited, so no alert stays
+    // audible behind another alert's store write.
+    const writes: Promise<void>[] = []
     for (const alertId of candidateIds) {
-      // Re-read: an alert can be acknowledged or cleared while an earlier
-      // iteration awaits its write, and committing the stale snapshot would
-      // resurrect it.
+      // Re-read: a listener of an earlier silence can acknowledge or clear
+      // this alert, and committing the stale snapshot would resurrect it.
       const current = this.alerts.get(alertId)
       if (
         !current ||
@@ -612,12 +614,15 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
           details: { silencedUntil: silenced.silencedUntil }
         })
       ]
-      await this.commitAndAnnounce(
-        { alertId, alert: silenced, history },
-        'silenced',
-        silenced
+      writes.push(
+        this.commitAndAnnounce(
+          { alertId, alert: silenced, history },
+          'silenced',
+          silenced
+        )
       )
     }
+    await Promise.all(writes)
   }
 
   /**

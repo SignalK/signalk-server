@@ -68,23 +68,6 @@ async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
 }
 
 /**
- * Persistence that runs a hook inside its commit, so a test can act on the
- * manager while a mutator is suspended on the store.
- */
-class HookedAlertStore extends MockAlertStore {
-  onCommit?: (transition: AlertTransition) => Promise<void> | void
-
-  async commit(transition: AlertTransition): Promise<void> {
-    await super.commit(transition)
-    const hook = this.onCommit
-    if (hook) {
-      this.onCommit = undefined
-      await hook(transition)
-    }
-  }
-}
-
-/**
  * Persistence whose commits fail on a schedule the test writes.
  *
  * Attempts are numbered from 1 in the order the manager makes them, and a
@@ -2977,31 +2960,22 @@ describe('AlertManager', () => {
   })
 
   describe('silenceAll', () => {
-    it('should skip an alert acknowledged while an earlier write awaited', async () => {
-      // silenceAll snapshots its candidates, then awaits a store write per
-      // alert. An acknowledge landing in that window must not be overwritten by
-      // the stale snapshot.
-      const store = new HookedAlertStore()
-      manager.stop()
-      manager = new AlertManager(
-        defaultConfig,
-        ignorePublish,
-        fakeTimers,
-        store
-      )
-      events = []
-      manager.on('alert', (event: AlertEvent) => events.push(event))
-
+    it('should skip an alert a listener acknowledged during an earlier silence', async () => {
+      // silenceAll snapshots its candidates, and the announcement of one
+      // silence runs listeners synchronously. An acknowledge one of them makes
+      // must not be overwritten by the stale snapshot.
       const first = await manager.raise(
         ...raiseArgs({ path: 'test.alert.1', message: 'Alert 1' })
       )
       const second = await manager.raise(
         ...raiseArgs({ path: 'test.alert.2', message: 'Alert 2' })
       )
-
-      store.onCommit = async () => {
-        await manager.acknowledge(second.id, {}, operator('operator'))
-      }
+      events = []
+      manager.on('alert', (event: AlertEvent) => {
+        if (event.type === 'silenced' && event.alert.id === first.id) {
+          void manager.acknowledge(second.id, {}, operator('operator'))
+        }
+      })
 
       await manager.silenceAll(operator())
 
@@ -3010,6 +2984,36 @@ describe('AlertManager', () => {
       expect(secondAfter?.state).to.equal('acknowledged')
       expect(secondAfter?.acknowledgedBy).to.equal('operator')
       expect(secondAfter?.silenced).to.equal(false)
+      expect(
+        events.filter((e) => e.type === 'silenced').map((e) => e.alert.id)
+      ).to.deep.equal([first.id])
+    })
+
+    it('silences every alert without waiting for the earlier writes', async () => {
+      const store = new GatedAlertStore()
+      manager.stop()
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      const first = await manager.raise(
+        ...raiseArgs({ path: 'test.alert.1', message: 'Alert 1' })
+      )
+      const second = await manager.raise(
+        ...raiseArgs({ path: 'test.alert.2', message: 'Alert 2' })
+      )
+
+      const release = store.hold()
+      const silenced = manager.silenceAll(operator())
+      await Promise.resolve()
+
+      expect(manager.get(first.id)?.silenced).to.equal(true)
+      expect(manager.get(second.id)?.silenced).to.equal(true)
+
+      release()
+      await silenced
     })
 
     it('should silence all unacknowledged alerts', async () => {
