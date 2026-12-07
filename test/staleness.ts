@@ -267,6 +267,41 @@ describe('StalenessEnforcer', () => {
     expect(app.captured).to.have.lengthOf(0)
   })
 
+  it('skips alerts.* paths regardless of staleness', () => {
+    const app = makeMockApp({ defaultTimeout: 60 })
+    seedLeaf(
+      app,
+      SELF_CONTEXT,
+      'alerts.propulsion.port.oilPressureLow',
+      'alertsApi',
+      isoSecondsAgo(3600),
+      {
+        priority: 'alarm',
+        state: 'unacknowledged',
+        message: 'Oil pressure low'
+      }
+    )
+    const enforcer = makeEnforcer(app)
+    runTick(enforcer)
+    expect(app.captured).to.have.lengthOf(0)
+  })
+
+  it('records no auto sampler for alert paths', () => {
+    const app = makeMockApp({ defaultTimeout: 60 })
+    const enforcer = makeEnforcer(app)
+    enforcer.onIncoming(SELF_CONTEXT, 'alerts', 'alertsApi')
+    enforcer.onIncoming(
+      SELF_CONTEXT,
+      'alerts.propulsion.port.oilPressureLow',
+      'alertsApi'
+    )
+    // A path that merely starts with the word is a measurement.
+    enforcer.onIncoming(SELF_CONTEXT, 'alertsHistory.count', 'gps.1')
+    expect(samplerKeys(enforcer)).to.deep.equal([
+      SELF_CONTEXT + '\0alertsHistory.count\0gps.1'
+    ])
+  })
+
   it('records no auto sampler for notification paths', () => {
     const app = makeMockApp({ defaultTimeout: 60 })
     const enforcer = makeEnforcer(app)

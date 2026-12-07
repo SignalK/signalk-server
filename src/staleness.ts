@@ -19,6 +19,8 @@ export const STALENESS_PLUGIN_ID = 'staleness'
 
 const NOTIFICATIONS_PREFIX = 'notifications.'
 const NOTIFICATIONS_ROOT = 'notifications'
+const ALERTS_PREFIX = 'alerts.'
+const ALERTS_ROOT = 'alerts'
 // Above 60 s on purpose: many sources send once a minute (slow sensors,
 // NMEA 2000 PGNs at 60 s, plugins that poll every minute), and a one-minute
 // timeout flags them stale whenever an update arrives a moment late.
@@ -37,10 +39,13 @@ const AUTO_INTERVAL_MULTIPLIER = 5
 const AUTO_MIN_TIMEOUT_MS = 2 * 1000
 const AUTO_MAX_TIMEOUT_MS = 300 * 1000
 
-// Notifications are raised and cleared on events, not refreshed on a
-// schedule, so they never time out.
+// Notifications and alerts are raised and cleared on events, not
+// refreshed on a schedule, so they never time out.
 const isEventPath = (path: string): boolean =>
-  path === NOTIFICATIONS_ROOT || path.startsWith(NOTIFICATIONS_PREFIX)
+  path === NOTIFICATIONS_ROOT ||
+  path.startsWith(NOTIFICATIONS_PREFIX) ||
+  path === ALERTS_ROOT ||
+  path.startsWith(ALERTS_PREFIX)
 
 interface AutoSampler {
   // Fixed-size ring of inter-arrival intervals in ms. `head` marks the
