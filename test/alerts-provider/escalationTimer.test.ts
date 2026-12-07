@@ -324,30 +324,6 @@ describe('EscalationTimer', () => {
   })
 
   describe('edge cases', () => {
-    it('falls back to the default window when the timeout is not a number', () => {
-      const logged = console.error
-      console.error = () => {}
-      try {
-        timer = new EscalationTimer(
-          { enabled: true, timeoutSeconds: Number.NaN },
-          (event) => escalationEvents.push(event),
-          fakeTimers
-        )
-      } finally {
-        console.error = logged
-      }
-
-      timer.startTimer('alert-1', 'warning')
-
-      // Unvalidated, NaN reaches setTimeout and fires on the next tick, which
-      // would escalate every warning the moment it is raised.
-      fakeTimers.advanceTime(0)
-      expect(escalationEvents).to.have.lengthOf(0)
-
-      fakeTimers.advanceTime(DEFAULT_TIMEOUT_MS)
-      expect(escalationEvents).to.have.lengthOf(1)
-    })
-
     it('should escalate a zero timeout through a timer, not inline', () => {
       timer = new EscalationTimer(
         { enabled: true, timeoutSeconds: 0 },

@@ -2,10 +2,13 @@ import { expect } from 'chai'
 import {
   AlertManager,
   MAX_HELD_HISTORY,
-  type AlertManagerConfig,
   type AlertEvent,
   type StoreFailureEvent
 } from '../../packages/alerts-provider-plugin/src/alertManager'
+import {
+  parseConfig,
+  type AlertManagerConfig
+} from '../../packages/alerts-provider-plugin/src/config'
 import {
   AlertLimitReachedError,
   AlertNotFoundError,
@@ -159,16 +162,7 @@ describe('AlertManager', () => {
   beforeEach(() => {
     fakeTimers = new FakeTimerFunctions()
     events = []
-    defaultConfig = {
-      escalation: {
-        enabled: true,
-        timeoutSeconds: 300
-      },
-      silencing: {
-        defaultMaxSilenceSeconds: 120,
-        emergencyMaxSilenceSeconds: 30
-      }
-    }
+    defaultConfig = parseConfig({})
     manager = new AlertManager(defaultConfig, ignorePublish, fakeTimers)
     manager.on('alert', (event: AlertEvent) => events.push(event))
   })
@@ -518,23 +512,6 @@ describe('AlertManager', () => {
       )
 
       expect(errors).to.have.lengthOf(1)
-    })
-
-    it('falls back to the default when the configured cap is unusable', async () => {
-      for (const configured of [0, -1, 2.5, Number.NaN]) {
-        manager.stop()
-        const { result, errors } = await captureConsole(async () => {
-          manager = new AlertManager(
-            { ...defaultConfig, maxActiveAlerts: configured },
-            ignorePublish,
-            fakeTimers
-          )
-          return manager.raise(...raiseArgs())
-        })
-
-        expect(result.path).to.equal('test.alert')
-        expect(errors).to.have.lengthOf(1)
-      }
     })
 
     it('restores every persisted alert even past the cap', async () => {
@@ -3352,38 +3329,6 @@ describe('AlertManager', () => {
       expect(manager.get('malformed-warning')?.priority).to.equal('alarm')
     })
 
-    it('should give a full window to an unusable configured timeout', async () => {
-      // resumeEscalation must read the window the timer resolved, not the raw
-      // setting: a NaN reaches setTimeout and escalates every restored warning
-      // on the next tick, which is the guard's whole purpose.
-      manager.stop()
-      manager = await captureConsole(() => {
-        const started = new AlertManager(
-          {
-            ...defaultConfig,
-            escalation: { enabled: true, timeoutSeconds: Number.NaN }
-          },
-          ignorePublish,
-          fakeTimers,
-          store
-        )
-        store.prePopulate([
-          storedAlert({
-            id: 'nan-timeout-warning',
-            priority: 'warning',
-            state: 'unacknowledged'
-          })
-        ])
-        return started.loadFromStore().then(() => started)
-      }).then((captured) => captured.result)
-
-      fakeTimers.advanceTime(0)
-      expect(manager.get('nan-timeout-warning')?.priority).to.equal('warning')
-
-      fakeTimers.advanceTime(TIMEOUT_MS)
-      expect(manager.get('nan-timeout-warning')?.priority).to.equal('alarm')
-    })
-
     it('should not start escalation timers for caution priority', async () => {
       store.prePopulate([
         storedAlert({
@@ -4080,31 +4025,6 @@ describe('AlertManager', () => {
       fakeTimers.advanceTime(PRUNE_INTERVAL_MS)
       expect(store.pruneCalledWith).to.deep.equal([7, 7])
     })
-
-    for (const retentionDays of [0, -1, 1.5, NaN]) {
-      it(`should refuse a retention window of ${String(retentionDays)} as a configuration error`, async () => {
-        manager = new AlertManager(
-          { ...defaultConfig, retentionDays },
-          ignorePublish,
-          fakeTimers,
-          store
-        )
-
-        const { errors } = await captureConsole(() => manager.loadFromStore())
-
-        expect(store.pruneCalledWith).to.deep.equal([])
-        expect(fakeTimers.getPendingCount()).to.equal(0)
-        // A bad setting is the operator's to fix, not lost durability.
-        expect(manager.status().degraded).to.equal(false)
-        expect(errors).to.have.lengthOf(1)
-        expect(String(errors[0][0])).to.include(
-          'must be a whole number of days'
-        )
-
-        fakeTimers.advanceTime(2 * PRUNE_INTERVAL_MS)
-        expect(store.pruneCalledWith).to.deep.equal([])
-      })
-    }
 
     it('should not prune or schedule when the load fails', async () => {
       // A store this server has decided it cannot use is left alone, and no

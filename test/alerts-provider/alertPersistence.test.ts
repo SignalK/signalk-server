@@ -14,16 +14,18 @@ import * as os from 'os'
 import * as path from 'path'
 import {
   AlertManager,
-  type AlertEvent,
-  type AlertManagerConfig
+  type AlertEvent
 } from '../../packages/alerts-provider-plugin/src/alertManager'
+import {
+  parseConfig,
+  type AlertManagerConfig
+} from '../../packages/alerts-provider-plugin/src/config'
 import { AlertStore } from '../../packages/alerts-provider-plugin/src/store/alertStore'
 import type { Alert } from '@signalk/server-api'
 import { FakeTimerFunctions } from './helpers/fakeTimerFunctions'
 import {
   asPath,
   asSourceRef,
-  captureConsole,
   ignorePublish,
   operator,
   presentAlert,
@@ -34,9 +36,6 @@ import {
 const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000
 const ESCALATION_TIMEOUT_MS = 300 * 1000
-
-/** The window `escalationTimer.ts` falls back to for an unusable setting. */
-const DEFAULT_ESCALATION_TIMEOUT_MS = 300 * 1000
 
 /**
  * The daily retention prune a successful load arms, which every pending-timer
@@ -63,16 +62,12 @@ describe('alerts persistence', () => {
   let stores: AlertStore[]
   let managers: AlertManager[]
 
-  const config: AlertManagerConfig = {
+  const config: AlertManagerConfig = parseConfig({
     escalation: {
       enabled: true,
       timeoutSeconds: ESCALATION_TIMEOUT_MS / 1000
-    },
-    silencing: {
-      defaultMaxSilenceSeconds: 120,
-      emergencyMaxSilenceSeconds: 30
     }
-  }
+  })
 
   async function openStore(): Promise<AlertStore> {
     const store = new AlertStore(dbPath)
@@ -319,44 +314,6 @@ describe('alerts persistence', () => {
     expect(
       (await second.getAll()).map((alert) => alert.priority)
     ).to.deep.equal(['alarm'])
-  })
-
-  it('resumes a restored warning on the fallback window when the configured one is unusable', async () => {
-    const first = await openStore()
-    const firstManager = openManager(first, new FakeTimerFunctions())
-
-    const raised = await firstManager.raise(
-      ...raiseArgs({
-        path: 'propulsion.port.coolantTemperatureHigh',
-        priority: 'warning',
-        message: 'Coolant temperature high'
-      })
-    )
-
-    firstManager.stop()
-    await first.close()
-
-    const second = await openStore()
-    const timers = new FakeTimerFunctions()
-    const { result: secondManager } = await captureConsole(async () => {
-      const manager = openManager(second, timers, {
-        escalation: { enabled: true, timeoutSeconds: Number.NaN }
-      })
-      await manager.loadFromStore()
-      return manager
-    })
-
-    // An unresolved NaN reaches setTimeout through the resumed window and
-    // escalates every restored warning on the next tick.
-    timers.advanceTime(1)
-    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
-      'warning'
-    )
-
-    timers.advanceTime(DEFAULT_ESCALATION_TIMEOUT_MS)
-    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
-      'alarm'
-    )
   })
 
   it('gives a restored warning the window it has left rather than escalating it at once', async () => {

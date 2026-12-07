@@ -33,7 +33,8 @@
     "test": "npm run build"
   },
   "dependencies": {
-    "@signalk/server-api": "^2.37.0"
+    "@signalk/server-api": "^2.37.0",
+    "@sinclair/typebox": "^0.34.49"
   },
   "devDependencies": {},
   "signalk-plugin-enabled-by-default": true

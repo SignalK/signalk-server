@@ -9,27 +9,6 @@ import type { AlertPriority } from '@signalk/server-api'
 
 const MILLISECONDS_PER_SECOND = 1000
 
-const DEFAULT_ESCALATION_TIMEOUT_SECONDS = 300
-
-/**
- * The escalation window to enforce, falling back to the default when the
- * setting is not a usable number.
- *
- * Zero and negative values are kept: they mean a window already spent, which
- * a restart produces legitimately. A NaN is not — it would reach setTimeout
- * and escalate every warning on the next tick.
- */
-function resolveTimeoutSeconds(configured: number): number {
-  if (Number.isFinite(configured)) {
-    return configured
-  }
-  console.error(
-    `The alert escalation timeout must be a number of seconds, but is ` +
-      `${String(configured)}. Using ${String(DEFAULT_ESCALATION_TIMEOUT_SECONDS)}.`
-  )
-  return DEFAULT_ESCALATION_TIMEOUT_SECONDS
-}
-
 /**
  * Opaque handle for timer identification.
  */
@@ -103,7 +82,7 @@ export class EscalationTimer {
     timerFunctions?: TimerFunctions
   ) {
     this.config = config
-    this.timeoutSeconds = resolveTimeoutSeconds(config.timeoutSeconds)
+    this.timeoutSeconds = config.timeoutSeconds
     this.onEscalate = onEscalate
     this.timerFns = timerFunctions ?? defaultTimerFunctions
   }

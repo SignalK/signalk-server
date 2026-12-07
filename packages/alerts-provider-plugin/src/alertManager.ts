@@ -40,10 +40,10 @@ import {
 import {
   defaultTimerFunctions,
   EscalationTimer,
-  type EscalationTimerConfig,
   type TimerFunctions,
   type TimerHandle
 } from './escalationTimer'
+import type { AlertManagerConfig } from './config'
 
 const MILLISECONDS_PER_SECOND = 1000
 
@@ -55,69 +55,11 @@ const MILLISECONDS_PER_SECOND = 1000
 const RETENTION_PRUNE_INTERVAL_MS = 24 * 60 * 60 * MILLISECONDS_PER_SECOND
 
 /**
- * Retention applied when the configuration does not say. Unbounded is the
- * wrong default on a device whose root filesystem is an SD card.
- */
-const DEFAULT_RETENTION_DAYS = 90
-
-/**
- * Active alerts allowed when the configuration does not say. High enough that
- * no plausible vessel reaches it, low enough that a device raising a fresh
- * alert per delta cannot exhaust memory.
- */
-const DEFAULT_MAX_ACTIVE_ALERTS = 1000
-
-/**
- * How long a source may go without repeating an active alert before the alert
- * is marked stale.
- * A stale alert stays visible and actionable: silence is not evidence that the
- * condition resolved.
- */
-const DEFAULT_SOURCE_TIMEOUT_SECONDS = 60
-
-/**
  * Most audit entries held in memory while the store cannot be written. Past
  * it, entries are only counted, so a store that stays down costs a recorded
  * gap in the audit trail rather than unbounded memory.
  */
 export const MAX_HELD_HISTORY = 1000
-
-/**
- * The cap to enforce, falling back to the default when the setting is not a
- * usable count. A typo must not leave the subsystem unable to raise anything.
- */
-function resolveMaxActiveAlerts(configured?: number): number {
-  if (configured === undefined) {
-    return DEFAULT_MAX_ACTIVE_ALERTS
-  }
-  if (!Number.isInteger(configured) || configured < 1) {
-    console.error(
-      `The active alert limit must be a whole number of at least 1, but is ` +
-        `${String(configured)}. Using ${String(DEFAULT_MAX_ACTIVE_ALERTS)}.`
-    )
-    return DEFAULT_MAX_ACTIVE_ALERTS
-  }
-  return configured
-}
-
-/**
- * The liveness window to enforce, falling back to the default when the setting
- * is not a usable number of seconds. A zero or a NaN would otherwise reach
- * setTimeout and mark every re-emitting alert stale at once.
- */
-function resolveSourceTimeoutSeconds(configured?: number): number {
-  if (configured === undefined) {
-    return DEFAULT_SOURCE_TIMEOUT_SECONDS
-  }
-  if (!Number.isFinite(configured) || configured <= 0) {
-    console.error(
-      `The alert source timeout must be a positive number of seconds, but is ` +
-        `${String(configured)}. Using ${String(DEFAULT_SOURCE_TIMEOUT_SECONDS)}.`
-    )
-    return DEFAULT_SOURCE_TIMEOUT_SECONDS
-  }
-  return configured
-}
 
 /**
  * Whether two alerts carry the same description, ignoring the liveness fields
@@ -151,30 +93,6 @@ function isRepeat(existing: Alert, params: CreateAlertParams): boolean {
     existing.condition &&
     PRIORITY_RANK[params.priority] <= PRIORITY_RANK[existing.priority]
   )
-}
-
-/**
- * Configuration for the AlertManager.
- */
-export interface AlertManagerConfig {
-  /** Escalation settings for priority promotion */
-  escalation: EscalationTimerConfig
-  /** Silencing duration limits */
-  silencing: {
-    /** Longest a non-emergency alert may be silenced, in seconds */
-    defaultMaxSilenceSeconds: number
-    /** Longest an emergency may be silenced, in seconds */
-    emergencyMaxSilenceSeconds: number
-  }
-  /** Days to retain the audit trail. Defaults to 90. */
-  retentionDays?: number
-  /** Most alerts that may be active at once. Defaults to 1000. */
-  maxActiveAlerts?: number
-  /**
-   * Seconds a source may go without repeating an alert whose condition is
-   * active before the alert is stale. Defaults to 60.
-   */
-  sourceTimeoutSeconds?: number
 }
 
 /**
@@ -271,8 +189,6 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
   /** Bumped by every store failure, so a sweep can tell if one raced it. */
   private storeFailures = 0
   private timerFns: TimerFunctions
-  private readonly maxActiveAlerts: number
-  private readonly sourceTimeoutSeconds: number
   /**
    * One timer per alert whose condition is active, armed afresh on every
    * raise. Every source repeats its alert while the condition lasts, whatever
@@ -319,10 +235,6 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     super()
     this.config = config
     this.store = store
-    this.maxActiveAlerts = resolveMaxActiveAlerts(config.maxActiveAlerts)
-    this.sourceTimeoutSeconds = resolveSourceTimeoutSeconds(
-      config.sourceTimeoutSeconds
-    )
     this.timerFns = timerFunctions ?? defaultTimerFunctions
     this.escalationTimer = new EscalationTimer(
       config.escalation,
@@ -431,7 +343,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     // surfaces that call the manager directly obey the same limit.
     // A loop, because a concurrent raise on another path can take the freed
     // slot while this one awaits the displacement commit.
-    while (this.alerts.size >= this.maxActiveAlerts) {
+    while (this.alerts.size >= this.config.maxActiveAlerts) {
       await this.makeRoomFor(params.priority)
 
       // That await is the only suspension point between reading the index and
@@ -952,7 +864,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     }
 
     this.cancelLivenessTimer(alertId)
-    const timeoutMs = this.sourceTimeoutSeconds * MILLISECONDS_PER_SECOND
+    const timeoutMs = this.config.sourceTimeoutSeconds * MILLISECONDS_PER_SECOND
     this.livenessTimers.set(
       alertId,
       this.timerFns.setTimeout(() => {
@@ -1163,12 +1075,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       if (!this.limitReported) {
         this.limitReported = true
         console.error(
-          `The alerts subsystem holds its maximum of ${String(this.maxActiveAlerts)} ` +
+          `The alerts subsystem holds its maximum of ${String(this.config.maxActiveAlerts)} ` +
             `active alerts and is refusing new ones. A source is probably raising ` +
             `an alert per message.`
         )
       }
-      throw new AlertLimitReachedError(this.maxActiveAlerts)
+      throw new AlertLimitReachedError(this.config.maxActiveAlerts)
     }
 
     console.error(
@@ -1263,8 +1175,6 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
    * Resume an alert's escalation window after a restart.
    */
   private resumeEscalation(alert: Alert): void {
-    // The timer's own resolved window, not the raw setting: reading the
-    // setting here would bypass its fallback and put a NaN into setTimeout.
     const timeoutMs = this.escalationTimer.getTimeoutMs()
     const changedAtMs = new Date(alert.stateChangedAt).getTime()
 
@@ -1452,18 +1362,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
    * Start applying the retention window, now and daily.
    */
   private startRetention(): void {
-    const retentionDays = this.config.retentionDays ?? DEFAULT_RETENTION_DAYS
-
-    // A bad retention setting is a configuration error, not a durability
-    // failure, so it must not report the store as degraded.
-    if (!Number.isInteger(retentionDays) || retentionDays < 1) {
-      console.error(
-        `Alert history retention must be a whole number of days, at least 1, ` +
-          `but is ${String(retentionDays)}. The audit trail will not be pruned.`
-      )
-      return
-    }
-
+    const retentionDays = this.config.retentionDays
     this.applyRetention(retentionDays)
     this.scheduleRetention(retentionDays)
   }
