@@ -58,13 +58,15 @@ export type AcknowledgeAlertOptions = AcknowledgeAlertRequest
  * gets {@link AlertsProviderUnavailableError} waits for the provider by
  * listening for the `ALERTSPROVIDER` server event, whose data is an
  * {@link AlertsProviderEventData}. The app object a plugin receives has
- * `on` at runtime, but `ServerAPI` does not declare it, so the event arrives
- * untyped and its data needs the cast shown here:
+ * `on` at runtime, but `ServerAPI` does not declare it, so both the app and
+ * the event's data need the casts shown here:
  *
  * ```typescript
+ * import type { EventEmitter } from 'events'
  * import type { AlertsProviderEventData } from '@signalk/server-api'
  *
- * app.on('serverevent', (event: { type: string; data: unknown }) => {
+ * const events = app as unknown as Pick<EventEmitter, 'on'>
+ * events.on('serverevent', (event: { type: string; data: unknown }) => {
  *   if (event.type !== 'ALERTSPROVIDER') return
  *   const { provider } = event.data as AlertsProviderEventData
  *   if (provider !== null) {
