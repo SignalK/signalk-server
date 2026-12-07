@@ -860,7 +860,8 @@ export default class DeltaCache {
   /**
    * Forget every source's value at `path` in a context, and every branch
    * above it the removal leaves empty, so a value that has ended is no
-   * longer replayed to new subscribers.
+   * longer replayed to new subscribers. Paths nested under `path` share
+   * its node and stay.
    */
   removePath(contextKey: string, path: string) {
     const contextParts = contextKey.split('.')
@@ -873,11 +874,19 @@ export default class DeltaCache {
       }
       chain.push(node[part] as Record<string, unknown>)
     }
-    for (let depth = parts.length; depth > contextParts.length; depth--) {
-      const parent = chain[depth - 1]
-      delete parent[parts[depth - 1]]
-      if (Object.keys(parent).length > 0) {
-        break
+    const node = chain[parts.length]
+    for (const key of Object.keys(node)) {
+      if ((node[key] as Partial<NormalizedDelta>).path === path) {
+        delete node[key]
+      }
+    }
+    if (Object.keys(node).length === 0) {
+      for (let depth = parts.length; depth > contextParts.length; depth--) {
+        const parent = chain[depth - 1]
+        delete parent[parts[depth - 1]]
+        if (Object.keys(parent).length > 0) {
+          break
+        }
       }
     }
     const prefKey = contextKey + '\0' + path

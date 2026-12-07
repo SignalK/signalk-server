@@ -1016,6 +1016,48 @@ describe('FullSignalK.deletePath', function () {
     ])
   })
 
+  it('keeps the leaves nested under a removed path', function () {
+    const fullSignalK = withValues([
+      'alerts.engine.overheat',
+      'alerts.engine.overheat.severe'
+    ])
+
+    fullSignalK.deletePath(CONTEXT, 'alerts.engine.overheat')
+
+    expect(vessel(fullSignalK).alerts.engine.overheat).to.deep.equal({
+      severe: {
+        value: { state: 'normal' },
+        $source: 'alertsApi',
+        timestamp: '2026-01-01T00:00:00.000Z'
+      }
+    })
+  })
+
+  it('stops pruning at a branch that still holds a value', function () {
+    const fullSignalK = withValues([
+      'alerts.engine.overheat',
+      'alerts.engine.overheat.severe'
+    ])
+
+    fullSignalK.deletePath(CONTEXT, 'alerts.engine.overheat.severe')
+
+    expect(vessel(fullSignalK).alerts.engine.overheat).to.deep.equal({
+      value: { state: 'normal' },
+      $source: 'alertsApi',
+      timestamp: '2026-01-01T00:00:00.000Z'
+    })
+  })
+
+  it('leaves a branch alone when no value sits at it', function () {
+    const fullSignalK = withValues(['alerts.engine.overheat'])
+
+    fullSignalK.deletePath(CONTEXT, 'alerts.engine')
+
+    expect(Object.keys(vessel(fullSignalK).alerts.engine)).to.deep.equal([
+      'overheat'
+    ])
+  })
+
   it('ignores a path that is not there', function () {
     const fullSignalK = withValues(['alerts.engine.overheat'])
 

@@ -827,6 +827,26 @@ describe('alerts deltas in the data model', () => {
     await server.stop()
   })
 
+  /** The paths a new self subscriber is sent from the cache. */
+  async function replayedPaths(): Promise<string[]> {
+    const ws = new WsPromiser(
+      server.host.replace('http', 'ws') +
+        '/signalk/v1/stream?subscribe=self&metaDeltas=none'
+    )
+    try {
+      // The hello, then the replay of the cache.
+      await ws.nthMessage(2)
+      await new Promise((resolve) => setTimeout(resolve, REPLAY_SETTLE_MS))
+      return (ws.parsedMessages() as Delta[]).flatMap((delta) =>
+        (delta.updates ?? []).flatMap((update) =>
+          'values' in update ? update.values.map((v) => v.path) : []
+        )
+      )
+    } finally {
+      ws.close()
+    }
+  }
+
   // An AIS target whose only data is an active alert stops sending
   // position reports long before the alert ends; pruning its context would
   // take the alert out of the model while the provider still holds it.
@@ -894,26 +914,11 @@ describe('alerts deltas in the data model', () => {
       })
     )
 
-    const ws = new WsPromiser(
-      server.host.replace('http', 'ws') +
-        '/signalk/v1/stream?subscribe=self&metaDeltas=none'
-    )
-    try {
-      // The hello, then the replay of the cache.
-      await ws.nthMessage(2)
-      await new Promise((resolve) => setTimeout(resolve, REPLAY_SETTLE_MS))
-      const replayed = (ws.parsedMessages() as Delta[]).flatMap((delta) =>
-        (delta.updates ?? []).flatMap((update) =>
-          'values' in update ? update.values.map((v) => v.path) : []
-        )
-      )
-      // Control: the active alert is replayed, so the resolved one's
-      // absence is the eviction rather than a replay that sent nothing.
-      expect(replayed).to.include(`alerts.${ACTIVE_PATH}`)
-      expect(replayed).to.not.include(`alerts.${RESOLVED_PATH}`)
-    } finally {
-      ws.close()
-    }
+    const replayed = await replayedPaths()
+    // Control: the active alert is replayed, so the resolved one's
+    // absence is the eviction rather than a replay that sent nothing.
+    expect(replayed).to.include(`alerts.${ACTIVE_PATH}`)
+    expect(replayed).to.not.include(`alerts.${RESOLVED_PATH}`)
 
     const model = await server.selfGetJsonV1('alerts')
     expect(Object.keys(model.engine)).to.deep.equal(['overheat'])
@@ -932,25 +937,34 @@ describe('alerts deltas in the data model', () => {
 
     registry.register('other-provider-plugin', next)
 
-    const ws = new WsPromiser(
-      server.host.replace('http', 'ws') +
-        '/signalk/v1/stream?subscribe=self&metaDeltas=none'
-    )
-    try {
-      await ws.nthMessage(2)
-      await new Promise((resolve) => setTimeout(resolve, REPLAY_SETTLE_MS))
-      const replayed = (ws.parsedMessages() as Delta[]).flatMap((delta) =>
-        (delta.updates ?? []).flatMap((update) =>
-          'values' in update ? update.values.map((v) => v.path) : []
-        )
-      )
-      expect(replayed).to.include(`alerts.${ACTIVE_PATH}`)
-      expect(replayed).to.not.include(`alerts.${RESOLVED_PATH}`)
-    } finally {
-      ws.close()
-    }
+    const replayed = await replayedPaths()
+    expect(replayed).to.include(`alerts.${ACTIVE_PATH}`)
+    expect(replayed).to.not.include(`alerts.${RESOLVED_PATH}`)
 
     const model = await server.selfGetJsonV1('alerts')
     expect(Object.keys(model.engine)).to.deep.equal(['overheat'])
+  })
+
+  it('keeps an active alert nested under one that resolves', async () => {
+    const parent = alertFixture({ id: 'parent', path: ACTIVE_PATH as Path })
+    const child = alertFixture({
+      id: 'child',
+      path: `${ACTIVE_PATH}.severe` as Path
+    })
+    registry.providerUpdate(PROVIDER_PLUGIN, parent)
+    registry.providerUpdate(PROVIDER_PLUGIN, child)
+
+    registry.providerUpdate(PROVIDER_PLUGIN, {
+      ...parent,
+      state: 'normal',
+      clearReason: 'condition'
+    })
+
+    const replayed = await replayedPaths()
+    expect(replayed).to.include(`alerts.${child.path}`)
+    expect(replayed).to.not.include(`alerts.${ACTIVE_PATH}`)
+    const model = await server.selfGetJsonV1('alerts')
+    expect(Object.keys(model.engine.overheat)).to.deep.equal(['severe'])
+    expect(model.engine.overheat.severe.value.id).to.equal('child')
   })
 })

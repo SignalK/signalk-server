@@ -546,6 +546,50 @@ describe('Deltacache', () => {
     cachedPaths.should.include('alerts.probe.kept')
   })
 
+  function cachedPathsOf(context) {
+    return theServer.app.deltaCache
+      .getCachedDeltas((d) => d.context === context, null)
+      .flatMap((d) => d.updates[0].values ?? [])
+      .map((v) => v.path)
+  }
+
+  function cacheNested(context, paths) {
+    for (const path of paths) {
+      for (const $source of ['n2k.a', 'n2k.b']) {
+        theServer.app.deltaCache.onValue({
+          context,
+          $source,
+          source: { label: $source },
+          timestamp: '2024-01-15T10:30:00.000Z',
+          path,
+          value: { priority: 'alarm', state: 'normal' }
+        })
+      }
+    }
+  }
+
+  it('removePath of a parent keeps the paths nested under it', function () {
+    const context = theServer.app.selfContext
+    cacheNested(context, ['alerts.nestA.parent', 'alerts.nestA.parent.child'])
+
+    theServer.app.deltaCache.removePath(context, 'alerts.nestA.parent')
+
+    const cachedPaths = cachedPathsOf(context)
+    cachedPaths.should.not.include('alerts.nestA.parent')
+    cachedPaths.should.include('alerts.nestA.parent.child')
+  })
+
+  it('removePath of a child keeps the parent path it sits under', function () {
+    const context = theServer.app.selfContext
+    cacheNested(context, ['alerts.nestB.parent', 'alerts.nestB.parent.child'])
+
+    theServer.app.deltaCache.removePath(context, 'alerts.nestB.parent.child')
+
+    const cachedPaths = cachedPathsOf(context)
+    cachedPaths.should.include('alerts.nestB.parent')
+    cachedPaths.should.not.include('alerts.nestB.parent.child')
+  })
+
   it('removePath ignores a path the cache does not hold', function () {
     const context = theServer.app.selfContext
     ;(() =>

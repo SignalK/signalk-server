@@ -27,6 +27,18 @@ import { metadataRegistry } from '@signalk/path-metadata'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObject = Record<string, any>
 
+/** What addValue writes onto a path's node; any other key is a nested path. */
+const LEAF_VALUE_KEYS = [
+  'value',
+  'values',
+  '$source',
+  'timestamp',
+  'pgn',
+  'sentence',
+  'state',
+  'meta'
+] as const
+
 export interface SourceMetaEntry {
   lastSeen: number
   pgnInstances?: Record<string, number[]>
@@ -510,8 +522,9 @@ export class FullSignalK extends EventEmitter {
   }
 
   /**
-   * Remove the leaf at `path` in a context, and every branch above it that
+   * Remove the value at `path` in a context, and every branch above it that
    * the removal leaves empty, so a value that has ended stops being served.
+   * Paths nested under `path` share its node and stay.
    */
   deletePath(contextKey: string, path: string): void {
     const parts = [...contextKey.split('.'), ...path.split('.')]
@@ -528,6 +541,20 @@ export class FullSignalK extends EventEmitter {
         return
       }
       chain.push(node[part])
+    }
+    const node = chain[parts.length]
+    if (typeof node !== 'object' || node === null) {
+      return
+    }
+    let heldValue = false
+    for (const key of LEAF_VALUE_KEYS) {
+      if (Object.hasOwn(node, key)) {
+        heldValue = true
+        delete node[key]
+      }
+    }
+    if (!heldValue || Object.keys(node).length > 0) {
+      return
     }
     for (let depth = parts.length; depth > contextDepth; depth--) {
       const parent = chain[depth - 1]!
