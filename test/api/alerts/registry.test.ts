@@ -489,6 +489,12 @@ describe('AlertsApiRegistry', () => {
           'INVALID_ALERT_REQUEST'
         )
       ).to.be.true
+      expect(
+        isAlertsError(
+          thrown(() => api.getByPath(RAISE.path, 'c'.repeat(256) as Context)),
+          'INVALID_ALERT_REQUEST'
+        )
+      ).to.be.true
     })
 
     it('validates before reporting the provider missing', async () => {

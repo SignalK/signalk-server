@@ -206,6 +206,7 @@ describe('alerts REST routes', () => {
         { message: '' },
         { message: 'x'.repeat(1001) },
         { group: 'g'.repeat(101) },
+        { context: 'c'.repeat(256) },
         { references: 'not-an-array' },
         { references: [42] },
         { references: Array.from({ length: 51 }, () => 'a.b') },
@@ -541,7 +542,8 @@ describe('alerts REST routes', () => {
         { from: 'yesterday' },
         { from: '2026-02-30T00:00:00Z' },
         { to: '2026-02-28' },
-        { eventType: 'exploded' }
+        { eventType: 'exploded' },
+        { context: 'c'.repeat(256) }
       ]) {
         await expectRejected(`GET ${API}/history`, { query }, 400)
       }

@@ -20,6 +20,7 @@ import {
 } from '@signalk/server-api'
 import {
   AcknowledgeAlertRequestSchema,
+  AlertContextSchema,
   AlertFilterSchema,
   AlertHistoryQuerySchema,
   AlertPathSchema,
@@ -58,8 +59,6 @@ export const ALERTS_PROVIDER_EVENT = 'ALERTSPROVIDER'
 const SELF_ALIAS = 'vessels.self'
 
 const AlertIdSchema = Type.String({ minLength: 1 })
-
-const ContextSchema = Type.String()
 
 export interface AlertsApplication {
   selfContext: string
@@ -313,7 +312,7 @@ export class AlertsApiRegistry {
       getByPath: (path: Path, context?: Context): Alert | null => {
         valid(AlertPathSchema, path, 'alert path')
         if (context !== undefined) {
-          valid(ContextSchema, context, 'context')
+          valid(AlertContextSchema, context, 'context')
         }
         return provider().getByPath(
           path,

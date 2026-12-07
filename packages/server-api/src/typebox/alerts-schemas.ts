@@ -22,6 +22,12 @@ export const MAX_ALERT_REFERENCES = 50
 export const MAX_ALERT_PATH_LENGTH = 255
 
 /**
+ * Longest alert context, in characters. A vessel context such as
+ * `vessels.urn:mrn:signalk:uuid:<uuid>` is well under it.
+ */
+export const MAX_ALERT_CONTEXT_LENGTH = 255
+
+/**
  * Largest `data` an alert may carry, in bytes of its JSON serialization.
  *
  * JSON Schema cannot express a serialized size, so the server checks this
@@ -109,6 +115,12 @@ export const AlertPathSchema = Type.String({
   examples: ['propulsion.port.oilPressureLow']
 })
 
+export const AlertContextSchema = Type.String({
+  description: 'A Signal K context, such as a vessel.',
+  maxLength: MAX_ALERT_CONTEXT_LENGTH,
+  examples: ['vessels.urn:mrn:imo:mmsi:230099999']
+})
+
 const AlertMessageSchema = Type.String({
   minLength: 1,
   maxLength: MAX_ALERT_MESSAGE_LENGTH
@@ -174,7 +186,7 @@ export const AlertSchema = Type.Object(
         'The source stopped reporting. A stale alert stays visible and ' +
         'actionable.'
     }),
-    context: Type.Optional(Type.String())
+    context: Type.Optional(AlertContextSchema)
   },
   { $id: 'Alert', description: 'An alert and its lifecycle state.' }
 )
@@ -185,7 +197,7 @@ export const RaiseAlertRequestSchema = Type.Object(
     priority: AlertPrioritySchema,
     message: AlertMessageSchema,
     references: Type.Optional(AlertReferencesSchema),
-    context: Type.Optional(Type.String()),
+    context: Type.Optional(AlertContextSchema),
     group: Type.Optional(AlertGroupSchema),
     latching: Type.Optional(Type.Boolean()),
     data: Type.Optional(AlertDataSchema)
@@ -263,7 +275,7 @@ export const AlertHistoryQuerySchema = Type.Object(
     ),
     alertId: Type.Optional(Type.String()),
     path: Type.Optional(AlertPathSchema),
-    context: Type.Optional(Type.String()),
+    context: Type.Optional(AlertContextSchema),
     eventType: Type.Optional(oneOrMany(HistoryEventTypeSchema)),
     limit: Type.Optional(
       Type.Integer({
@@ -305,7 +317,7 @@ export const HistoryEntrySchema = Type.Object(
     id: Type.String(),
     alertId: Type.String(),
     path: AlertPathSchema,
-    context: Type.Optional(Type.String()),
+    context: Type.Optional(AlertContextSchema),
     priority: AlertPrioritySchema,
     message: AlertMessageSchema,
     $source: Type.String(),

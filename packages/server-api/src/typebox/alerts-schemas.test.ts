@@ -8,6 +8,7 @@ import {
   AlertHistoryQuerySchema,
   AlertSchema,
   HISTORY_EVENT_TYPES,
+  MAX_ALERT_CONTEXT_LENGTH,
   MAX_ALERT_MESSAGE_LENGTH,
   MAX_ALERT_PATH_LENGTH,
   MAX_ALERT_REFERENCES,
@@ -99,6 +100,22 @@ describe('RaiseAlertRequestSchema', () => {
     )
   })
 
+  it('accepts real vessel contexts and refuses one longer than the maximum', () => {
+    for (const context of [
+      'vessels.urn:mrn:imo:mmsi:230099999',
+      'vessels.urn:mrn:signalk:uuid:c0d79334-4e25-4245-8892-54e8ccc8021d'
+    ]) {
+      expect(validRaise({ context }), context).to.equal(true)
+    }
+    const context = (length: number) => 'c'.repeat(length)
+    expect(validRaise({ context: context(MAX_ALERT_CONTEXT_LENGTH) })).to.equal(
+      true
+    )
+    expect(
+      validRaise({ context: context(MAX_ALERT_CONTEXT_LENGTH + 1) })
+    ).to.equal(false)
+  })
+
   it('refuses an unknown priority', () => {
     expect(validRaise({ priority: 'urgent' })).to.equal(false)
   })
@@ -142,6 +159,14 @@ describe('AlertHistoryQuerySchema', () => {
         before: 'cursor'
       })
     ).to.equal(true)
+  })
+
+  it('refuses a context longer than the maximum', () => {
+    expect(
+      Value.Check(AlertHistoryQuerySchema, {
+        context: 'c'.repeat(MAX_ALERT_CONTEXT_LENGTH + 1)
+      })
+    ).to.equal(false)
   })
 
   it('refuses a negative or fractional limit', () => {

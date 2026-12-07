@@ -743,9 +743,17 @@ describe('alerts deltas', () => {
             data: { blob: 'x'.repeat(5000) }
           })
         )
+        await ingest(
+          deltaWith(
+            'alerts.collision.risk',
+            { priority: 'warning', message: 'CPA' },
+            'ais.1' as SourceRef,
+            `vessels.${'c'.repeat(256)}`
+          )
+        )
       })
 
-      expect(warnings).to.have.lengthOf(2)
+      expect(warnings).to.have.lengthOf(3)
       expect(provider.callsTo('raise')).to.have.lengthOf(0)
     })
 

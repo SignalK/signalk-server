@@ -15,6 +15,7 @@ import {
   HistoryEventTypeSchema,
   HistoryQueryResultSchema,
   IsoTimeSchema,
+  MAX_ALERT_CONTEXT_LENGTH,
   OkResponseSchema,
   RaiseAlertRequestSchema,
   SilenceAlertRequestSchema,
@@ -199,7 +200,11 @@ const alertsApiDoc = {
           },
           { name: 'alertId', in: 'query', schema: { type: 'string' } },
           { name: 'path', in: 'query', schema: { type: 'string' } },
-          { name: 'context', in: 'query', schema: { type: 'string' } },
+          {
+            name: 'context',
+            in: 'query',
+            schema: { type: 'string', maxLength: MAX_ALERT_CONTEXT_LENGTH }
+          },
           {
             name: 'eventType',
             in: 'query',
