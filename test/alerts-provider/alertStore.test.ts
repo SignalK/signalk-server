@@ -270,6 +270,9 @@ describe('AlertStore', () => {
 
       await expectRejection(store.initialize(), dbPath)
       await expectRejection(store.initialize(), 'Move the file aside')
+      // A lock or a permission also fails the open on an intact file, so the
+      // empty store is offered only after a retry with the file as it is.
+      await expectRejection(store.initialize(), 'retry')
     })
 
     it('rejects naming the file when the schema is newer than this version', async () => {

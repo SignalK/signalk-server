@@ -382,7 +382,9 @@ function openFailure(dbPath: string, error: unknown): Error {
   const cause = asError(error)
   return new Error(
     `The alerts database at ${dbPath} could not be opened: ${cause.message}. ` +
-      'Move the file aside and restart to begin with an empty alert store.',
+      'Correct the cause and retry with the file as it is. ' +
+      'Move the file aside and restart only if it cannot be recovered: that ' +
+      'begins an empty alert store, without the active alerts or their history.',
     { cause }
   )
 }
