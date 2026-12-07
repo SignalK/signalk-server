@@ -271,6 +271,39 @@ describe('alerts provider plugin', () => {
     expect(store.closed).to.equal(true)
   })
 
+  it('resolves a second stop only once the first has closed the store', async () => {
+    // Two configuration saves in a row stop the plugin twice, and the server
+    // starts it again as each stop resolves.
+    const server = fakeServer(dataDir)
+    const store = new ClosingStore()
+    let finishClose: () => void = () => undefined
+    store.close = () =>
+      new Promise((resolve) => {
+        finishClose = () => {
+          store.closed = true
+          resolve()
+        }
+      })
+    const started = startPlugin(server, {}, () => Promise.resolve(store))
+    await server.settled
+
+    const first = Promise.resolve(started.stop())
+    const second = Promise.resolve(started.stop())
+    plugin = undefined
+    let secondResolved = false
+    void second.then(() => {
+      secondResolved = true
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+
+    expect(secondResolved, 'second stop resolved before the close').to.equal(
+      false
+    )
+    finishClose()
+    await Promise.all([first, second])
+    expect(store.closed).to.equal(true)
+  })
+
   it('neither registers nor keeps the store when stopped while loading', async () => {
     const server = fakeServer(dataDir)
     const store = new ClosingStore()

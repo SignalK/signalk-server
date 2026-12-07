@@ -56,6 +56,8 @@ export default function alertsProviderPlugin(
   let current: Promise<Provider | undefined> | undefined
   /** Bumped by every start and stop, so a start can tell it was overtaken. */
   let generation = 0
+  /** The latest stop; settles once it and every stop before it are done. */
+  let stopping: Promise<void> = Promise.resolve()
 
   async function open(options: unknown): Promise<Provider> {
     const config = parseConfig(options)
@@ -137,14 +139,21 @@ export default function alertsProviderPlugin(
      * Resolves once the store is closed. The server drops the registration
      * itself when the plugin stops.
      */
-    async stop() {
+    stop() {
       generation += 1
       const pending = current
       current = undefined
-      const provider = await pending
-      if (provider) {
-        await shutDown(provider)
-      }
+      // Chained, so a stop during another's close resolves only after it: the
+      // server starts the plugin again as each stop resolves.
+      const previous = stopping
+      stopping = (async () => {
+        await previous.catch(() => undefined)
+        const provider = await pending
+        if (provider) {
+          await shutDown(provider)
+        }
+      })()
+      return stopping
     }
   }
 }
