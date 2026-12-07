@@ -28,7 +28,7 @@ A configuration that does not fit the schema stops the plugin with an error nami
 
 ## Storage
 
-The database is `alerts.db` in the plugin's data directory, `plugin-config-data/alerts-provider/` under the server's configuration directory. It runs in WAL mode, so a backup has to include the `alerts.db-wal` and `alerts.db-shm` files beside it, or be taken while the server is stopped.
+The database is `alerts.db` in the plugin's data directory, `plugin-config-data/alerts-provider/` under the server's configuration directory. It runs in WAL mode, so recent writes may sit in the `alerts.db-wal` file beside it, and copying the files while the server runs can capture an active set and audit trail that disagree. Copy them while the server is stopped, or take a consistent snapshot while it runs through SQLite's backup mechanism, for example `sqlite3 alerts.db ".backup alerts-backup.db"`.
 
 The plugin restores the active set from the database before it registers with the server. A database that cannot be opened or read stops the plugin with an error, rather than presenting an empty active set.
 
