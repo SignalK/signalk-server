@@ -2844,6 +2844,40 @@ describe('AlertManager', () => {
       ])
     })
 
+    it('keeps the order of entries from writes that failed while both were in flight', async () => {
+      const gated = new GatedAlertStore()
+      manager.stop()
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        gated
+      )
+
+      // Both raises are queued before either fails, so neither carries the
+      // other's entry, and the store reports the failures in queue order.
+      const releaseFirst = gated.hold()
+      const releaseSecond = gated.hold()
+      const raised = captureConsole(() =>
+        Promise.all([
+          manager.raise(...raiseArgs({ path: 'test.alert.1' })),
+          manager.raise(...raiseArgs({ path: 'test.alert.2' }))
+        ])
+      )
+      releaseFirst(new Error('SQLite disk I/O error'))
+      await Promise.resolve()
+      releaseSecond(new Error('SQLite disk I/O error'))
+      await raised
+
+      await manager.raise(...raiseArgs({ path: 'test.alert.3' }))
+
+      expect(gated.history.map((entry) => entry.path)).to.deep.equal([
+        'test.alert.1',
+        'test.alert.2',
+        'test.alert.3'
+      ])
+    })
+
     it('counts the audit entries it cannot hold and records them as a gap', async () => {
       const overflow = 3
       manager.stop()

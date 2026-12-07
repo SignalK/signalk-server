@@ -236,6 +236,14 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
   /** Entries that did not fit in `heldHistory`. */
   private lostHistory?: LostHistory
 
+  /**
+   * The order each audit entry was made in. Writes in flight together fail
+   * independently, so their held entries are merged by this rather than by
+   * which failure was reported first.
+   */
+  private historySeq = new WeakMap<HistoryDraft, number>()
+  private nextHistorySeq = 0
+
   constructor(
     config: AlertManagerConfig,
     private readonly publish: (alert: Alert) => void,
@@ -1569,11 +1577,15 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
   /**
    * Hold the audit entries of a rejected write for the next write to carry.
    *
-   * They are older than anything a concurrent write held meanwhile, so they go
-   * first. Whatever does not fit is counted towards the gap entry.
+   * They are merged with what other writes held meanwhile in the order the
+   * transitions happened. Whatever does not fit is counted towards the gap
+   * entry.
    */
   private holdHistory(entries: HistoryDraft[], lost?: LostHistory): void {
-    const held = [...entries, ...this.heldHistory]
+    const seq = (entry: HistoryDraft) => this.historySeq.get(entry) ?? 0
+    const held = [...this.heldHistory, ...entries].sort(
+      (a, b) => seq(a) - seq(b)
+    )
     const overflow = held.splice(MAX_HELD_HISTORY)
     let gap = mergeLost(lost, this.lostHistory)
     if (overflow.length > 0) {
@@ -1620,7 +1632,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     alert: Alert,
     extra?: HistoryDetails
   ): Omit<HistoryEntry, 'id'> {
-    return {
+    const entry: HistoryDraft = {
       alertId: alert.id,
       path: alert.path,
       context: alert.context,
@@ -1636,6 +1648,8 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       newPriority: extra?.newPriority,
       details: extra?.details
     }
+    this.historySeq.set(entry, this.nextHistorySeq++)
+    return entry
   }
 
   /**
