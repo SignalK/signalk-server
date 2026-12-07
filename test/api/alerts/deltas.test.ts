@@ -740,6 +740,37 @@ describe('alerts deltas', () => {
         expect(raises[0].args[0]).to.include({ latching: true })
       })
 
+      it('keeps a held raise over a report that does not describe an alert', async () => {
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        await captureConsole(() =>
+          ingest(deltaWith('alerts.engine.fire', { priority: 'bogus' }))
+        )
+        const next = fakeProvider()
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await deltas.settled()
+
+        const raises = next.callsTo('raise')
+        expect(raises).to.have.lengthOf(1)
+        expect(raises[0].args[0]).to.include({ priority: 'alarm' })
+      })
+
+      it('spends none of its limit on values whose path is not usable', async () => {
+        await captureConsole(async () => {
+          for (let i = 0; i < MAX_HELD_VALUES; i++) {
+            await ingest(deltaWith(`alerts.engine..e${i}`, raise))
+          }
+        })
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        const next = fakeProvider()
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await deltas.settled()
+
+        expect(registry.status().droppedWhileUnavailable).to.equal(0)
+        expect(next.callsTo('raise')).to.have.lengthOf(1)
+      })
+
       it('publishes the active set without waiting for other paths', async () => {
         await ingest(deltaWith('alerts.engine.fire', raise))
         const next = fakeProvider()

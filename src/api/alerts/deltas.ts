@@ -22,6 +22,7 @@ import {
   type FullSignalK,
   type Path,
   type PathValue,
+  type RaiseAlertRequest,
   type SourceRef,
   type Timestamp,
   type Update,
@@ -440,12 +441,9 @@ export class AlertDeltas {
       )
       return
     }
-    const provider = this.registry.currentProvider()
-    if (!provider) {
-      this.hold(value)
-      return
-    }
 
+    // Checked before holding too: an unusable value held in place of a good
+    // one would be all the next provider receives for the path.
     if (!AlertPathCheck.Check(value.alertPath)) {
       this.warnOnce(
         `path:${value.$source}`,
@@ -456,26 +454,40 @@ export class AlertDeltas {
     }
     const alertPath = value.alertPath as Path
     checkAlertPathSegments(alertPath)
+
+    let request: RaiseAlertRequest | null = null
+    if (value.value !== null) {
+      const described = lenientRaiseRequest(
+        alertPath,
+        value.value,
+        value.context
+      )
+      if (!RaiseRequestCheck.Check(described)) {
+        const first = RaiseRequestCheck.Errors(described).First()
+        this.warnOnce(
+          `request:${value.$source}:${alertPath}`,
+          `Ignoring an alerts delta at ${alertPath} from ${value.$source}: ` +
+            (first
+              ? `${first.path || '/'} ${first.message}.`
+              : 'it does not describe an alert.')
+        )
+        return
+      }
+      checkAlertDataSize(described.data)
+      request = described
+    }
+
+    const provider = this.registry.currentProvider()
+    if (!provider) {
+      this.hold(value)
+      return
+    }
     const actor: AlertActor = { $source: value.$source }
 
-    if (value.value === null) {
+    if (request === null) {
       await clear(provider, alertPath, value.context, actor)
       return
     }
-
-    const request = lenientRaiseRequest(alertPath, value.value, value.context)
-    if (!RaiseRequestCheck.Check(request)) {
-      const first = RaiseRequestCheck.Errors(request).First()
-      this.warnOnce(
-        `request:${value.$source}:${alertPath}`,
-        `Ignoring an alerts delta at ${alertPath} from ${value.$source}: ` +
-          (first
-            ? `${first.path || '/'} ${first.message}.`
-            : 'it does not describe an alert.')
-      )
-      return
-    }
-    checkAlertDataSize(request.data)
 
     // A source repeats its alert while the condition lasts. The provider
     // tells a repeat from news, so the repeat keeps the alert live without
