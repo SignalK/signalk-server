@@ -1,0 +1,327 @@
+/**
+ * The `alerts.*` delta surface.
+ *
+ * Ingress takes every `alerts.*` value out of the delta chain and hands it
+ * to the provider: nothing reaches the model unmanaged, whatever it claims
+ * about itself, because the provider is the only writer of alert state.
+ */
+
+import {
+  hasMeta,
+  hasValues,
+  isAlertsError,
+  type AlertActor,
+  type AlertsProvider,
+  type Context,
+  type Delta,
+  type DeltaInputHandler,
+  type Path,
+  type SourceRef,
+  type Update
+} from '@signalk/server-api'
+import {
+  AlertPathSchema,
+  RaiseAlertRequestSchema
+} from '@signalk/server-api/typebox'
+import { TypeCompiler } from '@sinclair/typebox/compiler'
+import type { SignalKMessageHub } from '../../app'
+import { checkAlertPathSegments } from './alertPath'
+import { checkAlertDataSize } from './description'
+import { canonicalContext, type AlertsApiRegistry } from './registry'
+
+const ALERTS_PREFIX = 'alerts.'
+
+const ALERTS_NAMESPACE = 'alerts'
+
+/**
+ * The most reports one source can have suppressed at once.
+ *
+ * A key names a source and a path, and a source is free to invent paths, so
+ * the set has to forget something to stay bounded. The oldest key goes, which
+ * costs one repeated warning for a source that has come back after a long
+ * enough silence to be worth hearing from again.
+ */
+export const MAX_SUPPRESSED_REPORTS = 200
+
+// Compiled once: ingress runs inside delta dispatch, where the interpreted
+// checker would cost every alert value a schema walk.
+const AlertPathCheck = TypeCompiler.Compile(AlertPathSchema)
+const RaiseRequestCheck = TypeCompiler.Compile(RaiseAlertRequestSchema)
+
+/** What the delta surface needs from the server. */
+export interface AlertDeltasApplication {
+  selfContext: string
+  handleMessage: SignalKMessageHub['handleMessage']
+  registerDeltaInputHandler(handler: DeltaInputHandler): () => void
+}
+
+/**
+ * Whether a delta value belongs to the alerts namespace.
+ *
+ * The bare `alerts` counts: it names no alert, so it is refused rather than
+ * forwarded.
+ */
+function isAlertPath(path: string): boolean {
+  return path === ALERTS_NAMESPACE || path.startsWith(ALERTS_PREFIX)
+}
+
+/** One `alerts.*` value taken out of the chain, with who sent it. */
+interface IngressValue {
+  alertPath: string
+  value: unknown
+  $source: SourceRef
+  context: Context
+}
+
+export class AlertDeltas {
+  private unregisterInput?: () => void
+  private stopped = false
+  private readonly queues = new Map<string, Promise<void>>()
+  private readonly warned = new Set<string>()
+
+  constructor(
+    private readonly app: AlertDeltasApplication,
+    private readonly registry: AlertsApiRegistry
+  ) {}
+
+  /** Take over `alerts.*` ingress. */
+  start(): void {
+    this.unregisterInput = this.app.registerDeltaInputHandler((delta, next) => {
+      this.onDelta(delta, next)
+    })
+  }
+
+  /** Leave the delta chain and let the work already handed off finish. */
+  async stop(): Promise<void> {
+    this.stopped = true
+    // A reload builds a new AlertDeltas on the same delta chains, so leaving
+    // this registered would stack a dead handler for every reload.
+    this.unregisterInput?.()
+    this.unregisterInput = undefined
+    await this.settled()
+  }
+
+  /** Resolves once every value taken out of the chain has been applied. */
+  async settled(): Promise<void> {
+    while (this.queues.size > 0) {
+      await Promise.all(Array.from(this.queues.values()))
+    }
+  }
+
+  /**
+   * Recognize and extract, nothing more: the provider call is handed off,
+   * because this runs inside delta dispatch and taxes every delta in the
+   * system.
+   */
+  private onDelta(delta: Delta, next: (delta: Delta) => void): void {
+    if (this.stopped || !carriesAlerts(delta)) {
+      next(delta)
+      return
+    }
+
+    const context = canonicalContext(delta.context, this.app.selfContext)
+    const taken: IngressValue[] = []
+    const updates: Update[] = []
+    for (const update of delta.updates ?? []) {
+      if (!hasValues(update)) {
+        updates.push(update)
+        continue
+      }
+      const $source = (update.$source ?? 'unknown') as SourceRef
+      const kept = update.values.filter((value) => {
+        if (!isAlertPath(value.path)) {
+          return true
+        }
+        taken.push({
+          alertPath: value.path.slice(ALERTS_PREFIX.length),
+          value: value.value,
+          $source,
+          context
+        })
+        return false
+      })
+      if (kept.length > 0) {
+        updates.push({ ...update, values: kept })
+      } else if (hasMeta(update)) {
+        // An update may carry both values and meta. Taking every value must
+        // not take the meta entries with it.
+        const { values: _values, ...withoutValues } = update
+        updates.push(withoutValues)
+      }
+    }
+
+    if (updates.length > 0) {
+      next({ ...delta, updates })
+    }
+
+    for (const value of taken) {
+      this.enqueue(value)
+    }
+  }
+
+  /**
+   * Apply values for one path in the order they arrived, and keep the work
+   * awaitable so a stop does not abandon it half-applied. A clear queued
+   * behind a raise must find the alert the raise created.
+   */
+  private enqueue(value: IngressValue): void {
+    const key = `${value.context}:${value.alertPath}`
+    const previous = this.queues.get(key) ?? Promise.resolve()
+    const applied = previous
+      .then(() => this.apply(value))
+      .catch((error: unknown) => {
+        if (isAlertsError(error)) {
+          this.warnOnce(
+            `${error.code}:${value.$source}:${value.alertPath}`,
+            `Ignoring an alerts delta at ${value.alertPath} from ` +
+              `${value.$source}: ${error.message}`
+          )
+          return
+        }
+        console.error('Alert delta ingress failed:', error)
+      })
+      .finally(() => {
+        if (this.queues.get(key) === applied) {
+          this.queues.delete(key)
+        }
+      })
+    this.queues.set(key, applied)
+  }
+
+  /**
+   * Report a rejected value once per source and reason.
+   *
+   * A device that emits an unusable alert value emits it as often as it emits
+   * anything, and one warning per delta would bury every other log line.
+   */
+  private warnOnce(key: string, message: string): void {
+    if (this.warned.has(key)) {
+      return
+    }
+    if (this.warned.size >= MAX_SUPPRESSED_REPORTS) {
+      const oldest = this.warned.values().next().value
+      if (oldest !== undefined) {
+        this.warned.delete(oldest)
+      }
+    }
+    this.warned.add(key)
+    console.warn(`${message} Further reports from this source are suppressed.`)
+  }
+
+  private async apply(value: IngressValue): Promise<void> {
+    const provider = this.registry.currentProvider()
+    if (!provider) {
+      this.registry.countDroppedWhileUnavailable()
+      return
+    }
+
+    if (!AlertPathCheck.Check(value.alertPath)) {
+      this.warnOnce(
+        `path:${value.$source}`,
+        `Ignoring an alerts delta from ${value.$source}: ` +
+          `"${value.alertPath}" is not a usable alert path.`
+      )
+      return
+    }
+    const alertPath = value.alertPath as Path
+    checkAlertPathSegments(alertPath)
+    const actor: AlertActor = { $source: value.$source }
+
+    if (isClear(value.value)) {
+      await clear(provider, alertPath, value.context, actor)
+      return
+    }
+
+    const request = lenientRaiseRequest(alertPath, value.value, value.context)
+    if (!RaiseRequestCheck.Check(request)) {
+      const first = RaiseRequestCheck.Errors(request).First()
+      this.warnOnce(
+        `request:${value.$source}:${alertPath}`,
+        `Ignoring an alerts delta at ${alertPath} from ${value.$source}: ` +
+          (first
+            ? `${first.path || '/'} ${first.message}.`
+            : 'it does not describe an alert.')
+      )
+      return
+    }
+    checkAlertDataSize(request.data)
+
+    // A source repeats its alert while the condition lasts. The provider
+    // tells a repeat from news, so the repeat keeps the alert live without
+    // undoing the operator's acknowledgment.
+    await provider.raise(request, actor)
+  }
+}
+
+async function clear(
+  provider: AlertsProvider,
+  path: Path,
+  context: Context,
+  actor: AlertActor
+): Promise<void> {
+  const existing = provider.getByPath(path, context)
+  if (existing) {
+    await provider.clearCondition(existing.id, actor)
+  }
+}
+
+/** Whether any value in the delta is an alert value. */
+function carriesAlerts(delta: Delta): boolean {
+  for (const update of delta.updates ?? []) {
+    if (!hasValues(update)) {
+      continue
+    }
+    for (const value of update.values) {
+      if (isAlertPath(value.path)) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** A null value and a terminal state both mean the condition is over. */
+function isClear(value: unknown): boolean {
+  return value === null || (isRecord(value) && value.state === 'normal')
+}
+
+/**
+ * The raise request an incoming value describes, before the schema check.
+ *
+ * This is the one leniency delta ingress allows over REST and plugin raises:
+ * a `group`, `latching` or `data` of the wrong type, or `references` that
+ * are not a list of alert paths, are dropped and the alert is raised without
+ * them. Devices send what their firmware sends, and an alarm lost over a
+ * malformed label is worse than one raised with less detail. Every other
+ * field is checked as strictly as on the other surfaces.
+ *
+ * Only the descriptive fields are taken: lifecycle belongs to the provider,
+ * so a device claiming a state or an id is describing nothing.
+ */
+function lenientRaiseRequest(
+  path: Path,
+  value: unknown,
+  context: Context
+): Record<string, unknown> {
+  if (!isRecord(value)) {
+    return { path, context }
+  }
+  const { priority, message, group, latching, references, data } = value
+  return {
+    path,
+    priority,
+    message,
+    context,
+    ...(typeof group === 'string' ? { group } : {}),
+    ...(typeof latching === 'boolean' ? { latching } : {}),
+    ...(Array.isArray(references) &&
+    references.every((reference) => AlertPathCheck.Check(reference))
+      ? { references }
+      : {}),
+    ...(isRecord(data) ? { data } : {})
+  }
+}

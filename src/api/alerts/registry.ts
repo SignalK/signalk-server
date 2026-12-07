@@ -194,6 +194,14 @@ export class AlertsApiRegistry {
     return this.holder !== null
   }
 
+  /**
+   * The registered provider, for server surfaces that validate and
+   * normalize their input themselves.
+   */
+  currentProvider(): AlertsProvider | null {
+    return this.holder?.provider ?? null
+  }
+
   /** Record an alert delta dropped because no provider could take it. */
   countDroppedWhileUnavailable(): void {
     this.droppedWhileUnavailable++

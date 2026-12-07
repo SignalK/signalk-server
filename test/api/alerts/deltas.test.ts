@@ -1,0 +1,465 @@
+import { expect } from 'chai'
+import type {
+  Context,
+  Delta,
+  DeltaInputHandler,
+  Path,
+  SourceRef,
+  Timestamp
+} from '@signalk/server-api'
+import { AlertLimitReachedError } from '@signalk/server-api'
+import {
+  AlertDeltas,
+  MAX_SUPPRESSED_REPORTS,
+  type AlertDeltasApplication
+} from '../../../src/api/alerts/deltas'
+import { AlertsApiRegistry } from '../../../src/api/alerts/registry'
+import {
+  alertFixture,
+  fakeProvider,
+  type FakeProvider
+} from './helpers/fakeProvider'
+
+/** What the server rewrites `vessels.self` to before the delta chain runs. */
+const SELF_CONTEXT = 'vessels.urn:mrn:signalk:uuid:test-self'
+const AIS_CONTEXT = 'vessels.urn:mrn:imo:mmsi:200000000'
+const PROVIDER_PLUGIN = 'provider-plugin'
+const NEVER_MS = 1_000_000
+
+/** Records what reaches the server and runs the delta input chain. */
+class FakeHub implements AlertDeltasApplication {
+  selfContext = SELF_CONTEXT
+  readonly handlers: DeltaInputHandler[] = []
+  readonly published: Array<{ id: string; delta: Delta }> = []
+
+  registerDeltaInputHandler(handler: DeltaInputHandler): () => void {
+    this.handlers.push(handler)
+    return () => {
+      this.handlers.splice(this.handlers.indexOf(handler), 1)
+    }
+  }
+
+  handleMessage(id: string, delta: Partial<Delta>): void {
+    this.published.push({ id, delta: delta as Delta })
+  }
+
+  /** Run a delta through the input chain; returns what came out the end. */
+  ingest(delta: Delta): Delta[] {
+    const passed: Delta[] = []
+    const run = (index: number, current: Delta): void => {
+      const handler = this.handlers[index]
+      if (!handler) {
+        passed.push(current)
+        return
+      }
+      handler(current, (next) => run(index + 1, next))
+    }
+    run(0, delta)
+    return passed
+  }
+}
+
+function deltaWith(
+  path: string,
+  value: unknown,
+  $source = 'n2k-1' as SourceRef,
+  context: string = SELF_CONTEXT
+): Delta {
+  return {
+    context: context as Context,
+    updates: [
+      {
+        $source,
+        timestamp: '2026-09-01T12:00:00.000Z' as Timestamp,
+        values: [{ path: path as Path, value: value as never }]
+      }
+    ]
+  } as Delta
+}
+
+async function captureConsole<T>(
+  run: () => Promise<T> | T
+): Promise<{ result: T; errors: unknown[][]; warnings: unknown[][] }> {
+  const errors: unknown[][] = []
+  const warnings: unknown[][] = []
+  const originalError = console.error
+  const originalWarn = console.warn
+  console.error = (...args: unknown[]) => errors.push(args)
+  console.warn = (...args: unknown[]) => warnings.push(args)
+  try {
+    const result = await run()
+    return { result, errors, warnings }
+  } finally {
+    console.error = originalError
+    console.warn = originalWarn
+  }
+}
+
+describe('alerts deltas', () => {
+  let hub: FakeHub
+  let registry: AlertsApiRegistry
+  let deltas: AlertDeltas
+  let provider: FakeProvider
+
+  beforeEach(() => {
+    hub = new FakeHub()
+    registry = new AlertsApiRegistry(hub, NEVER_MS)
+    provider = fakeProvider()
+    registry.register(PROVIDER_PLUGIN, provider)
+    deltas = new AlertDeltas(hub, registry)
+    deltas.start()
+  })
+
+  afterEach(async () => {
+    await deltas.stop()
+    registry.stop()
+  })
+
+  /** Ingest and wait for the provider calls the ingest handed off. */
+  async function ingest(delta: Delta): Promise<Delta[]> {
+    const passed = hub.ingest(delta)
+    await deltas.settled()
+    return passed
+  }
+
+  describe('ingress', () => {
+    it('raises an alert from a device delta, acting as its $source', async () => {
+      await ingest(
+        deltaWith('alerts.propulsion.port.oilPressureLow', {
+          priority: 'alarm',
+          message: 'Oil pressure low'
+        })
+      )
+
+      const [call] = provider.callsTo('raise')
+      expect(call.args).to.deep.equal([
+        {
+          path: 'propulsion.port.oilPressureLow',
+          priority: 'alarm',
+          message: 'Oil pressure low',
+          context: SELF_CONTEXT
+        },
+        { $source: 'n2k-1' }
+      ])
+    })
+
+    it('keeps the context of an alert on another vessel', async () => {
+      await ingest(
+        deltaWith(
+          'alerts.collision.risk',
+          { priority: 'warning', message: 'CPA' },
+          'ais.1' as SourceRef,
+          AIS_CONTEXT
+        )
+      )
+
+      const [call] = provider.callsTo('raise')
+      expect((call.args[0] as { context: string }).context).to.equal(
+        AIS_CONTEXT
+      )
+    })
+
+    it('clears the condition of the alert on the path for a null value', async () => {
+      await ingest(
+        deltaWith('alerts.engine.overheat', null, 'n2k-2' as SourceRef)
+      )
+
+      expect(provider.callsTo('getByPath')[0].args).to.deep.equal([
+        'engine.overheat',
+        SELF_CONTEXT
+      ])
+      const [clear] = provider.callsTo('clearCondition')
+      expect(clear.args).to.deep.equal(['alert-1', { $source: 'n2k-2' }])
+      expect(provider.callsTo('raise')).to.have.lengthOf(0)
+    })
+
+    it('takes only the descriptive fields of a value', async () => {
+      await ingest(
+        deltaWith('alerts.engine.overheat', {
+          id: 'forged',
+          state: 'acknowledged',
+          acknowledgedBy: 'nobody',
+          priority: 'alarm',
+          message: 'Hot',
+          group: 'engine',
+          latching: true,
+          references: ['propulsion.port.temperature'],
+          data: { celsius: 110 }
+        })
+      )
+
+      const [call] = provider.callsTo('raise')
+      expect(call.args[0]).to.deep.equal({
+        path: 'engine.overheat',
+        priority: 'alarm',
+        message: 'Hot',
+        context: SELF_CONTEXT,
+        group: 'engine',
+        latching: true,
+        references: ['propulsion.port.temperature'],
+        data: { celsius: 110 }
+      })
+    })
+
+    it('drops wrong-typed optional fields and still raises', async () => {
+      await ingest(
+        deltaWith('alerts.engine.overheat', {
+          priority: 'alarm',
+          message: 'Hot',
+          group: 7,
+          latching: 'yes',
+          references: ['ok.path', 'not a path'],
+          data: ['not', 'a', 'record']
+        })
+      )
+
+      const [call] = provider.callsTo('raise')
+      expect(call.args[0]).to.deep.equal({
+        path: 'engine.overheat',
+        priority: 'alarm',
+        message: 'Hot',
+        context: SELF_CONTEXT
+      })
+    })
+
+    it('never lets an alerts value reach the model unmanaged', async () => {
+      const passed = await ingest(
+        deltaWith('alerts.engine.overheat', {
+          priority: 'alarm',
+          message: 'Hot'
+        })
+      )
+
+      expect(passed).to.have.lengthOf(0)
+    })
+
+    it('leaves a delta that carries no alert value alone', () => {
+      const delta = deltaWith('navigation.speedOverGround', 4.2)
+
+      const passed = hub.ingest(delta)
+
+      expect(passed).to.have.lengthOf(1)
+      expect(passed[0]).to.equal(delta)
+    })
+
+    it('passes a path that merely starts with the word alerts', () => {
+      const delta = deltaWith('alertsHistory.count', 3)
+
+      expect(hub.ingest(delta)[0]).to.equal(delta)
+    })
+
+    it('keeps the non-alert values of a mixed delta', async () => {
+      const delta = deltaWith('navigation.speedOverGround', 4.2)
+      ;(delta.updates[0] as { values: unknown[] }).values.push({
+        path: 'alerts.engine.overheat' as Path,
+        value: { priority: 'alarm', message: 'Hot' } as never
+      })
+
+      const passed = await ingest(delta)
+
+      expect(passed).to.have.lengthOf(1)
+      const values = (
+        passed[0].updates[0] as { values: Array<{ path: string }> }
+      ).values
+      expect(values.map((v) => v.path)).to.deep.equal([
+        'navigation.speedOverGround'
+      ])
+      expect(provider.callsTo('raise')).to.have.lengthOf(1)
+    })
+
+    it('keeps meta on an update whose values are all alert paths', async () => {
+      const passed = await ingest({
+        context: SELF_CONTEXT as Context,
+        updates: [
+          {
+            $source: 'n2k-1' as SourceRef,
+            timestamp: '2026-09-01T12:00:00.000Z' as Timestamp,
+            values: [
+              {
+                path: 'alerts.tank.low' as Path,
+                value: { priority: 'caution', message: 'Low' } as never
+              }
+            ],
+            meta: [
+              {
+                path: 'tanks.fuel.0.currentLevel' as Path,
+                value: { units: 'ratio' }
+              }
+            ]
+          }
+        ]
+      } as Delta)
+
+      expect(passed).to.have.lengthOf(1)
+      const update = passed[0].updates[0] as {
+        values?: unknown
+        meta?: unknown[]
+      }
+      expect(update.values).to.equal(undefined)
+      expect(update.meta).to.have.lengthOf(1)
+    })
+
+    it('drops and counts a value when no provider is registered', async () => {
+      registry.unregister(PROVIDER_PLUGIN)
+
+      const passed = await ingest(
+        deltaWith('alerts.engine.overheat', {
+          priority: 'alarm',
+          message: 'Hot'
+        })
+      )
+      await ingest(deltaWith('alerts.engine.overheat', null))
+
+      expect(passed).to.have.lengthOf(0)
+      expect(registry.status().droppedWhileUnavailable).to.equal(2)
+      expect(provider.calls).to.have.lengthOf(0)
+    })
+
+    it('applies a raise and a clear on one path in the order they arrived', async () => {
+      const order: string[] = []
+      provider.raise = async (request) => {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        order.push('raise')
+        return alertFixture({ path: request.path })
+      }
+      provider.clearCondition = async () => {
+        order.push('clear')
+        return {
+          alert: alertFixture(),
+          cleared: true,
+          previousState: 'unacknowledged'
+        }
+      }
+
+      hub.ingest(
+        deltaWith('alerts.engine.overheat', {
+          priority: 'alarm',
+          message: 'Hot'
+        })
+      )
+      hub.ingest(deltaWith('alerts.engine.overheat', null))
+      await deltas.settled()
+
+      expect(order).to.deep.equal(['raise', 'clear'])
+    })
+
+    it('reports a provider refusal once per source and path', async () => {
+      provider.raise = async () => {
+        throw new AlertLimitReachedError(1)
+      }
+      const value = { priority: 'alarm', message: 'Hot' }
+
+      const { warnings, errors } = await captureConsole(async () => {
+        await ingest(deltaWith('alerts.engine.overheat', value))
+        await ingest(deltaWith('alerts.engine.overheat', value))
+      })
+
+      expect(errors).to.have.lengthOf(0)
+      expect(warnings).to.have.lengthOf(1)
+    })
+
+    it('drops a value whose path is not usable', async () => {
+      const { result: passed, warnings } = await captureConsole(() =>
+        ingest(
+          deltaWith('alerts.engine..overheat', {
+            priority: 'alarm',
+            message: 'Hot'
+          })
+        )
+      )
+
+      expect(passed).to.have.lengthOf(0)
+      expect(warnings).to.have.lengthOf(1)
+      expect(provider.calls).to.have.lengthOf(0)
+    })
+
+    it('drops a value whose path reaches an object prototype', async () => {
+      const { warnings } = await captureConsole(() =>
+        ingest(
+          deltaWith('alerts.engine.constructor', {
+            priority: 'alarm',
+            message: 'Hot'
+          })
+        )
+      )
+
+      expect(warnings).to.have.lengthOf(1)
+      expect(provider.calls).to.have.lengthOf(0)
+    })
+
+    it('takes the bare alerts path out of the chain rather than passing it on', async () => {
+      const { result: passed, warnings } = await captureConsole(() =>
+        ingest(deltaWith('alerts', { priority: 'alarm' }))
+      )
+
+      expect(passed).to.have.lengthOf(0)
+      expect(warnings).to.have.lengthOf(1)
+      expect(provider.calls).to.have.lengthOf(0)
+    })
+
+    it('drops a value whose description is oversized', async () => {
+      const { warnings } = await captureConsole(async () => {
+        await ingest(
+          deltaWith('alerts.engine.overheat', {
+            priority: 'alarm',
+            message: 'x'.repeat(1001)
+          })
+        )
+        await ingest(
+          deltaWith('alerts.engine.fire', {
+            priority: 'alarm',
+            message: 'Fire',
+            data: { blob: 'x'.repeat(5000) }
+          })
+        )
+      })
+
+      expect(warnings).to.have.lengthOf(2)
+      expect(provider.callsTo('raise')).to.have.lengthOf(0)
+    })
+
+    it('drops a value that does not describe an alert', async () => {
+      await captureConsole(async () => {
+        await ingest(deltaWith('alerts.engine.overheat', { message: 'Hot' }))
+        await ingest(deltaWith('alerts.engine.overheat', 'just a string'))
+        await ingest(
+          deltaWith('alerts.engine.overheat', {
+            priority: 'panic',
+            message: 'Hot'
+          })
+        )
+      })
+
+      expect(provider.callsTo('raise')).to.have.lengthOf(0)
+    })
+
+    it('forgets its oldest suppressed report rather than growing without limit', async () => {
+      const unusable = { notADescription: true }
+      const firstPath = 'alerts.probe.p0'
+
+      const { warnings } = await captureConsole(async () => {
+        for (let i = 0; i <= MAX_SUPPRESSED_REPORTS; i++) {
+          hub.ingest(deltaWith(`alerts.probe.p${String(i)}`, unusable))
+        }
+        await deltas.settled()
+      })
+      expect(warnings).to.have.lengthOf(MAX_SUPPRESSED_REPORTS + 1)
+
+      // The first path's key was evicted to make room, so its source is heard
+      // from once more instead of being suppressed for the life of the process.
+      const { warnings: again } = await captureConsole(() =>
+        ingest(deltaWith(firstPath, unusable))
+      )
+      expect(again).to.have.lengthOf(1)
+    })
+
+    it('leaves the chain once stopped, and joins it once per start', async () => {
+      await deltas.stop()
+      expect(hub.handlers).to.have.lengthOf(0)
+
+      deltas = new AlertDeltas(hub, registry)
+      deltas.start()
+      expect(hub.handlers).to.have.lengthOf(1)
+    })
+  })
+})

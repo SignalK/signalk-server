@@ -46,6 +46,7 @@ import { startApis } from './api'
 import type { CourseApi } from './api/course'
 import type { HistoryApiHttpRegistry } from './api/history'
 import type { AlertsApiRegistry } from './api/alerts/registry'
+import type { AlertDeltas } from './api/alerts/deltas'
 import { ServerApp, SignalKMessageHub, WithConfig } from './app'
 import { ConfigApp, load, sendBaseDeltas } from './config/config'
 import { createDebug } from './debug'
@@ -936,6 +937,9 @@ class Server {
       ;(
         this.app as { alertsApiRegistry?: AlertsApiRegistry }
       ).alertsApiRegistry?.stop()
+      // The delta chains outlive a reload, and the next start registers a
+      // fresh ingress handler on them.
+      await (this.app as { alertDeltas?: AlertDeltas }).alertDeltas?.stop()
 
       if (this.pendingSourceRefMigrations) {
         for (const handle of this.pendingSourceRefMigrations) {
