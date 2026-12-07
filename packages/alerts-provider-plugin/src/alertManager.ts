@@ -320,16 +320,21 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
    * every raise counts as the source's heartbeat.
    */
   async raise(request: RaiseAlertRequest, actor: AlertActor): Promise<Alert> {
-    const alert = await this.applyRaise(
+    const applied = this.applyRaise(
       { ...request, $source: actor.$source },
       actor
     )
-    // A clear can land while the raise awaits its write, and a liveness timer
-    // armed for an alert whose condition has gone would mark it stale.
-    if (this.alerts.get(alert.id)?.condition) {
-      this.armLivenessTimer(alert.id)
+    // applyRaise updates the registry before its first await. Arming here
+    // rather than after the write keeps the previous window from marking the
+    // alert stale while that write is in flight; a clear that lands meanwhile
+    // cancels the timer itself.
+    const alertId = this.alertIndex.get(
+      this.getIndexKey(request.path, request.context)
+    )
+    if (alertId && this.alerts.get(alertId)?.condition) {
+      this.armLivenessTimer(alertId)
     }
-    return alert
+    return applied
   }
 
   private async applyRaise(

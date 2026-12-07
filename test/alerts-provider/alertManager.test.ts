@@ -1427,6 +1427,34 @@ describe('AlertManager', () => {
       expect(store.getStoredAlert(alert.id)?.stale).to.equal(false)
     })
 
+    it('restarts the liveness window when a repeat is applied, not when its write lands', async () => {
+      const store = new GatedAlertStore()
+      manager.stop()
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      const timeoutMs = defaultConfig.sourceTimeoutSeconds * 1000
+      const alert = await manager.raise(...raiseArgs())
+
+      fakeTimers.advanceTime(timeoutMs - 1)
+      const release = store.hold()
+      const repeated = manager.raise(...raiseArgs({ message: 'Moved on' }))
+      try {
+        // The first window ends while the repeat's write is still in flight.
+        fakeTimers.advanceTime(1)
+        await Promise.resolve()
+        expect(manager.get(alert.id)?.stale).to.equal(false)
+      } finally {
+        release()
+      }
+      await repeated
+
+      expect(manager.get(alert.id)?.stale).to.equal(false)
+    })
+
     it('reports the last heartbeat, not the last change, when it goes stale', async () => {
       const store = new MockAlertStore()
       manager.stop()
