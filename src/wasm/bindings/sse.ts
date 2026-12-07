@@ -139,8 +139,9 @@ export function formatSseEvent(event: string, data: string): string {
 /**
  * Send an event to every subscriber of the plugin's channel.
  * Returns the number of clients it was written to, or -1 if the event
- * name would break the stream framing or the event alone exceeds the
- * per-client output limit.
+ * name would break the stream framing. A channel without clients returns
+ * 0 before the size is checked; on one with clients, an event that alone
+ * exceeds the per-client output limit returns -1.
  */
 export function sendSseEvent(
   pluginId: string,
