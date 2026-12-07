@@ -291,7 +291,9 @@ export class AlertDeltas {
           values: [
             {
               path,
-              value: alert as unknown as Value
+              // The model writes into the values it holds: the value at a
+              // path's child `value` lands inside this one.
+              value: structuredClone(alert) as unknown as Value
             }
           ]
         }

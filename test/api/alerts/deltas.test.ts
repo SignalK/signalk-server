@@ -216,7 +216,7 @@ describe('alerts deltas', () => {
         const value = (delta as Delta).updates[0] as {
           values: { value: Alert }[]
         }
-        if (value.values[0].value === resolved) {
+        if (value.values[0].value.state === 'normal') {
           registry.providerUpdate(PROVIDER_PLUGIN, replacement)
         }
       }
@@ -1241,5 +1241,21 @@ describe('alerts deltas in the data model', () => {
     const model = await server.selfGetJsonV1('alerts')
     expect(Object.keys(model.engine.overheat)).to.deep.equal(['severe'])
     expect(model.engine.overheat.severe.value.id).to.equal('child')
+  })
+
+  // The model keeps a path's value under a `value` key, so an alert one
+  // level below at `<path>.value` is written into the parent's value.
+  it("leaves the provider's alert intact when a child path collides with its value", () => {
+    const parent = alertFixture({ id: 'parent', path: ACTIVE_PATH as Path })
+    const child = alertFixture({
+      id: 'child',
+      path: `${ACTIVE_PATH}.value` as Path
+    })
+    const held = structuredClone(parent)
+
+    registry.providerUpdate(PROVIDER_PLUGIN, parent)
+    registry.providerUpdate(PROVIDER_PLUGIN, child)
+
+    expect(parent).to.deep.equal(held)
   })
 })
