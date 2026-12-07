@@ -353,8 +353,10 @@ describe('EscalationTimer', () => {
 
       timer.startTimer('alert-1', 'warning')
 
-      fakeTimers.advanceTime(86400 * 1000)
+      fakeTimers.advanceTime(86400 * 1000 - 1)
+      expect(escalationEvents).to.have.lengthOf(0)
 
+      fakeTimers.advanceTime(1)
       expect(escalationEvents).to.have.lengthOf(1)
     })
 
