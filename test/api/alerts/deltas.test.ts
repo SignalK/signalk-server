@@ -825,6 +825,47 @@ describe('alerts deltas', () => {
         expect(hub.events).to.deep.equal([])
       })
 
+      it('publishes a successor set only once its own held values apply', async () => {
+        function blockingProvider(): {
+          provider: FakeProvider
+          release: () => void
+        } {
+          const blocked = fakeProvider()
+          const gate = { release: (): void => {} }
+          blocked.raise = async (...args) => {
+            blocked.calls.push({ method: 'raise', args })
+            await new Promise<void>((resolve) => {
+              gate.release = resolve
+            })
+            return alertFixture()
+          }
+          return {
+            provider: blocked,
+            release: () => gate.release()
+          }
+        }
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        const first = blockingProvider()
+        registry.register(PROVIDER_PLUGIN, first.provider)
+        await new Promise((resolve) => setImmediate(resolve))
+        registry.unregister(PROVIDER_PLUGIN)
+        const second = blockingProvider()
+        hub.ingest(deltaWith('alerts.engine.smoke', raise))
+        await new Promise((resolve) => setImmediate(resolve))
+        registry.register(PROVIDER_PLUGIN, second.provider)
+        await new Promise((resolve) => setImmediate(resolve))
+        first.release()
+        await new Promise((resolve) => setImmediate(resolve))
+
+        try {
+          expect(second.provider.callsTo('list')).to.have.lengthOf(0)
+        } finally {
+          second.release()
+          await deltas.settled()
+        }
+        expect(second.provider.callsTo('list')).to.have.lengthOf(1)
+      })
+
       it('drops and counts a value for a new path once it holds its limit', async () => {
         for (let i = 0; i < MAX_HELD_VALUES; i++) {
           await ingest(deltaWith(`alerts.engine.e${i}`, raise))

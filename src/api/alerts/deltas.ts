@@ -192,9 +192,15 @@ export class AlertDeltas {
     this.held.clear()
     // Only the held values: devices keep sending while the provider takes
     // over, and waiting for every queue to drain could wait indefinitely.
+    // A later handover publishes its own provider's set once its own held
+    // values apply; publishing it from here would come too early.
     const done = Promise.all(applied)
       .then(() => {
-        if (!this.stopped && this.registry.currentProvider()) {
+        if (
+          !this.stopped &&
+          this.handover === done &&
+          this.registry.currentProvider()
+        ) {
           this.publishActiveSet()
         }
       })
