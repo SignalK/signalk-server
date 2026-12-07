@@ -116,8 +116,12 @@ export const AlertPathSchema = Type.String({
 })
 
 export const AlertContextSchema = Type.String({
-  description: 'A Signal K context, such as a vessel.',
+  description:
+    'A Signal K context, such as a vessel: a type and an identity, ' +
+    'separated by a dot.',
   maxLength: MAX_ALERT_CONTEXT_LENGTH,
+  // The data model stores only contexts with an identity segment.
+  pattern: '^[^.]+\\.[^.]+',
   examples: ['vessels.urn:mrn:imo:mmsi:230099999']
 })
 

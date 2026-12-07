@@ -107,13 +107,21 @@ describe('RaiseAlertRequestSchema', () => {
     ]) {
       expect(validRaise({ context }), context).to.equal(true)
     }
-    const context = (length: number) => 'c'.repeat(length)
+    const context = (length: number) =>
+      'vessels.' + 'c'.repeat(length - 'vessels.'.length)
     expect(validRaise({ context: context(MAX_ALERT_CONTEXT_LENGTH) })).to.equal(
       true
     )
     expect(
       validRaise({ context: context(MAX_ALERT_CONTEXT_LENGTH + 1) })
     ).to.equal(false)
+  })
+
+  it('accepts the self alias and refuses a context without an identity', () => {
+    expect(validRaise({ context: 'vessels.self' })).to.equal(true)
+    for (const context of ['foo', 'vessels', 'vessels.', '.self']) {
+      expect(validRaise({ context }), context).to.equal(false)
+    }
   })
 
   it('refuses an unknown priority', () => {
