@@ -940,6 +940,18 @@ describe('AlertManager', () => {
       expect(manager.get(alert.id)).to.be.null
     })
 
+    it('returns the live alert it stores when a stale alert is cleared', async () => {
+      const alert = await manager.raise(...raiseArgs())
+      fakeTimers.advanceTime(defaultConfig.sourceTimeoutSeconds * 1000)
+      expect(manager.get(alert.id)?.stale).to.equal(true)
+
+      const result = await manager.clearCondition(alert.id, sourceActor())
+
+      expect(result.cleared).to.equal(false)
+      expect(result.alert?.stale).to.equal(false)
+      expect(result.alert).to.deep.equal(manager.get(alert.id))
+    })
+
     it('should emit alert-cleared event when removed', async () => {
       const alert = await manager.raise(...raiseArgs())
       await manager.acknowledge(alert.id, {}, operator())

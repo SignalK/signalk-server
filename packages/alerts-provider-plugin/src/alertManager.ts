@@ -847,6 +847,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
 
       this.alerts.set(alertId, updated)
       this.syncEscalationTimer(updated)
+      result.alert = updated
 
       if (changed) {
         const history = [
