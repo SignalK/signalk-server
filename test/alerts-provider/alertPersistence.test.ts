@@ -109,6 +109,21 @@ describe('alerts persistence', () => {
     })
   }
 
+  /**
+   * Restore with the wall clock held at `nowMs`. The fake timers control the
+   * windows once they are armed, but a restore measures what is left of each
+   * against the wall clock, and a restart takes however long it takes.
+   */
+  async function loadAt(manager: AlertManager, nowMs: number): Promise<void> {
+    const realNow = Date.now
+    Date.now = () => nowMs
+    try {
+      await manager.loadFromStore()
+    } finally {
+      Date.now = realNow
+    }
+  }
+
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alerts-persistence-'))
     dbPath = path.join(tempDir, 'alerts.db')
@@ -247,10 +262,10 @@ describe('alerts persistence', () => {
       ...raiseArgs({ path: 'test.alert.silenced' })
     )
     const silenced = await firstManager.silence(raised.id, 60, operator())
-    // Down for 30 of the 60 seconds. The margins around the 30 left absorb
-    // the wall-clock time a restart takes, store worker start included.
+    // Down for 30 of the 60 seconds.
+    const restartedAt = Date.now()
     await afterDowntime(first, silenced, {
-      silencedUntil: new Date(Date.now() + 30_000).toISOString()
+      silencedUntil: new Date(restartedAt + 30_000).toISOString()
     })
 
     firstManager.stop()
@@ -259,17 +274,17 @@ describe('alerts persistence', () => {
     const second = await openStore()
     const timers = new FakeTimerFunctions()
     const secondManager = openManager(second, timers)
-    await secondManager.loadFromStore()
+    await loadAt(secondManager, restartedAt)
 
     expect(timers.getPendingCount()).to.equal(
       RETENTION_TIMERS + LIVENESS_TIMER + 1
     )
     expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(true)
 
-    timers.advanceTime(20_000)
+    timers.advanceTime(30_000 - 1)
     expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(true)
 
-    timers.advanceTime(12_000)
+    timers.advanceTime(1)
     expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(false)
   })
 
@@ -285,8 +300,9 @@ describe('alerts persistence', () => {
       })
     )
     // Down for 250 of the 300 second escalation window.
+    const restartedAt = Date.now()
     await afterDowntime(first, raised, {
-      stateChangedAt: new Date(Date.now() - 250_000).toISOString()
+      stateChangedAt: new Date(restartedAt - 250_000).toISOString()
     })
 
     firstManager.stop()
@@ -295,18 +311,18 @@ describe('alerts persistence', () => {
     const second = await openStore()
     const timers = new FakeTimerFunctions()
     const secondManager = openManager(second, timers)
-    await secondManager.loadFromStore()
+    await loadAt(secondManager, restartedAt)
 
     expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'warning'
     )
 
-    timers.advanceTime(40_000)
+    timers.advanceTime(50_000 - 1)
     expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'warning'
     )
 
-    timers.advanceTime(20_000)
+    timers.advanceTime(1)
     expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'alarm'
     )
@@ -337,7 +353,7 @@ describe('alerts persistence', () => {
     const secondManager = openManager(second, timers)
     const events: AlertEvent[] = []
     secondManager.on('alert', (event: AlertEvent) => events.push(event))
-    await secondManager.loadFromStore()
+    await loadAt(secondManager, Date.parse(raised.stateChangedAt))
 
     expect(
       events.filter((event) => event.type === 'escalated')
@@ -349,12 +365,12 @@ describe('alerts persistence', () => {
       RETENTION_TIMERS + LIVENESS_TIMER + 1
     )
 
-    timers.advanceTime(ESCALATION_TIMEOUT_MS - 5_000)
+    timers.advanceTime(ESCALATION_TIMEOUT_MS - 1)
     expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'warning'
     )
 
-    timers.advanceTime(10_000)
+    timers.advanceTime(1)
     expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'alarm'
     )
