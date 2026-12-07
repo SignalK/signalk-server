@@ -42,8 +42,8 @@ const loggers: Record<string, HourlyLogger> = {}
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
-// Same shape strftime produced for the old %Y-%m-%dT%H pattern, in local time
-// so the hour shown in the admin UI is the hour the boat's clock showed.
+// Local time, so an hour shown in the admin UI is the hour on the boat's clock:
+// 2026-12-06T14
 export const hourOf = (date: Date): string =>
   `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
     date.getHours()
@@ -55,9 +55,7 @@ export const hourOf = (date: Date): string =>
  *
  * The file being written is never read, copied or renamed: rotation closes the
  * only descriptor that can append to it before compression starts, so records
- * cannot arrive after a copy has been taken. Compressing the finished file in
- * place (rather than into a staging copy) keeps that guarantee without any of
- * the late-write handling it used to need.
+ * cannot arrive after a copy has been taken.
  */
 export class HourlyLogger extends Writable {
   private readonly fullLogDir: string
