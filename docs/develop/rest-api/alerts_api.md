@@ -75,7 +75,8 @@ Signal K Server ships with [`@signalk/alerts-provider`](https://www.npmjs.com/pa
 When no provider is registered:
 
 - every REST endpoint except `GET /status` answers 503;
-- `app.alerts` operations that change state reject with `AlertsProviderUnavailableError`, and its read methods report no alerts;
+- every `app.alerts` method throws or rejects with `AlertsProviderUnavailableError`, so a plugin can tell "no provider" from "no alerts";
+- the server emits the `ALERTSPROVIDER` server event, `{ provider: id | null }`, on every registration and unregistration;
 - alert values arriving in deltas are dropped and counted;
 - after a short grace period the server raises the notification `notifications.server.alerts.provider`, and returns it to `normal` once a provider registers.
 
@@ -166,7 +167,7 @@ app.alerts.list({ state: 'unacknowledged' })
 
 Alerts raised this way are attributed to the plugin, and the audit trail records the plugin as the actor of every operation it performs. `list`, `get` and `getByPath` read the same active set the REST API and the deltas carry.
 
-Plugins start in no fixed order, so a raise from a plugin's `start()` can reject with `AlertsProviderUnavailableError` before the provider has registered. Raise again later; the regular repeat does this for a condition that persists. Recognise alerts errors with `isAlertsError` from `@signalk/server-api`, which checks the error's `code`, not with `instanceof`. See {@link @signalk/server-api!AlertsApi | `AlertsApi`} for the full interface.
+Plugins start in no fixed order, so a raise from a plugin's `start()` can reject with `AlertsProviderUnavailableError` before the provider has registered. Listen for the `ALERTSPROVIDER` server event with `app.on('serverevent', …)` and raise again once it names a provider; the regular repeat also does this for a condition that persists. The event's data is an {@link @signalk/server-api!AlertsProviderEventData | `AlertsProviderEventData`}; `ServerAPI` does not declare `on`, so cast the data to that type. A plugin that reconciles its own state against `list()` should do so again on that event, since a provider that restarts may hold a different set. Recognise alerts errors with `isAlertsError` from `@signalk/server-api`, which checks the error's `code`, not with `instanceof`. See {@link @signalk/server-api!AlertsApi | `AlertsApi`} for the full interface.
 
 ## Limits
 

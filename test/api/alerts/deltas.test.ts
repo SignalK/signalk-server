@@ -51,6 +51,10 @@ class FakeHub implements AlertDeltasApplication {
     }
   }
 
+  emit(): boolean {
+    return true
+  }
+
   registerDeltaInputHandler(handler: DeltaInputHandler): () => void {
     this.handlers.push(handler)
     return () => {

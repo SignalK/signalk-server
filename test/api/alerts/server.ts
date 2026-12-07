@@ -1,9 +1,38 @@
 import { expect } from 'chai'
+import WebSocket from 'ws'
 import { startServer } from '../../ts-servertestutilities'
 import { fakeProvider, type FakeProvider } from './helpers/fakeProvider'
 
 const PROVIDER_ID = 'alerts-server-test-provider'
 const BUNDLED_PROVIDER_ID = 'alerts-provider'
+const EVENT_TIMEOUT_MS = 5000
+
+/**
+ * The ALERTSPROVIDER event a client connecting now receives: the server
+ * replays its last event of each type on connect.
+ */
+function replayedProviderEvent(
+  host: string
+): Promise<{ provider: string | null }> {
+  const url =
+    host.replace(/^http/, 'ws').replace(/\/$/, '') +
+    '/signalk/v1/stream?serverevents=all&subscribe=none&sendCachedValues=false'
+  const ws = new WebSocket(url)
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ws.close()
+      reject(new Error('no ALERTSPROVIDER event'))
+    }, EVENT_TIMEOUT_MS)
+    ws.on('message', (raw) => {
+      const message = JSON.parse(raw.toString())
+      if (message.type === 'ALERTSPROVIDER') {
+        clearTimeout(timer)
+        ws.close()
+        resolve(message.data)
+      }
+    })
+  })
+}
 
 /**
  * The alerts routes in a running server: mounted, announced, and reached
@@ -12,6 +41,7 @@ const BUNDLED_PROVIDER_ID = 'alerts-provider'
  */
 describe('alerts API in a running server', () => {
   let stop: () => Promise<unknown>
+  let host: string
   let get: (path: string) => Promise<Response>
   let getFeatures: () => Promise<Response>
   let post: (path: string, body: object) => Promise<Response>
@@ -26,6 +56,7 @@ describe('alerts API in a running server', () => {
     // store opens, which would take the slot these tests manage themselves.
     await server.server.app.stopPlugin(BUNDLED_PROVIDER_ID)
     stop = () => server.stop()
+    host = server.host
     get = server.get
     // Feature discovery sits outside the /api prefix the other helpers use.
     getFeatures = () =>
@@ -55,6 +86,12 @@ describe('alerts API in a running server', () => {
       })
     })
 
+    it('tells a connecting client that no plugin provides alerts', async () => {
+      expect(await replayedProviderEvent(host)).to.deep.equal({
+        provider: null
+      })
+    })
+
     it('answers 503 to the other routes', async () => {
       const reply = await get('/alerts')
 
@@ -73,6 +110,12 @@ describe('alerts API in a running server', () => {
 
     after(() => {
       registry.unregister(PROVIDER_ID)
+    })
+
+    it('tells a client connecting later which plugin provides alerts', async () => {
+      expect(await replayedProviderEvent(host)).to.deep.equal({
+        provider: PROVIDER_ID
+      })
     })
 
     it('hands a JSON body to the provider', async () => {

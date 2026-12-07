@@ -12,6 +12,7 @@ import {
   type AlertPriority,
   type AlertsApi,
   type AlertsProvider,
+  type AlertsProviderEventData,
   type Context,
   type Path,
   type RaiseAlertRequest,
@@ -51,6 +52,9 @@ export const ALERTS_PROVIDER_NOTIFICATION_PATH =
 /** Source label of what the alerts API itself publishes. */
 export const ALERTS_API_SOURCE = 'alertsApi'
 
+/** Server event announcing which plugin provides alerts. */
+export const ALERTS_PROVIDER_EVENT = 'ALERTSPROVIDER'
+
 const SELF_ALIAS = 'vessels.self'
 
 const AlertIdSchema = Type.String({ minLength: 1 })
@@ -60,6 +64,13 @@ const ContextSchema = Type.String()
 export interface AlertsApplication {
   selfContext: string
   handleMessage: SignalKMessageHub['handleMessage']
+  emit(
+    event: 'serverevent',
+    payload: {
+      type: typeof ALERTS_PROVIDER_EVENT
+      data: AlertsProviderEventData
+    }
+  ): unknown
 }
 
 export type AlertUpdateListener = (alert: Alert) => void
@@ -118,6 +129,7 @@ export class AlertsApiRegistry {
     private readonly graceMs: number = ALERTS_PROVIDER_GRACE_MS
   ) {
     this.armGrace()
+    this.emitProviderState()
   }
 
   /**
@@ -141,6 +153,7 @@ export class AlertsApiRegistry {
     for (const listener of this.providerListeners) {
       listener(pluginId)
     }
+    this.emitProviderState()
   }
 
   /** Empty the slot if `pluginId` holds it; otherwise do nothing. */
@@ -154,6 +167,7 @@ export class AlertsApiRegistry {
     for (const listener of this.providerListeners) {
       listener(null)
     }
+    this.emitProviderState()
   }
 
   /**
@@ -288,14 +302,12 @@ export class AlertsApiRegistry {
         if (filter !== undefined) {
           valid(AlertFilterSchema, filter, 'alert filter')
         }
-        return this.holder
-          ? sortForDisplay(this.holder.provider.list(filter))
-          : []
+        return sortForDisplay(provider().list(filter))
       },
 
       get: (alertId: string): Alert | null => {
         valid(AlertIdSchema, alertId, 'alert id')
-        return this.holder ? this.holder.provider.get(alertId) : null
+        return provider().get(alertId)
       },
 
       getByPath: (path: Path, context?: Context): Alert | null => {
@@ -303,12 +315,10 @@ export class AlertsApiRegistry {
         if (context !== undefined) {
           valid(ContextSchema, context, 'context')
         }
-        return this.holder
-          ? this.holder.provider.getByPath(
-              path,
-              canonicalContext(context, selfContext())
-            )
-          : null
+        return provider().getByPath(
+          path,
+          canonicalContext(context, selfContext())
+        )
       },
 
       history: async (
@@ -325,9 +335,7 @@ export class AlertsApiRegistry {
         if (checked.context !== undefined) {
           normalized.context = canonicalContext(checked.context, selfContext())
         }
-        return this.holder
-          ? this.holder.provider.history(normalized)
-          : { entries: [] }
+        return provider().history(normalized)
       }
     }
   }
@@ -342,6 +350,13 @@ export class AlertsApiRegistry {
       throw new AlertsProviderUnavailableError()
     }
     return this.holder.provider
+  }
+
+  private emitProviderState(): void {
+    this.app.emit('serverevent', {
+      type: ALERTS_PROVIDER_EVENT,
+      data: { provider: this.holder?.pluginId ?? null }
+    })
   }
 
   private armGrace(): void {

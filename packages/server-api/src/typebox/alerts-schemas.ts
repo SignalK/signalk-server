@@ -381,6 +381,26 @@ export type HistoryQueryResult = Static<typeof HistoryQueryResultSchema>
 export type AlertsProviderStatus = Static<typeof AlertsProviderStatusSchema>
 export type AlertsStatus = Static<typeof AlertsStatusSchema>
 
+export const AlertsProviderEventDataSchema = Type.Object(
+  {
+    provider: Type.Union([Type.String(), Type.Null()], {
+      description: 'The plugin now providing alerts, or null once none does.'
+    })
+  },
+  { $id: 'AlertsProviderEventData' }
+)
+
+/**
+ * Data of the `ALERTSPROVIDER` server event. Each event is a full snapshot,
+ * because the server replays only the last event of each type to a newly
+ * connected client.
+ *
+ * @category Alerts API
+ */
+export type AlertsProviderEventData = Static<
+  typeof AlertsProviderEventDataSchema
+>
+
 /** Every priority, from the most urgent down. */
 export const ALERT_PRIORITIES: readonly AlertPriority[] = Object.freeze(
   AlertPrioritySchema.anyOf.map((member) => member.const)

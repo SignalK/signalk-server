@@ -47,7 +47,8 @@ describe('alerts OpenAPI document', () => {
     const router = new FakeRouter()
     const registry = new AlertsApiRegistry({
       selfContext: 'vessels.self' as Context,
-      handleMessage: () => {}
+      handleMessage: () => {},
+      emit: () => true
     })
     initAlertsRoutes(router.asRouter(), registry)
     registry.stop()

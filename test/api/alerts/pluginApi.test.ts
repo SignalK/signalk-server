@@ -27,6 +27,11 @@ interface LoadedPlugin {
   app: ServerAPI
 }
 
+interface ServerEvent {
+  type: string
+  data: unknown
+}
+
 interface ProviderStatusEntry {
   id: string
   type: string
@@ -179,6 +184,26 @@ describe('alerts plugin API', function () {
     expect(() => pluginB.app.alertsUpdate(alertFixture())).to.throw(
       `${PLUGIN_B} is not the registered alerts provider`
     )
+  })
+
+  it('lets a plugin watch for the provider through server events', () => {
+    // ServerAPI does not declare the EventEmitter methods every plugin's app
+    // has at runtime; the alerts API docs point plugins at this event.
+    const events = pluginB.app as unknown as {
+      on(event: 'serverevent', listener: (event: ServerEvent) => void): void
+    }
+    const seen: ServerEvent[] = []
+    events.on('serverevent', (event) => {
+      if (event.type === 'ALERTSPROVIDER') seen.push(event)
+    })
+
+    pluginA.app.registerAlertsProvider(fakeProvider())
+    pluginA.app.unregisterAlertsProvider()
+
+    expect(seen.map((event) => event.data)).to.deep.equal([
+      { provider: PLUGIN_A },
+      { provider: null }
+    ])
   })
 
   it('does not hand a plugin the raw registry', () => {

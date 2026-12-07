@@ -3,6 +3,7 @@ import {
   isAlertsError,
   type AlertActor,
   type AlertsApi,
+  type AlertsProviderEventData,
   type Context,
   type Delta,
   type Path,
@@ -43,10 +44,17 @@ interface Notification {
   message: string
 }
 
+interface ServerEvent {
+  type: string
+  data: AlertsProviderEventData
+}
+
 function fakeApp() {
   const notifications: Notification[] = []
+  const serverEvents: ServerEvent[] = []
   const app: AlertsApplication = {
     selfContext: SELF,
+    emit: (_event, payload) => serverEvents.push(payload),
     handleMessage: (id: string, delta: Partial<Delta>) => {
       for (const update of delta.updates ?? []) {
         if (!('values' in update)) continue
@@ -60,7 +68,7 @@ function fakeApp() {
       }
     }
   }
-  return { app, notifications }
+  return { app, notifications, serverEvents }
 }
 
 const delay = (ms: number) =>
@@ -101,11 +109,13 @@ describe('canonicalContext', () => {
 describe('AlertsApiRegistry', () => {
   let registry: AlertsApiRegistry
   let notifications: Notification[]
+  let serverEvents: ServerEvent[]
   let api: AlertsApi
 
   beforeEach(() => {
     const fake = fakeApp()
     notifications = fake.notifications
+    serverEvents = fake.serverEvents
     registry = new AlertsApiRegistry(fake.app, GRACE_MS)
     api = registry.api(() => ACTOR_A)
   })
@@ -207,11 +217,70 @@ describe('AlertsApiRegistry', () => {
       }
     })
 
-    it('reports no alerts and an empty history', async () => {
-      expect(api.list()).to.deep.equal([])
-      expect(api.get('alert-1')).to.equal(null)
-      expect(api.getByPath(RAISE.path)).to.equal(null)
-      expect(await api.history()).to.deep.equal({ entries: [] })
+    it('refuses every read as unavailable rather than reporting no alerts', async () => {
+      const reads: [string, () => unknown][] = [
+        ['list', () => api.list()],
+        ['get', () => api.get('alert-1')],
+        ['getByPath', () => api.getByPath(RAISE.path)]
+      ]
+      for (const [name, read] of reads) {
+        expect(isAlertsError(thrown(read), 'ALERTS_PROVIDER_UNAVAILABLE'), name)
+          .to.be.true
+      }
+      const error = await rejection(api.history())
+      expect(isAlertsError(error, 'ALERTS_PROVIDER_UNAVAILABLE'), 'history').to
+        .be.true
+    })
+
+    it('reads again once a provider registers', () => {
+      registry.register('plugin-a', fakeProvider())
+
+      expect(api.list()).to.have.lengthOf(1)
+    })
+
+    it('validates a read before reporting the provider missing', () => {
+      const error = thrown(() => api.get(''))
+      expect(isAlertsError(error, 'INVALID_ALERT_REQUEST')).to.be.true
+    })
+  })
+
+  describe('provider availability event', () => {
+    const event = (provider: string | null): ServerEvent => ({
+      type: 'ALERTSPROVIDER',
+      data: { provider }
+    })
+
+    it('announces an empty slot when the registry starts', () => {
+      expect(serverEvents).to.deep.equal([event(null)])
+    })
+
+    it('announces the plugin that registers and the slot emptying', () => {
+      registry.register('plugin-a', fakeProvider())
+      registry.unregister('plugin-a')
+
+      expect(serverEvents).to.deep.equal([
+        event(null),
+        event('plugin-a'),
+        event(null)
+      ])
+    })
+
+    it('announces again when the holder replaces its provider', () => {
+      registry.register('plugin-a', fakeProvider())
+      registry.register('plugin-a', fakeProvider())
+
+      expect(serverEvents.slice(1)).to.deep.equal([
+        event('plugin-a'),
+        event('plugin-a')
+      ])
+    })
+
+    it('stays silent when the slot does not change hands', () => {
+      registry.register('plugin-a', fakeProvider())
+      expect(() => registry.register('plugin-b', fakeProvider())).to.throw()
+      registry.unregister('plugin-b')
+
+      expect(serverEvents.slice(1)).to.deep.equal([event('plugin-a')])
     })
   })
 

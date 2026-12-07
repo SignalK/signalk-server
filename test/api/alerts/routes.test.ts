@@ -92,7 +92,7 @@ describe('alerts REST routes', () => {
   beforeEach(() => {
     router = new FakeRouter()
     registry = new AlertsApiRegistry(
-      { selfContext: SELF, handleMessage: () => {} },
+      { selfContext: SELF, handleMessage: () => {}, emit: () => true },
       GRACE_MS
     )
     initAlertsRoutes(router.asRouter(), registry)

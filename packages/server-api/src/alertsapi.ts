@@ -17,6 +17,7 @@ export type {
   AlertHistoryQuery,
   AlertPriority,
   AlertState,
+  AlertsProviderEventData,
   HistoryEventType as AlertHistoryEventType,
   RaiseAlertRequest,
   TransitionResult,
@@ -50,9 +51,30 @@ export type AcknowledgeAlertOptions = AcknowledgeAlertRequest
  * already has one updates that alert rather than creating a second.
  *
  * The lifecycle runs in an alerts provider plugin. While none is registered,
- * every operation that changes state rejects with
- * {@link AlertsProviderUnavailableError}, and the read methods report no
- * alerts.
+ * every method throws or rejects with {@link AlertsProviderUnavailableError},
+ * so "no provider" is never mistaken for "no alerts".
+ *
+ * Plugins start in no fixed order. A plugin that reads alerts at startup and
+ * gets {@link AlertsProviderUnavailableError} waits for the provider by
+ * listening for the `ALERTSPROVIDER` server event, whose data is an
+ * {@link AlertsProviderEventData}. The app object a plugin receives has
+ * `on` at runtime, but `ServerAPI` does not declare it, so the event arrives
+ * untyped and its data needs the cast shown here:
+ *
+ * ```typescript
+ * import type { AlertsProviderEventData } from '@signalk/server-api'
+ *
+ * app.on('serverevent', (event: { type: string; data: unknown }) => {
+ *   if (event.type !== 'ALERTSPROVIDER') return
+ *   const { provider } = event.data as AlertsProviderEventData
+ *   if (provider !== null) {
+ *     showAlerts(app.alerts.list())
+ *   }
+ * })
+ * ```
+ *
+ * The server sends the same event to WebSocket clients that connect with
+ * `serverevents=all`, starting with the current state.
  *
  * @category Alerts API
  */
@@ -123,16 +145,32 @@ export interface AlertsApi {
    * The active alerts, optionally filtered, in the order an operator reads
    * them: emergencies first, then unacknowledged, most urgent and most
    * recent first.
+   *
+   * @throws {AlertsProviderUnavailableError} while no provider is
+   * registered.
    */
   list(filter?: AlertFilter): Alert[]
 
-  /** One active alert, or null. */
+  /**
+   * One active alert, or null.
+   *
+   * @throws {AlertsProviderUnavailableError} while no provider is
+   * registered.
+   */
   get(alertId: string): Alert | null
 
-  /** The active alert on a path, or null. */
+  /**
+   * The active alert on a path, or null.
+   *
+   * @throws {AlertsProviderUnavailableError} while no provider is
+   * registered.
+   */
   getByPath(path: Path, context?: Context): Alert | null
 
-  /** The audit trail, newest first. */
+  /**
+   * The audit trail, newest first. Rejects with
+   * {@link AlertsProviderUnavailableError} while no provider is registered.
+   */
   history(query?: AlertHistoryQuery): Promise<AlertHistoryPage>
 }
 
