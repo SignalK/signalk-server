@@ -25,21 +25,34 @@ Switching providers does not migrate the active set. Each provider keeps its own
 
 A provider plugin implements the {@link @signalk/server-api!AlertsProvider | `AlertsProvider`} interface and registers it with {@link @signalk/server-api!ServerAPI.registerAlertsProvider | `registerAlertsProvider`}.
 
-Register only once the active set is restored. Until a provider registers, the server refuses alert operations and holds the last alert delta value of each path, for a bounded number of paths. On registration it first hands the held values to the provider as `raise` and `clearCondition` calls, then reads the active set with `list()` and publishes it, so restored alerts reach clients without the provider announcing them.
+Register only once the active set is restored. Until a provider registers, the server refuses alert operations and holds the last alert delta value of each path, for a bounded number of paths. On registration it first hands the held values to the provider as `raise` and `clearCondition` calls, then reads the active set with `list()` and publishes it, so restored alerts reach clients without the provider announcing them. Only then does it emit the `ALERTSPROVIDER` server event naming the provider, always after `registerAlertsProvider` has returned, so a plugin that raises or reconciles on that event reaches a provider that can publish and reads the set the handover left.
+
+The server does not wait for `start()` to finish, and stopping a plugin unregisters its provider before calling `stop()`. A provider that registers after an asynchronous restore must therefore check that no stop came while it was restoring, or it registers for a plugin that has already stopped and holds the slot until the server restarts.
 
 ```typescript
 import type { Plugin, ServerAPI } from '@signalk/server-api'
 
 module.exports = function (app: ServerAPI): Plugin {
+  // Moved on by every start and stop, so a start still restoring can tell
+  // that the plugin stopped meanwhile.
+  let generation = 0
+  let registered: MyAlertsProvider | undefined
+
   return {
     id: 'my-alerts-provider',
     name: 'My alerts provider',
     schema: () => ({}),
     start: async () => {
+      const startedAs = ++generation
       const provider = new MyAlertsProvider(app)
       await provider.restore()
+      if (startedAs !== generation) {
+        await provider.close()
+        return
+      }
       try {
         app.registerAlertsProvider(provider)
+        registered = provider
       } catch {
         // Another plugin holds the slot; the server shows its error as this
         // plugin's status.
@@ -47,7 +60,10 @@ module.exports = function (app: ServerAPI): Plugin {
       }
     },
     stop: async () => {
-      // close the store; the server unregisters the provider itself
+      // The server unregisters the provider itself.
+      generation++
+      await registered?.close()
+      registered = undefined
     }
   }
 }
