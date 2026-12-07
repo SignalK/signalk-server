@@ -3,6 +3,7 @@ import { startServer } from '../../ts-servertestutilities'
 import { fakeProvider, type FakeProvider } from './helpers/fakeProvider'
 
 const PROVIDER_ID = 'alerts-server-test-provider'
+const BUNDLED_PROVIDER_ID = 'alerts-provider'
 
 /**
  * The alerts routes in a running server: mounted, announced, and reached
@@ -21,6 +22,9 @@ describe('alerts API in a running server', () => {
 
   before(async function () {
     const server = await startServer()
+    // The bundled provider is enabled by default and registers once its
+    // store opens, which would take the slot these tests manage themselves.
+    await server.server.app.stopPlugin(BUNDLED_PROVIDER_ID)
     stop = () => server.stop()
     get = server.get
     // Feature discovery sits outside the /api prefix the other helpers use.

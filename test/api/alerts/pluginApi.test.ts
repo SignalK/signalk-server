@@ -18,6 +18,7 @@ const Server = require('../../../dist/')
 const CONFIG_DIR = path.join(__dirname, '..', '..', 'plugin-test-config')
 const PLUGIN_A = 'alerts-provider-a'
 const PLUGIN_B = 'alerts-provider-b'
+const BUNDLED_PROVIDER = 'alerts-provider'
 const configFile = (pluginId: string) =>
   path.join(CONFIG_DIR, 'plugin-config-data', `${pluginId}.json`)
 
@@ -101,6 +102,9 @@ describe('alerts plugin API', function () {
     const port = await freeport()
     server = new Server({ config: { settings: { port } } })
     await server.start()
+    // The bundled provider is enabled by default and registers once its
+    // store opens, racing the fixtures for the slot.
+    await server.app.stopPlugin(BUNDLED_PROVIDER)
     const find = (id: string) => {
       const plugin = server.app.plugins.find((p) => p.id === id)
       expect(plugin, `${id} should be loaded`).to.not.equal(undefined)
