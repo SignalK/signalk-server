@@ -184,6 +184,10 @@ describe('AlertStore', () => {
 
       expect(warnings.join('\n')).to.include(dbPath)
       expect(warnings.join('\n')).to.include('auto-vacuum')
+      // The way to reclaim the space keeps the alerts; an empty store would
+      // lose the active set, latched alerts included.
+      expect(warnings.join('\n')).to.include('VACUUM')
+      expect(warnings.join('\n')).not.to.include('aside')
       await store.commit(write(storedAlert({ id: 'still-writable' })))
       expect((await store.getAll()).map((alert) => alert.id)).to.deep.equal([
         'still-writable'

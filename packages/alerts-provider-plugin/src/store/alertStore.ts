@@ -175,7 +175,9 @@ export class AlertStore implements IAlertStore {
         console.warn(
           `The alerts database at ${this.dbPath} was created without incremental ` +
             `auto-vacuum. Alerts remain durable; the file will not shrink when ` +
-            `history is pruned. Move it aside and restart to reclaim the space.`
+            `history is pruned. To reclaim the space, stop the server and run ` +
+            `"PRAGMA auto_vacuum = INCREMENTAL; VACUUM;" on the file with ` +
+            `sqlite3; this keeps its alerts and history.`
         )
       }
 
