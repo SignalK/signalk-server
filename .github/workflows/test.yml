@@ -41,6 +41,11 @@ jobs:
         run: |
           npm run test
 
+      - name: alerts-provider-plugin
+        working-directory: ./packages/alerts-provider-plugin
+        run: |
+          npm run test
+
       - name: demo director plugin
         working-directory: ./fly_io/demo_signalk_org/demo-director
         run: |

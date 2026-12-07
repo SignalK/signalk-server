@@ -78,6 +78,7 @@
   ],
   "dependencies": {
     "@assemblyscript/loader": "^0.28.19",
+    "@signalk/alerts-provider": "^1.0.0",
     "@signalk/course-provider": "^1.5.1",
     "@signalk/mdns": "^2.0.1",
     "@signalk/n2k-signalk": "^4.7.0",
