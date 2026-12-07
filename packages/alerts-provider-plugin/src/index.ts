@@ -14,7 +14,7 @@ import type {
 } from '@signalk/server-api'
 import { AlertManager } from './alertManager'
 import { AlertsProviderConfigSchema, parseConfig } from './config'
-import { AlertStore } from './store/alertStore'
+import { WorkerAlertStore } from './store/workerAlertStore'
 import type { IAlertStore } from './types'
 
 const DATABASE_FILE = 'alerts.db'
@@ -27,12 +27,12 @@ export type AlertsProviderApp = AlertsProviderRegistry &
 export type OpenStore = (dbPath: string) => Promise<IAlertStore>
 
 /**
- * Open the SQLite store. `node:sqlite` is loaded here rather than when the
- * plugin is, so a Node without it fails this plugin's start with the version
- * it needs instead of failing to load it at all.
+ * Open the SQLite store in its worker. `node:sqlite` is loaded there rather
+ * than when the plugin is, so a Node without it fails this plugin's start with
+ * the version it needs instead of failing to load it at all.
  */
 async function openSqliteStore(dbPath: string): Promise<IAlertStore> {
-  const store = new AlertStore(dbPath)
+  const store = new WorkerAlertStore(dbPath)
   await store.initialize()
   return store
 }

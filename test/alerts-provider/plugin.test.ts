@@ -9,6 +9,7 @@ import alertsProviderPlugin, {
 } from '../../packages/alerts-provider-plugin/src/index'
 import { AlertsProviderConfigSchema } from '../../packages/alerts-provider-plugin/src/config'
 import { AlertStore } from '../../packages/alerts-provider-plugin/src/store/alertStore'
+import { WorkerAlertStore } from '../../packages/alerts-provider-plugin/src/store/workerAlertStore'
 import type { IAlertStore } from '../../packages/alerts-provider-plugin/src/types'
 import {
   captureConsole,
@@ -74,19 +75,16 @@ function fakeServer(dataDir: string): FakeServer {
   return { app, recorded, settled }
 }
 
-/** Swap `process.getBuiltinModule` for the duration of `run`. */
-async function withoutSqlite(run: () => Promise<void>): Promise<void> {
-  const host = process as { getBuiltinModule?: typeof process.getBuiltinModule }
-  const original = process.getBuiltinModule
-  host.getBuiltinModule = ((id: string) =>
-    id === 'node:sqlite'
-      ? undefined
-      : original.call(process, id)) as typeof process.getBuiltinModule
-  try {
-    await run()
-  } finally {
-    host.getBuiltinModule = original
-  }
+/**
+ * Open the worker store on a Node whose worker has no node:sqlite, as an older
+ * or flagged build would have.
+ */
+const openWithoutSqlite: OpenStore = async (dbPath) => {
+  const store = new WorkerAlertStore(dbPath, {
+    execArgv: ['--no-experimental-sqlite']
+  })
+  await store.initialize()
+  return store
 }
 
 /** A store that records whether it was closed. */
@@ -190,10 +188,8 @@ describe('alerts provider plugin', () => {
   it('reports the Node requirement and does not register without node:sqlite', async () => {
     const server = fakeServer(dataDir)
 
-    await withoutSqlite(async () => {
-      startPlugin(server)
-      await server.settled
-    })
+    startPlugin(server, {}, openWithoutSqlite)
+    await server.settled
 
     expect(server.recorded.registered).to.deep.equal([])
     expect(server.recorded.errors).to.have.lengthOf(1)

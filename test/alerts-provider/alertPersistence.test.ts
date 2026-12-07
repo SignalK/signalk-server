@@ -3,7 +3,7 @@
  *
  * Every other alerts suite exercises one side of the seam: the manager tests
  * run on an in-memory double, and the store tests run without a manager. These
- * wire a real AlertStore on a temp file to a real AlertManager and restart the
+ * wire the worker-owned store on a temp file to a real AlertManager and restart the
  * pair, which is the only way to see whether what one wrote is what the other
  * reads back.
  */
@@ -20,7 +20,7 @@ import {
   parseConfig,
   type AlertManagerConfig
 } from '../../packages/alerts-provider-plugin/src/config'
-import { AlertStore } from '../../packages/alerts-provider-plugin/src/store/alertStore'
+import { WorkerAlertStore } from '../../packages/alerts-provider-plugin/src/store/workerAlertStore'
 import type { Alert } from '@signalk/server-api'
 import { FakeTimerFunctions } from './helpers/fakeTimerFunctions'
 import {
@@ -59,7 +59,7 @@ function settle(): Promise<void> {
 describe('alerts persistence', () => {
   let tempDir: string
   let dbPath: string
-  let stores: AlertStore[]
+  let stores: WorkerAlertStore[]
   let managers: AlertManager[]
 
   const config: AlertManagerConfig = parseConfig({
@@ -69,15 +69,15 @@ describe('alerts persistence', () => {
     }
   })
 
-  async function openStore(): Promise<AlertStore> {
-    const store = new AlertStore(dbPath)
+  async function openStore(): Promise<WorkerAlertStore> {
+    const store = new WorkerAlertStore(dbPath)
     stores.push(store)
     await store.initialize()
     return store
   }
 
   function openManager(
-    store: AlertStore,
+    store: WorkerAlertStore,
     timers: FakeTimerFunctions,
     overrides: Partial<AlertManagerConfig> = {}
   ): AlertManager {
@@ -98,7 +98,7 @@ describe('alerts persistence', () => {
    * so the row the manager wrote is put back with the clock moved on.
    */
   function afterDowntime(
-    store: AlertStore,
+    store: WorkerAlertStore,
     alert: Alert,
     changes: Partial<Alert>
   ): Promise<void> {
@@ -247,9 +247,10 @@ describe('alerts persistence', () => {
       ...raiseArgs({ path: 'test.alert.silenced' })
     )
     const silenced = await firstManager.silence(raised.id, 60, operator())
-    // Down for 45 of the 60 seconds.
+    // Down for 30 of the 60 seconds. The margins around the 30 left absorb
+    // the wall-clock time a restart takes, store worker start included.
     await afterDowntime(first, silenced, {
-      silencedUntil: new Date(Date.now() + 15_000).toISOString()
+      silencedUntil: new Date(Date.now() + 30_000).toISOString()
     })
 
     firstManager.stop()
@@ -265,10 +266,10 @@ describe('alerts persistence', () => {
     )
     expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(true)
 
-    timers.advanceTime(14_000)
+    timers.advanceTime(20_000)
     expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(true)
 
-    timers.advanceTime(2_000)
+    timers.advanceTime(12_000)
     expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(false)
   })
 

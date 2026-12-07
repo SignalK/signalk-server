@@ -51,12 +51,12 @@ export interface AlertTransition {
  * The AlertManager runs in memory without one, or with one so that alerts
  * survive a restart.
  *
- * Implementations must apply `commit` atomically, and must settle the promises
- * they return without yielding to other manager operations. The manager
- * applies each change to its registry before awaiting the write, and holds no
- * per-alert lock, so an implementation that genuinely suspends would let two
- * operations on one alert interleave. The `node:sqlite` implementation does
- * its work synchronously and satisfies this.
+ * Implementations must apply `commit` atomically, and must apply commits in
+ * the order they were called. `commit` takes its snapshot of the transition
+ * before it returns, so the caller may move on to the next transition at
+ * once. The manager's registry stays authoritative: the store may lag it, and
+ * the manager re-reads its registry after every await rather than trusting
+ * what it held before.
  */
 export interface IAlertStore {
   /**
