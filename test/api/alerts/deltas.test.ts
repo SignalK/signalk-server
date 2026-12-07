@@ -331,6 +331,36 @@ describe('alerts deltas', () => {
       expect(update.meta).to.have.lengthOf(1)
     })
 
+    // A root-path value is merged key by key into the context, so an
+    // `alerts` key in it would overwrite the whole alerts branch the
+    // provider's state is mirrored in.
+    it('strips the alerts key from a root-path value', async () => {
+      const { result: passed, warnings } = await captureConsole(() =>
+        ingest(
+          deltaWith('', {
+            name: 'Bounty',
+            alerts: { engine: { overheat: { value: { state: 'normal' } } } }
+          })
+        )
+      )
+
+      expect(warnings).to.have.lengthOf(1)
+      expect(passed).to.have.lengthOf(1)
+      const [value] = (
+        passed[0].updates[0] as { values: Array<{ value: unknown }> }
+      ).values
+      expect(value.value).to.deep.equal({ name: 'Bounty' })
+      expect(provider.calls).to.have.lengthOf(0)
+    })
+
+    it('drops a root-path value that carries only alerts', async () => {
+      const { result: passed } = await captureConsole(() =>
+        ingest(deltaWith('', { alerts: {} }))
+      )
+
+      expect(passed).to.have.lengthOf(0)
+    })
+
     it('drops and counts a value when no provider is registered', async () => {
       registry.unregister(PROVIDER_PLUGIN)
 

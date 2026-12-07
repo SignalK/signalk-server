@@ -16,8 +16,10 @@ import {
   type Delta,
   type DeltaInputHandler,
   type Path,
+  type PathValue,
   type SourceRef,
-  type Update
+  type Update,
+  type Value
 } from '@signalk/server-api'
 import {
   AlertPathSchema,
@@ -128,18 +130,32 @@ export class AlertDeltas {
         continue
       }
       const $source = (update.$source ?? 'unknown') as SourceRef
-      const kept = update.values.filter((value) => {
-        if (!isAlertPath(value.path)) {
-          return true
+      const kept: PathValue[] = []
+      for (const value of update.values) {
+        if (isAlertPath(value.path)) {
+          taken.push({
+            alertPath: value.path.slice(ALERTS_PREFIX.length),
+            value: value.value,
+            $source,
+            context
+          })
+        } else if (isRootWithAlerts(value)) {
+          // A root-path value is merged key by key into its context, so an
+          // `alerts` key would replace the branch the provider's state is
+          // mirrored in.
+          this.warnOnce(
+            `root:${$source}`,
+            `Ignoring the alerts key of a root-path delta from ${$source}.`
+          )
+          const { [ALERTS_NAMESPACE]: _alerts, ...rest } =
+            value.value as Record<string, unknown>
+          if (Object.keys(rest).length > 0) {
+            kept.push({ ...value, value: rest as Value })
+          }
+        } else {
+          kept.push(value)
         }
-        taken.push({
-          alertPath: value.path.slice(ALERTS_PREFIX.length),
-          value: value.value,
-          $source,
-          context
-        })
-        return false
-      })
+      }
       if (kept.length > 0) {
         updates.push({ ...update, values: kept })
       } else if (hasMeta(update)) {
@@ -268,19 +284,30 @@ async function clear(
   }
 }
 
-/** Whether any value in the delta is an alert value. */
+/**
+ * Whether any value in the delta is an alert value or would overwrite the
+ * alerts branch. Every delta pays this check, so it allocates nothing.
+ */
 function carriesAlerts(delta: Delta): boolean {
   for (const update of delta.updates ?? []) {
     if (!hasValues(update)) {
       continue
     }
     for (const value of update.values) {
-      if (isAlertPath(value.path)) {
+      if (isAlertPath(value.path) || isRootWithAlerts(value)) {
         return true
       }
     }
   }
   return false
+}
+
+function isRootWithAlerts(value: PathValue): boolean {
+  return (
+    value.path.length === 0 &&
+    isRecord(value.value) &&
+    Object.hasOwn(value.value, ALERTS_NAMESPACE)
+  )
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
