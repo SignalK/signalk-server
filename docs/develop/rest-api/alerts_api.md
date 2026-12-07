@@ -6,53 +6,17 @@ title: Alerts API
 
 The Alerts API manages alerts: announcements of an abnormal condition that an operator has to notice and respond to. The server tracks each alert from the moment it is raised until it is resolved, records who did what to it, and publishes its state to every client.
 
-## The alerts model
+The [Alerts guide](../../guides/alerts.md) explains the alerts model: priorities, the lifecycle, acknowledging and silencing, latching events, occurrences, escalation and stale alerts. Read it first; this page describes the model in API terms and then the API.
 
-### Alerts and notifications
+## The model in API terms
 
-An alert is always a warning: something is wrong, or is about to be, and someone has to respond. The system tracks whether they did and keeps signalling until they do. That is what separates an alert from an informational notification, which needs no response and has nothing to track. Alerts therefore need acknowledgment, persistence across a restart, escalation when ignored, and an audit trail of what the operator was told and when.
-
-The model follows the marine alert management standards, IMO MSC.302(87) and IEC 62923, with the lifecycle of IEC 62682. Using their terms and lifecycle keeps Signal K alerts legible to anyone who knows those standards, and keeps them mappable onto NMEA 2000 alert messages (PGN 126983 and 126984).
-
-| Term        | Meaning                                                               |
-| ----------- | --------------------------------------------------------------------- |
-| Priority    | How urgent the alert is: `emergency`, `alarm`, `warning` or `caution` |
-| State       | Where the alert is in its lifecycle                                   |
-| Condition   | Whether the situation that raised the alert is still present          |
-| Acknowledge | An operator confirms they have seen this alert                        |
-| Silence     | Quiet the audible indication for a while, without acknowledging       |
-| Latching    | The alert reports a momentary event and is held until acknowledged    |
-| Escalate    | Raise the alert to a higher priority, automatically or on request     |
-
-Priority and state are separate: an alert keeps its priority as it moves through its states.
-
-### What an alert is
+### Identity
 
 An alert is identified by its path and context. The path names the condition, `propulsion.port.oilPressureLow` rather than the sensor path that measured it, and there is one active alert per path and context. Data paths the condition concerns go in the optional `references` list, which is informational and never part of the identity. An alert without a context belongs to the vessel itself.
 
-Each alert also carries an `id`, which the REST operations address it by, a `message` for the operator, an optional `group` such as `engine` for display, and optional `data` with further detail. `$source` records which source raised it.
+Each alert also carries an `id`, which the REST operations address it by, a `message` for the operator, an optional `group` such as `engine` for display, and optional `data` with further detail. `$source` records which source raised it. `priority` is one of `emergency`, `alarm`, `warning` and `caution`.
 
-### Priorities
-
-| Priority    | Meaning                                            | Needs acknowledgment |
-| ----------- | -------------------------------------------------- | -------------------- |
-| `emergency` | Immediate danger to life or vessel; act now        | Yes                  |
-| `alarm`     | Needs immediate attention to keep operating safely | Yes                  |
-| `warning`   | Needs attention for precautionary reasons          | Yes                  |
-| `caution`   | Needs attention, not immediately hazardous         | No                   |
-
-A `caution` is the weakest warning, not an information channel: it still says something is off.
-
-### Lifecycle
-
-| State                | Condition | Meaning                                                   |
-| -------------------- | --------- | --------------------------------------------------------- |
-| `unacknowledged`     | present   | Nobody has acknowledged the alert yet                     |
-| `acknowledged`       | present   | An operator has acknowledged it; the condition remains    |
-| `rtn-unacknowledged` | ended     | The condition ended before anyone acknowledged it         |
-| `normal`             | ended     | Terminal: the alert is resolved and leaves the active set |
-
-The transitions:
+### States and transitions
 
 | From                 | To                   | When                                                      |
 | -------------------- | -------------------- | --------------------------------------------------------- |
@@ -66,23 +30,17 @@ The transitions:
 | `rtn-unacknowledged` | `normal`             | Acknowledged                                              |
 | `rtn-unacknowledged` | `unacknowledged`     | The condition comes back, or a new occurrence is reported |
 
-A `caution` whose condition ends resolves by itself. Anything more urgent waits for acknowledgment, because an alarm that goes away on its own is an alarm nobody saw. Going back to `unacknowledged` resets the acknowledgment: the operator's earlier response was to a situation that has since changed.
+`condition` says whether the condition is still present. `silenced` and `silencedUntil` are orthogonal to the state: silencing never changes state, never reorders the list and never resolves anything.
 
-There is no acknowledge-all. Acknowledging asserts that the operator has attended to that alert, and asserting it for many at once makes the assertion meaningless.
+### Latching
 
-### Ongoing conditions and latching events
-
-Most alerts report an ongoing condition, such as low oil pressure. The source raises the alert and repeats the raise while the condition lasts, then reports when the condition ends.
-
-Some events are momentary by nature: a waypoint arrival, anchor drag detected, a man overboard. Their condition is over by the time anyone hears of it, so a source raises them with `latching: true`. A latching alert starts with its condition already ended and is held until acknowledged, whatever its priority; acknowledging it resolves it. Its source sends each occurrence once, and neither repeats nor clears it.
-
-Latching is a property of each raise, not of the path. A raise that omits `latching` reports an ongoing condition, even on a path where an earlier raise latched.
+Latching is a property of each raise, not of the path. A raise with `latching: true` reports a momentary event: the alert starts with `condition: false` and is held until acknowledged, whatever its priority. Its source sends each occurrence once, and neither repeats nor clears it. A raise that omits `latching` reports an ongoing condition, even on a path where an earlier raise latched.
 
 ### Occurrences
 
 An alert keeps its `id` while it is active, but the condition it reports can happen more than once in that time. The `occurrence` counter, starting at 1, says which occurrence the alert currently reports. It increases when a latching raise arrives for an alert still waiting for acknowledgment, and when the condition of an alert comes back after it ended.
 
-An acknowledgment can name the occurrence the operator saw. When the alert has moved on to a newer occurrence, that acknowledgment is refused with 409 instead of dismissing something the operator has not seen. A client that displays alerts should send the occurrence it showed.
+An acknowledgment can name the `occurrence` the operator saw. When the alert has moved on to a newer occurrence, that acknowledgment is refused with 409 instead of dismissing something the operator has not seen. A client that displays alerts should send the occurrence it showed.
 
 ### Resolution
 
@@ -98,15 +56,11 @@ A displaced alert's condition may still be present, so a consumer must not repor
 
 ### Escalation
 
-An unacknowledged `warning` whose condition is present escalates to `alarm` when nobody responds within the escalation window the provider is configured with. An operator or a source can also escalate an alert to any higher priority. Escalation counts as a state change, so the alert moves up the list, and it resets an acknowledgment. There is no de-escalation: if a condition improves, its source clears the alert and raises a new one at the lower priority.
-
-### Silencing
-
-Silencing quiets the audible indication for a bounded time. It is orthogonal to the lifecycle: it never changes state, never reorders the list, never resolves anything, and the escalation window keeps running. A request for a longer silence than the limit is cut to the limit, and the limit for an emergency is shorter than for other priorities. A silence ends when its time runs out, when the alert is acknowledged, or when the alert demands attention again: it escalates, its condition comes back, or a new occurrence arrives.
+The provider escalates an unacknowledged `warning` whose condition is present to `alarm` after its configured window. An operator or a source can escalate an alert to any higher priority. Escalation counts as a state change, updating `stateChangedAt`, and resets an acknowledgment. There is no de-escalation: if a condition improves, its source clears the alert and raises a new one at the lower priority.
 
 ### Sources and liveness
 
-A source repeats its alert every 10 seconds while the condition is present, whatever surface it raises through. The repeat is the source's heartbeat. An alert whose source has not repeated it within the provider's source timeout is marked `stale`. It stays visible and actionable, because a source going quiet is not evidence that the condition ended. The next repeat makes it live again.
+A source repeats its alert while the condition is present, well within the provider's source timeout, whatever surface it raises through. The repeat is the source's heartbeat. An alert whose source has not repeated it within the provider's source timeout is marked `stale`, and the next repeat makes it live again.
 
 A repeat at the alert's priority or below keeps it live without alerting again, so an acknowledged or silenced alert stays acknowledged or silenced, even after escalation has raised it above what the source sends. The repeat may change the message, for example to carry the latest reading. A higher priority escalates the alert, and a raise after the condition ended reports that the condition is back.
 

@@ -79,7 +79,7 @@ Each method is the {@link @signalk/server-api!AlertsApi | `AlertsApi`} method of
 
 `list`, `get` and `getByPath` are synchronous because the server reads the active set while handling deltas, so a provider keeps the active set in memory. The server orders the list for display itself; a provider applies the filter and need not sort. What `status()` returns is reported as `store` by `GET /alerts/status`.
 
-The lifecycle a provider implements is the one described in [The alerts model](../rest-api/alerts_api.md#the-alerts-model). Clients depend on it: on the occurrence counter for safe acknowledgment, on `clearReason` to tell a recovery from a displacement, and on a repeat not re-alerting an acknowledged alert.
+The lifecycle a provider implements is the one described in the [Alerts guide](../../guides/alerts.md) and, in API terms, in [The model in API terms](../rest-api/alerts_api.md#the-model-in-api-terms). Clients depend on it: on the occurrence counter for safe acknowledgment, on `clearReason` to tell a recovery from a displacement, and on a repeat not re-alerting an acknowledged alert.
 
 ### Actors
 
