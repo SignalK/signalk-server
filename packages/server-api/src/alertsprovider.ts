@@ -147,7 +147,8 @@ export function isAlertsProvider(obj: unknown): obj is AlertsProvider {
     typeof provider.list === 'function' &&
     typeof provider.get === 'function' &&
     typeof provider.getByPath === 'function' &&
-    typeof provider.history === 'function'
+    typeof provider.history === 'function' &&
+    (provider.status === undefined || typeof provider.status === 'function')
   )
 }
 

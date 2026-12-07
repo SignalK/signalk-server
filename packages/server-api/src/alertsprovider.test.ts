@@ -46,6 +46,10 @@ describe('isAlertsProvider', () => {
     ).to.equal(true)
   })
 
+  it('refuses a status that is not a method', () => {
+    expect(isAlertsProvider({ ...provider(), status: 'ok' })).to.equal(false)
+  })
+
   it('refuses an object missing history', () => {
     const { history: _omitted, ...withoutHistory } = provider()
     expect(isAlertsProvider(withoutHistory)).to.equal(false)
