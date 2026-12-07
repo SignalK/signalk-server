@@ -433,6 +433,46 @@ describe('alerts deltas', () => {
   })
 
   describe('ingress', () => {
+    // A provider applies calls in the order it receives them, so a value
+    // needs no earlier write to finish: a slow store would otherwise hold an
+    // alarm back behind every repeat still being written.
+    it('hands a value to the provider while an earlier one on its path is still being written', async () => {
+      let release = (): void => {}
+      provider.raise = async (...args) => {
+        provider.calls.push({ method: 'raise', args })
+        if (provider.callsTo('raise').length === 1) {
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+        }
+        return alertFixture()
+      }
+
+      hub.ingest(
+        deltaWith('alerts.engine.overheat', {
+          priority: 'warning',
+          message: 'Hot: 95 C'
+        })
+      )
+      hub.ingest(
+        deltaWith('alerts.engine.overheat', {
+          priority: 'alarm',
+          message: 'Hot: 110 C'
+        })
+      )
+      await new Promise((resolve) => setImmediate(resolve))
+
+      try {
+        const priorities = provider
+          .callsTo('raise')
+          .map((call) => (call.args[0] as { priority: string }).priority)
+        expect(priorities).to.deep.equal(['warning', 'alarm'])
+      } finally {
+        release()
+        await deltas.settled()
+      }
+    })
+
     it('raises an alert from a device delta, acting as its $source', async () => {
       await ingest(
         deltaWith('alerts.propulsion.port.oilPressureLow', {
@@ -995,11 +1035,11 @@ describe('alerts deltas', () => {
       })
     })
 
-    it('applies a raise and a clear on one path in the order they arrived', async () => {
+    it('calls the provider for a raise and a clear in the order they arrived', async () => {
       const order: string[] = []
       provider.raise = async (request) => {
-        await new Promise((resolve) => setTimeout(resolve, 5))
         order.push('raise')
+        await new Promise((resolve) => setTimeout(resolve, 5))
         return alertFixture({ path: request.path })
       }
       provider.clearCondition = async () => {

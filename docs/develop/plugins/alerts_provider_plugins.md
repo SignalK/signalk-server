@@ -25,6 +25,8 @@ Switching providers does not migrate the active set. Each provider keeps its own
 
 A provider plugin implements the {@link @signalk/server-api!AlertsProvider | `AlertsProvider`} interface and registers it with {@link @signalk/server-api!ServerAPI.registerAlertsProvider | `registerAlertsProvider`}.
 
+A provider applies calls in the order they arrive. The server hands alert deltas over as they come, without waiting for earlier calls to settle, so a slow store does not hold back the next value on a path; a clear that follows a raise must find the alert the raise created, even while the raise is still being written.
+
 Register only once the active set is restored. Until a provider registers, the server refuses alert operations and holds the last alert delta value of each path, for a bounded number of paths. On registration it first hands the held values to the provider as `raise` and `clearCondition` calls, then reads the active set with `list()` and publishes it, so restored alerts reach clients without the provider announcing them. Only then does it emit the `ALERTSPROVIDER` server event naming the provider, always after `registerAlertsProvider` has returned, so a plugin that raises or reconciles on that event reaches a provider that can publish and reads the set the handover left.
 
 The server does not wait for `start()` to finish, and stopping a plugin unregisters its provider before calling `stop()`. A provider that registers after an asynchronous restore must therefore check that no stop came while it was restoring, or it registers for a plugin that has already stopped and holds the slot until the server restarts.

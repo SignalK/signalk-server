@@ -107,11 +107,12 @@ interface IngressValue {
 export class AlertDeltas {
   private readonly unsubscribe: Array<() => void> = []
   private stopped = false
-  private readonly queues = new Map<string, Promise<void>>()
+  /** Provider calls handed off and not yet settled, kept so a stop can wait for them. */
+  private readonly pending = new Set<Promise<void>>()
   private readonly warned = new Set<string>()
   /**
    * The last value of each path that arrived while no provider was
-   * registered, by queue key. A source sends its clear once, so a clear lost
+   * registered, by context and path. A source sends its clear once, so a clear lost
    * while the provider restarts would leave its alert active for good.
    */
   private readonly held = new Map<string, IngressValue>()
@@ -167,15 +168,15 @@ export class AlertDeltas {
 
   /** Resolves once every value taken out of the chain has been applied. */
   async settled(): Promise<void> {
-    while (this.queues.size > 0 || this.handover) {
-      await this.drainQueues()
+    while (this.pending.size > 0 || this.handover) {
+      await this.drainPending()
       await this.handover
     }
   }
 
-  private async drainQueues(): Promise<void> {
-    while (this.queues.size > 0) {
-      await Promise.all(Array.from(this.queues.values()))
+  private async drainPending(): Promise<void> {
+    while (this.pending.size > 0) {
+      await Promise.all(Array.from(this.pending))
     }
   }
 
@@ -189,14 +190,13 @@ export class AlertDeltas {
       this.publishActiveSet()
       return undefined
     }
-    const applied: Array<Promise<void> | undefined> = []
-    for (const [key, value] of this.held) {
-      this.enqueue(value)
-      applied.push(this.queues.get(key))
+    const applied: Array<Promise<void>> = []
+    for (const value of this.held.values()) {
+      applied.push(this.dispatch(value))
     }
     this.held.clear()
     // Only the held values: devices keep sending while the provider takes
-    // over, and waiting for every queue to drain could wait indefinitely.
+    // over, and waiting for every pending call could wait indefinitely.
     // A later handover publishes its own provider's set once its own held
     // values apply; publishing it from here would come too early.
     const done = Promise.all(applied)
@@ -393,19 +393,20 @@ export class AlertDeltas {
     }
 
     for (const value of taken) {
-      this.enqueue(value)
+      void this.dispatch(value)
     }
   }
 
   /**
-   * Apply values for one path in the order they arrived, and keep the work
-   * awaitable so a stop does not abandon it half-applied. A clear queued
-   * behind a raise must find the alert the raise created.
+   * Hand a value to the provider now, in arrival order, and keep the call
+   * awaitable so a stop does not abandon it half-applied. A provider applies
+   * calls in the order it receives them, so a clear right behind a raise finds
+   * the alert the raise created without waiting for its write.
    */
-  private enqueue(value: IngressValue): void {
-    const key = `${value.context}:${value.alertPath}`
-    const previous = this.queues.get(key) ?? Promise.resolve()
-    const applied = previous
+  private dispatch(value: IngressValue): Promise<void> {
+    // Deferred, so the provider never runs inside delta dispatch; microtasks
+    // run in the order they were queued, which keeps the arrival order.
+    const applied: Promise<void> = Promise.resolve()
       .then(() => this.apply(value))
       .catch((error: unknown) => {
         if (isAlertsError(error)) {
@@ -419,11 +420,10 @@ export class AlertDeltas {
         console.error('Alert delta ingress failed:', error)
       })
       .finally(() => {
-        if (this.queues.get(key) === applied) {
-          this.queues.delete(key)
-        }
+        this.pending.delete(applied)
       })
-    this.queues.set(key, applied)
+    this.pending.add(applied)
+    return applied
   }
 
   private hold(value: IngressValue): void {

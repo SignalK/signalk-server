@@ -39,6 +39,11 @@ export interface AlertActor {
  * calling, so the same vessel always arrives under the same context and the
  * provider can trust its input.
  *
+ * Apply calls in the order they arrive: a call sees the effect of every call
+ * made before it, even one whose promise has not settled. The server hands a
+ * source's alert deltas over without waiting for earlier ones to persist, so
+ * a clear can arrive while the raise before it is still being written.
+ *
  * Throw the alerts errors from this module; the server maps them to
  * responses by their `code`.
  *
