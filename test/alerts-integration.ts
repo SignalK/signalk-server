@@ -166,6 +166,9 @@ describe('alerts with the bundled provider', function () {
   it('answers 503 and notifies while the provider is disabled, and restores its alerts when it is back', async function () {
     this.timeout(ALERTS_PROVIDER_GRACE_MS + SETTLE_TIMEOUT_MS + GRACE_MARGIN_MS)
     const raised = await raisedAlert()
+    // Run alone, nothing earlier has acknowledged it.
+    const acked = await post(`${API}/${raised?.id}/acknowledge`)
+    expect(acked.status).to.equal(200)
 
     await configurePlugin(PROVIDER_ID, false)
     expect((await providerIs(null)).provider).to.equal(null)
