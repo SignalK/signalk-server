@@ -61,15 +61,15 @@ When a change touches an API that does not follow these conventions yet, first m
 
 ### Keep documentation surfaces in sync
 
-For one API, its shape is described in several places. When you change an API's shape, update each hand-written surface. In an API that follows the conventions above, the others follow the schemas by themselves:
+For one API, its shape is described in several places. When you change an API's shape or its endpoints, update each hand-written surface. In an API that follows the conventions above, the data shapes follow the schemas by themselves; OpenAPI paths, parameters and operations, and AsyncAPI channels, stay hand-written:
 
-| Surface                                                                                           | Source                                                              | Drift                        |
-| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------- |
-| TypeBox schema (`packages/server-api/src/typebox/<name>-schemas.ts`)                              | authored                                                            | — (the source)               |
-| OpenAPI (`src/api/<name>/openApi.ts`, served at `/doc/openapi/`)                                  | uses TypeBox schema objects; only the path/summary text is authored | low                          |
-| AsyncAPI for WebSocket channels (`src/api/<name>/asyncApi.ts`, served under `/skServer/asyncapi`) | references TypeBox schemas                                          | low                          |
-| TypeDoc types (served at `/documentation/`)                                                       | generated from `Static<>` types + JSDoc                             | —                            |
-| **Narrative markdown** (`docs/develop/rest-api/<name>_api.md`)                                    | **authored**                                                        | **high — update it by hand** |
+| Surface                                                                                           | Source                                                                                | Drift                                         |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------- |
+| TypeBox schema (`packages/server-api/src/typebox/<name>-schemas.ts`)                              | authored                                                                              | — (the source)                                |
+| OpenAPI (`src/api/<name>/openApi.ts`, served at `/doc/openapi/`)                                  | data shapes use TypeBox schema objects; paths, parameters and operations are authored | low for shapes; **update operations by hand** |
+| AsyncAPI for WebSocket channels (`src/api/<name>/asyncApi.ts`, served under `/skServer/asyncapi`) | data shapes reference TypeBox schemas; channels and their references are authored     | low for shapes; **update channels by hand**   |
+| TypeDoc types (served at `/documentation/`)                                                       | generated from `Static<>` types + JSDoc                                               | —                                             |
+| **Narrative markdown** (`docs/develop/rest-api/<name>_api.md`)                                    | **authored**                                                                          | **high — update it by hand**                  |
 
 - Register each API's OpenAPI record in `src/api/swagger.ts` (`apiDocs`) and each AsyncAPI doc in the `asyncApiDocs` map.
 - `/admin/#/documentation/paths` is the live **Path Reference** (driven by the metadata registry), not the OpenAPI spec — an API-shape change does not flow through it.
