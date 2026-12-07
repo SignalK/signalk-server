@@ -19,6 +19,7 @@ import {
   type Context,
   type Delta,
   type DeltaInputHandler,
+  type FullSignalK,
   type Path,
   type PathValue,
   type SourceRef,
@@ -32,6 +33,7 @@ import {
 } from '@signalk/server-api/typebox'
 import { TypeCompiler } from '@sinclair/typebox/compiler'
 import type { SignalKMessageHub } from '../../app'
+import type DeltaCache from '../../deltacache'
 import { checkAlertPathSegments } from './alertPath'
 import { checkAlertDataSize } from './description'
 import {
@@ -73,6 +75,8 @@ export interface AlertDeltasApplication {
   selfContext: string
   handleMessage: SignalKMessageHub['handleMessage']
   registerDeltaInputHandler(handler: DeltaInputHandler): () => void
+  deltaCache: Pick<DeltaCache, 'removePath'>
+  signalk: Pick<FullSignalK, 'deletePath'>
 }
 
 /**
@@ -150,15 +154,17 @@ export class AlertDeltas {
   }
 
   private publish(alert: Alert): void {
+    const context = canonicalContext(alert.context, this.app.selfContext)
+    const path = `${ALERTS_PREFIX}${alert.path}` as Path
     const delta: Delta = {
-      context: canonicalContext(alert.context, this.app.selfContext),
+      context,
       updates: [
         {
           $source: ALERTS_API_SOURCE as SourceRef,
           timestamp: alert.stateChangedAt as Timestamp,
           values: [
             {
-              path: `${ALERTS_PREFIX}${alert.path}` as Path,
+              path,
               value: alert as unknown as Value
             }
           ]
@@ -167,6 +173,14 @@ export class AlertDeltas {
     }
     Object.defineProperty(delta, OWN_EGRESS, { value: true })
     this.app.handleMessage(ALERTS_API_SOURCE, delta, SKVersion.v1)
+
+    // The terminal value reaches live subscribers above. Left in place it
+    // would be replayed to every later subscriber and served as the alert's
+    // state for as long as the context lives.
+    if (alert.state === 'normal') {
+      this.app.deltaCache.removePath(context, path)
+      this.app.signalk.deletePath(context, path)
+    }
   }
 
   /**

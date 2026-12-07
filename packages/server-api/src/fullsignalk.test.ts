@@ -926,3 +926,61 @@ describe('Mixed source shapes for one NMEA0183 source', function () {
     expect(entry.sentences).to.have.property('HDM', '2016-07-28T18:18:47.000Z')
   })
 })
+
+describe('FullSignalK.deletePath', function () {
+  const CONTEXT = 'vessels.urn:mrn:imo:mmsi:200000000'
+
+  function withValues(paths: string[]): FullSignalK {
+    const fullSignalK = new FullSignalK()
+    fullSignalK.addDelta({
+      context: CONTEXT,
+      updates: [
+        {
+          $source: 'alertsApi',
+          timestamp: '2026-01-01T00:00:00.000Z',
+          values: paths.map((path) => ({ path, value: { state: 'normal' } }))
+        }
+      ]
+    })
+    return fullSignalK
+  }
+
+  const vessel = (fullSignalK: FullSignalK) =>
+    fullSignalK.retrieve().vessels['urn:mrn:imo:mmsi:200000000']
+
+  it('removes the leaf and the branches it leaves empty', function () {
+    const fullSignalK = withValues(['alerts.engine.overheat'])
+
+    fullSignalK.deletePath(CONTEXT, 'alerts.engine.overheat')
+
+    expect(vessel(fullSignalK)).to.not.have.property('alerts')
+  })
+
+  it('keeps sibling leaves', function () {
+    const fullSignalK = withValues([
+      'alerts.engine.overheat',
+      'alerts.engine.oilPressureLow'
+    ])
+
+    fullSignalK.deletePath(CONTEXT, 'alerts.engine.overheat')
+
+    expect(vessel(fullSignalK).alerts.engine).to.have.all.keys('oilPressureLow')
+  })
+
+  it('ignores a path that is not there', function () {
+    const fullSignalK = withValues(['alerts.engine.overheat'])
+
+    fullSignalK.deletePath(CONTEXT, 'alerts.hull.leak')
+    fullSignalK.deletePath('vessels.unknown', 'alerts.engine.overheat')
+
+    expect(vessel(fullSignalK).alerts.engine).to.have.all.keys('overheat')
+  })
+
+  it('does not step onto an object prototype', function () {
+    const fullSignalK = withValues(['alerts.engine.overheat'])
+
+    fullSignalK.deletePath(CONTEXT, 'alerts.__proto__.toString')
+
+    expect(Object.prototype).to.have.property('toString')
+  })
+})

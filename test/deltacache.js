@@ -512,6 +512,45 @@ describe('Deltacache', () => {
       })
   })
 
+  it('removePath forgets every source of one path and nothing else', function () {
+    const context = theServer.app.selfContext
+    for (const path of ['alerts.probe.removed', 'alerts.probe.kept']) {
+      for (const $source of ['n2k.a', 'n2k.b']) {
+        theServer.app.deltaCache.onValue({
+          context,
+          $source,
+          source: { label: $source },
+          timestamp: '2024-01-15T10:30:00.000Z',
+          path,
+          value: { priority: 'alarm', state: 'normal' }
+        })
+      }
+    }
+
+    theServer.app.deltaCache.removePath(context, 'alerts.probe.removed')
+
+    const cachedPaths = theServer.app.deltaCache
+      .getCachedDeltas((d) => d.context === context, null)
+      .flatMap((d) => d.updates[0].values ?? [])
+      .map((v) => v.path)
+    cachedPaths.should.not.include('alerts.probe.removed')
+    cachedPaths.should.include('alerts.probe.kept')
+  })
+
+  it('removePath ignores a path the cache does not hold', function () {
+    const context = theServer.app.selfContext
+    ;(() =>
+      theServer.app.deltaCache.removePath(
+        context,
+        'alerts.__proto__.missing'
+      )).should.not.throw()
+    ;(() =>
+      theServer.app.deltaCache.removePath(
+        'vessels.unknown',
+        'alerts.probe.missing'
+      )).should.not.throw()
+  })
+
   it('getMultiSourcePaths excludes alerts', function () {
     // Seeded straight into the cache: the alerts API takes alerts.* values out
     // of the delta chain, so a delta sent to the server never reaches here

@@ -498,6 +498,35 @@ export class FullSignalK extends EventEmitter {
     }
   }
 
+  /**
+   * Remove the leaf at `path` in a context, and every branch above it that
+   * the removal leaves empty, so a value that has ended stops being served.
+   */
+  deletePath(contextKey: string, path: string): void {
+    const parts = [...contextKey.split('.'), ...path.split('.')]
+    const contextDepth = contextKey.split('.').length
+    const chain: AnyObject[] = [this.root]
+    for (const part of parts) {
+      const node = chain[chain.length - 1]!
+      if (
+        typeof node !== 'object' ||
+        node === null ||
+        FORBIDDEN_PATH_KEYS.has(part) ||
+        !Object.hasOwn(node, part)
+      ) {
+        return
+      }
+      chain.push(node[part])
+    }
+    for (let depth = parts.length; depth > contextDepth; depth--) {
+      const parent = chain[depth - 1]!
+      delete parent[parts[depth - 1]!]
+      if (Object.keys(parent).length > 0) {
+        return
+      }
+    }
+  }
+
   private addUpdates(
     context: AnyObject,
     contextPath: string,

@@ -858,6 +858,36 @@ export default class DeltaCache {
   }
 
   /**
+   * Forget every source's value at `path` in a context, and every branch
+   * above it the removal leaves empty, so a value that has ended is no
+   * longer replayed to new subscribers.
+   */
+  removePath(contextKey: string, path: string) {
+    const contextParts = contextKey.split('.')
+    const parts = contextParts.concat(path.split('.'))
+    const chain: Array<Record<string, unknown>> = [this.cache]
+    for (const part of parts) {
+      const node = chain[chain.length - 1]
+      if (FORBIDDEN_PATH_KEYS.has(part) || !Object.hasOwn(node, part)) {
+        return
+      }
+      chain.push(node[part] as Record<string, unknown>)
+    }
+    for (let depth = parts.length; depth > contextParts.length; depth--) {
+      const parent = chain[depth - 1]
+      delete parent[parts[depth - 1]]
+      if (Object.keys(parent).length > 0) {
+        break
+      }
+    }
+    const prefKey = contextKey + '\0' + path
+    if (this.preferredSources.delete(prefKey)) {
+      this.livePreferredDirtyPaths.add(prefKey)
+      this.scheduleLivePreferredEmit()
+    }
+  }
+
+  /**
    * Everything deleteContext drops except the preferredSources sweep,
    * which walks the whole map and so is batched by pruneContexts.
    */

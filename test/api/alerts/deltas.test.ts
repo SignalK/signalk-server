@@ -23,6 +23,9 @@ import {
   fakeProvider,
   type FakeProvider
 } from './helpers/fakeProvider'
+import { startServer } from '../../ts-servertestutilities'
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { WsPromiser } = require('../../servertestutilities')
 
 /** What the server rewrites `vessels.self` to before the delta chain runs. */
 const SELF_CONTEXT = 'vessels.urn:mrn:signalk:uuid:test-self'
@@ -35,6 +38,18 @@ class FakeHub implements AlertDeltasApplication {
   selfContext = SELF_CONTEXT
   readonly handlers: DeltaInputHandler[] = []
   readonly published: Array<{ id: string; delta: Delta }> = []
+  /** Publishes and model removals, in the order they happened. */
+  readonly events: string[] = []
+  readonly deltaCache = {
+    removePath: (context: string, path: string) => {
+      this.events.push(`cache - ${context} ${path}`)
+    }
+  }
+  readonly signalk = {
+    deletePath: (context: string, path: string) => {
+      this.events.push(`model - ${context} ${path}`)
+    }
+  }
 
   registerDeltaInputHandler(handler: DeltaInputHandler): () => void {
     this.handlers.push(handler)
@@ -45,6 +60,7 @@ class FakeHub implements AlertDeltasApplication {
 
   handleMessage(id: string, delta: Partial<Delta>): void {
     this.published.push({ id, delta: delta as Delta })
+    this.events.push('publish')
   }
 
   /** Run a delta through the input chain; returns what came out the end. */
@@ -164,6 +180,30 @@ describe('alerts deltas', () => {
           alert
         }
       ])
+    })
+
+    it('removes a resolved alert from the cache and the model once published', () => {
+      registry.providerUpdate(
+        PROVIDER_PLUGIN,
+        alertFixture({ state: 'normal', clearReason: 'condition' })
+      )
+
+      const leaf = `${SELF_CONTEXT} alerts.propulsion.port.oilPressureLow`
+      expect(hub.events).to.deep.equal([
+        'publish',
+        `cache - ${leaf}`,
+        `model - ${leaf}`
+      ])
+    })
+
+    it('keeps an active alert in the cache and the model', () => {
+      registry.providerUpdate(PROVIDER_PLUGIN, alertFixture())
+      registry.providerUpdate(
+        PROVIDER_PLUGIN,
+        alertFixture({ state: 'acknowledged' })
+      )
+
+      expect(hub.events).to.deep.equal(['publish', 'publish'])
     })
 
     it('publishes an alert without a context on the self vessel', () => {
@@ -620,5 +660,74 @@ describe('alerts deltas', () => {
       deltas.start()
       expect(hub.handlers).to.have.lengthOf(1)
     })
+  })
+})
+
+// Against a booted server: the cache, the full model and the WS replay are
+// the server's own, so a test that faked them would pass whatever they do.
+describe('alerts deltas in the data model', () => {
+  const ACTIVE_PATH = 'engine.overheat'
+  const RESOLVED_PATH = 'engine.fire'
+  const REPLAY_SETTLE_MS = 500
+
+  let server: Awaited<ReturnType<typeof startServer>>
+  let registry: AlertsApiRegistry
+
+  beforeEach(async () => {
+    server = await startServer()
+    registry = (
+      server.server as unknown as {
+        app: { alertsApiRegistry: AlertsApiRegistry }
+      }
+    ).app.alertsApiRegistry
+    registry.register(PROVIDER_PLUGIN, fakeProvider())
+  })
+
+  afterEach(async () => {
+    await server.stop()
+  })
+
+  it('does not replay a resolved alert to a new subscriber', async () => {
+    registry.providerUpdate(
+      PROVIDER_PLUGIN,
+      alertFixture({ id: 'active', path: ACTIVE_PATH as Path })
+    )
+    registry.providerUpdate(
+      PROVIDER_PLUGIN,
+      alertFixture({ id: 'resolved', path: RESOLVED_PATH as Path })
+    )
+    registry.providerUpdate(
+      PROVIDER_PLUGIN,
+      alertFixture({
+        id: 'resolved',
+        path: RESOLVED_PATH as Path,
+        state: 'normal',
+        clearReason: 'condition'
+      })
+    )
+
+    const ws = new WsPromiser(
+      server.host.replace('http', 'ws') +
+        '/signalk/v1/stream?subscribe=self&metaDeltas=none'
+    )
+    try {
+      // The hello, then the replay of the cache.
+      await ws.nthMessage(2)
+      await new Promise((resolve) => setTimeout(resolve, REPLAY_SETTLE_MS))
+      const replayed = (ws.parsedMessages() as Delta[]).flatMap((delta) =>
+        (delta.updates ?? []).flatMap((update) =>
+          'values' in update ? update.values.map((v) => v.path) : []
+        )
+      )
+      // Control: the active alert is replayed, so the resolved one's
+      // absence is the eviction rather than a replay that sent nothing.
+      expect(replayed).to.include(`alerts.${ACTIVE_PATH}`)
+      expect(replayed).to.not.include(`alerts.${RESOLVED_PATH}`)
+    } finally {
+      ws.close()
+    }
+
+    const model = await server.selfGetJsonV1('alerts')
+    expect(model.engine).to.have.all.keys('overheat')
   })
 })
