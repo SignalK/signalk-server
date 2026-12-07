@@ -25,7 +25,7 @@ Switching providers does not migrate the active set. Each provider keeps its own
 
 A provider plugin implements the {@link @signalk/server-api!AlertsProvider | `AlertsProvider`} interface and registers it with {@link @signalk/server-api!ServerAPI.registerAlertsProvider | `registerAlertsProvider`}.
 
-Register only once the active set is restored. Until a provider registers, the server refuses alert operations and drops alert deltas, so nothing reaches the provider before its state is back. On registration the server reads the provider's active set with `list()` and publishes it, so restored alerts reach clients without the provider announcing them.
+Register only once the active set is restored. Until a provider registers, the server refuses alert operations and holds the last alert delta value of each path, for a bounded number of paths. On registration it first hands the held values to the provider as `raise` and `clearCondition` calls, then reads the active set with `list()` and publishes it, so restored alerts reach clients without the provider announcing them.
 
 ```typescript
 import type { Plugin, ServerAPI } from '@signalk/server-api'

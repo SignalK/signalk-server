@@ -77,7 +77,7 @@ When no provider is registered:
 - every REST endpoint except `GET /status` answers 503;
 - every `app.alerts` method throws or rejects with `AlertsProviderUnavailableError`, so a plugin can tell "no provider" from "no alerts";
 - the server emits the `ALERTSPROVIDER` server event, `{ provider: id | null }`, on every registration and unregistration;
-- alert values arriving in deltas are dropped and counted;
+- the last alert value arriving in deltas on each path is held, for a bounded number of paths, and handed to the next provider before it publishes its active set, so a clear sent once during a provider restart still ends its alert; a value for a path beyond that bound is dropped and counted;
 - after a short grace period the server raises the notification `notifications.server.alerts.provider`, and returns it to `normal` once a provider registers.
 
 ## REST endpoints
@@ -101,7 +101,7 @@ Under `/signalk/v2/api/alerts`:
 
 `PUT /{id}/condition` with `active: false` reports that the condition ended. With `active: true` it changes nothing and returns a transition result with the current alert, `cleared: false` and `previousState` equal to its current state; a source reports a condition that is back by raising the alert again.
 
-`GET /status` names the plugin providing alerts, or `null` when none is registered, and counts the alert deltas dropped while none was. When the provider reports on its store, `store.degraded` is true while alert state may not survive a restart.
+`GET /status` names the plugin providing alerts, or `null` when none is registered, and counts the alert values dropped because none was and no more paths could be held. When the provider reports on its store, `store.degraded` is true while alert state may not survive a restart.
 
 Reading requires read access and every other call requires write access, as for the rest of the v2 API. REST operations are recorded in the audit trail under the authenticated user.
 

@@ -56,6 +56,12 @@ const ALERTS_NAMESPACE = 'alerts'
  */
 export const MAX_SUPPRESSED_REPORTS = 200
 
+/**
+ * The most paths whose last value is held while no provider is registered,
+ * matching the provider's default cap on active alerts.
+ */
+export const MAX_HELD_VALUES = 1000
+
 // Compiled once: ingress runs inside delta dispatch, where the interpreted
 // checker would cost every alert value a schema walk.
 const AlertPathCheck = TypeCompiler.Compile(AlertPathSchema)
@@ -102,6 +108,14 @@ export class AlertDeltas {
   private stopped = false
   private readonly queues = new Map<string, Promise<void>>()
   private readonly warned = new Set<string>()
+  /**
+   * The last value of each path that arrived while no provider was
+   * registered, by queue key. A source sends its clear once, so a clear lost
+   * while the provider restarts would leave its alert active for good.
+   */
+  private readonly held = new Map<string, IngressValue>()
+  /** Settles once a handover has published the new provider's active set. */
+  private handover: Promise<void> | null = null
   /** The paths of the active alerts published, by context. */
   private readonly mirrored = new Map<Context, Set<string>>()
 
@@ -116,7 +130,7 @@ export class AlertDeltas {
       this.registry.onUpdate((alert) => this.publish(alert)),
       this.registry.onProviderChange((pluginId) => {
         if (pluginId !== null) {
-          this.publishActiveSet()
+          this.handOver()
         }
       }),
       this.app.registerDeltaInputHandler((delta, next) => {
@@ -147,9 +161,48 @@ export class AlertDeltas {
 
   /** Resolves once every value taken out of the chain has been applied. */
   async settled(): Promise<void> {
+    while (this.queues.size > 0 || this.handover) {
+      await this.drainQueues()
+      await this.handover
+    }
+  }
+
+  private async drainQueues(): Promise<void> {
     while (this.queues.size > 0) {
       await Promise.all(Array.from(this.queues.values()))
     }
+  }
+
+  /**
+   * Give a new provider the values held while there was none, then publish
+   * its active set. The held values go first so that the set the eviction
+   * compares against already holds what they raise.
+   */
+  private handOver(): void {
+    if (this.held.size === 0) {
+      this.publishActiveSet()
+      return
+    }
+    const applied: Array<Promise<void> | undefined> = []
+    for (const [key, value] of this.held) {
+      this.enqueue(value)
+      applied.push(this.queues.get(key))
+    }
+    this.held.clear()
+    // Only the held values: devices keep sending while the provider takes
+    // over, and waiting for every queue to drain could wait indefinitely.
+    const done = Promise.all(applied)
+      .then(() => {
+        if (!this.stopped && this.registry.currentProvider()) {
+          this.publishActiveSet()
+        }
+      })
+      .finally(() => {
+        if (this.handover === done) {
+          this.handover = null
+        }
+      })
+    this.handover = done
   }
 
   /**
@@ -337,6 +390,24 @@ export class AlertDeltas {
     this.queues.set(key, applied)
   }
 
+  private hold(value: IngressValue): void {
+    const key = `${value.context}:${value.alertPath}`
+    if (!this.held.has(key) && this.held.size >= MAX_HELD_VALUES) {
+      this.registry.countDroppedWhileUnavailable()
+      return
+    }
+    // A momentary event has no condition for a clear to end, so the clear
+    // after it changes nothing, while replacing the event would lose it.
+    const previous = this.held.get(key)
+    if (previous && isLatchingRaise(previous.value) && isClear(value.value)) {
+      return
+    }
+    // Deleted first so the map keeps the paths in the order their last
+    // values arrived.
+    this.held.delete(key)
+    this.held.set(key, value)
+  }
+
   /**
    * Report a rejected value once per source and reason.
    *
@@ -360,7 +431,7 @@ export class AlertDeltas {
   private async apply(value: IngressValue): Promise<void> {
     const provider = this.registry.currentProvider()
     if (!provider) {
-      this.registry.countDroppedWhileUnavailable()
+      this.hold(value)
       return
     }
 
@@ -466,6 +537,10 @@ function isClear(value: unknown): boolean {
     return false
   }
   return value.clearReason === undefined || value.clearReason === 'condition'
+}
+
+function isLatchingRaise(value: unknown): boolean {
+  return isRecord(value) && value.latching === true && !isClear(value)
 }
 
 /**

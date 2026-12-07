@@ -367,7 +367,7 @@ export const AlertsStatusSchema = Type.Object(
     droppedWhileUnavailable: Type.Integer({
       minimum: 0,
       description:
-        'Alert deltas dropped because no provider was registered to take them.'
+        'Alert values dropped because no provider was registered and no more paths could be held for the next one.'
     })
   },
   { $id: 'AlertsStatus' }

@@ -11,6 +11,7 @@ import type {
 import { AlertLimitReachedError } from '@signalk/server-api'
 import {
   AlertDeltas,
+  MAX_HELD_VALUES,
   MAX_SUPPRESSED_REPORTS,
   type AlertDeltasApplication
 } from '../../../src/api/alerts/deltas'
@@ -630,20 +631,138 @@ describe('alerts deltas', () => {
       expect(passed).to.have.lengthOf(0)
     })
 
-    it('drops and counts a value when no provider is registered', async () => {
-      registry.unregister(PROVIDER_PLUGIN)
+    describe('while no provider is registered', () => {
+      const raise = { priority: 'alarm', message: 'Hot' }
 
-      const passed = await ingest(
-        deltaWith('alerts.engine.overheat', {
-          priority: 'alarm',
-          message: 'Hot'
-        })
-      )
-      await ingest(deltaWith('alerts.engine.overheat', null))
+      beforeEach(() => {
+        registry.unregister(PROVIDER_PLUGIN)
+      })
 
-      expect(passed).to.have.lengthOf(0)
-      expect(registry.status().droppedWhileUnavailable).to.equal(2)
-      expect(provider.calls).to.have.lengthOf(0)
+      // A source sends its clear once, so a clear that arrives while the
+      // provider restarts must still reach the provider that comes back.
+      it('hands the last value of each path to the next provider', async () => {
+        const passed = await ingest(deltaWith('alerts.engine.overheat', raise))
+        await ingest(deltaWith('alerts.engine.overheat', null))
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        const next = fakeProvider()
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await deltas.settled()
+
+        expect(passed).to.have.lengthOf(0)
+        expect(next.callsTo('clearCondition')).to.have.lengthOf(1)
+        const raises = next.callsTo('raise')
+        expect(raises).to.have.lengthOf(1)
+        expect(raises[0].args[0]).to.include({ path: 'engine.fire' })
+        expect(registry.status().droppedWhileUnavailable).to.equal(0)
+      })
+
+      it('hands the held values over before publishing the active set', async () => {
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        const next = fakeProvider()
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await deltas.settled()
+
+        expect(next.calls.map((call) => call.method)).to.deep.equal([
+          'raise',
+          'list'
+        ])
+        expect(publishedAlerts()).to.have.lengthOf(1)
+      })
+
+      it('hands a held value over once', async () => {
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        registry.register(PROVIDER_PLUGIN, fakeProvider())
+        await deltas.settled()
+        registry.unregister(PROVIDER_PLUGIN)
+        const next = fakeProvider()
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await deltas.settled()
+
+        expect(next.callsTo('raise')).to.have.lengthOf(0)
+      })
+
+      it('keeps a held momentary event over the clear that follows it', async () => {
+        await ingest(
+          deltaWith('alerts.bilge.high', { ...raise, latching: true })
+        )
+        await ingest(deltaWith('alerts.bilge.high', null))
+        const next = fakeProvider()
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await deltas.settled()
+
+        const raises = next.callsTo('raise')
+        expect(raises).to.have.lengthOf(1)
+        expect(raises[0].args[0]).to.include({ latching: true })
+      })
+
+      it('publishes the active set without waiting for other paths', async () => {
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        const next = fakeProvider()
+        let release = (): void => {}
+        next.raise = async (...args) => {
+          next.calls.push({ method: 'raise', args })
+          if (args[0] && (args[0] as { path: string }).path === 'engine.slow') {
+            await new Promise<void>((resolve) => {
+              release = resolve
+            })
+          }
+          return alertFixture()
+        }
+
+        registry.register(PROVIDER_PLUGIN, next)
+        hub.ingest(deltaWith('alerts.engine.slow', raise))
+        await new Promise((resolve) => setImmediate(resolve))
+
+        try {
+          expect(next.callsTo('list')).to.have.lengthOf(1)
+        } finally {
+          release()
+          await deltas.settled()
+        }
+      })
+
+      // With no provider to hold it, the active set is empty, and publishing
+      // it would take every mirrored alert out of the model.
+      it('evicts nothing when the provider leaves during a handover', async () => {
+        registry.register(PROVIDER_PLUGIN, provider)
+        registry.providerUpdate(PROVIDER_PLUGIN, alertFixture())
+        registry.unregister(PROVIDER_PLUGIN)
+        await ingest(deltaWith('alerts.engine.fire', raise))
+        hub.events.length = 0
+        const next = fakeProvider()
+        let release = (): void => {}
+        next.raise = async (...args) => {
+          next.calls.push({ method: 'raise', args })
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+          return alertFixture()
+        }
+
+        registry.register(PROVIDER_PLUGIN, next)
+        await new Promise((resolve) => setImmediate(resolve))
+        registry.unregister(PROVIDER_PLUGIN)
+        release()
+        await deltas.settled()
+
+        expect(next.callsTo('list')).to.have.lengthOf(0)
+        expect(hub.events).to.deep.equal([])
+      })
+
+      it('drops and counts a value for a new path once it holds its limit', async () => {
+        for (let i = 0; i < MAX_HELD_VALUES; i++) {
+          await ingest(deltaWith(`alerts.engine.e${i}`, raise))
+        }
+        await ingest(deltaWith('alerts.engine.e0', null))
+        await ingest(deltaWith('alerts.engine.overLimit', raise))
+
+        expect(registry.status().droppedWhileUnavailable).to.equal(1)
+        expect(provider.calls).to.have.lengthOf(0)
+      })
     })
 
     it('applies a raise and a clear on one path in the order they arrived', async () => {
