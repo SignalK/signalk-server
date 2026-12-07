@@ -128,8 +128,10 @@ const DepthSensorSettings: React.FC = () => {
   }, [])
 
   // Edits an admin left unsaved before logging out would otherwise stay on
-  // screen, and the dirty guard would keep refusing the saved layout.
-  const discardEdits = readOnly && saveState.dirty
+  // screen, and the dirty guard would keep refusing the saved layout. A save
+  // still in flight settles first: discarding now would unlock the inputs,
+  // and its completion would then mark later edits clean.
+  const discardEdits = readOnly && saveState.dirty && !saveState.isSaving
   useEffect(() => {
     if (!discardEdits) return
     fetch(DEPTH_API_PATH, { credentials: 'include' })

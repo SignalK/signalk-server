@@ -103,7 +103,7 @@ const BoatSideViewEditor: React.FC<BoatSideViewEditorProps> = ({
       const clamped = Math.max(WATERLINE_Y, Math.min(KEEL_Y, svgY))
       const depth = ((clamped - WATERLINE_Y) / DRAFT_H) * draft
       const stepped = Math.round(depth / DEPTH_STEP) * DEPTH_STEP
-      return Math.round(Math.min(draft, stepped) * 100) / 100
+      return Math.min(draft, Math.round(stepped * 100) / 100)
     },
     [draft]
   )
