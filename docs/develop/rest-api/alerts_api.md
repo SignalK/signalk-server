@@ -56,7 +56,7 @@ A displaced alert's condition may still be present, so a consumer must not repor
 
 ### Escalation
 
-The provider escalates an unacknowledged `warning` whose condition is present to `alarm` after its configured window. An operator or a source can escalate an alert to any higher priority. Escalation counts as a state change, updating `stateChangedAt`, and resets an acknowledgment. There is no de-escalation: if a condition improves, its source clears the alert and raises a new one at the lower priority.
+The provider escalates an unacknowledged `warning` whose condition is present to `alarm` after its configured window. An operator or a source can escalate an alert to any higher priority. Escalation counts as a state change, updating `stateChangedAt`, and resets an acknowledgment. There is no de-escalation: a raise never lowers the priority of an active alert. A source whose condition improves clears the alert, and its next raise starts a new alert at the lower priority only once the cleared one has resolved (see [Resolution](#resolution)). An alert whose priority needs acknowledgment stays active until an operator acknowledges it, and a raise in the meantime brings its condition back at the priority it already has.
 
 ### Sources and liveness
 
@@ -75,7 +75,7 @@ Signal K Server ships with [`@signalk/alerts-provider`](https://www.npmjs.com/pa
 When no provider is registered:
 
 - every REST endpoint except `GET /status` answers 503;
-- every `app.alerts` method throws or rejects with `AlertsProviderUnavailableError`, so a plugin can tell "no provider" from "no alerts";
+- every `app.alerts` call whose arguments are valid throws or rejects with `AlertsProviderUnavailableError`, so a plugin can tell "no provider" from "no alerts"; invalid arguments still fail validation first, while REST answers 503 before validating;
 - the server emits the `ALERTSPROVIDER` server event, `{ provider: id | null }`, on every registration and unregistration;
 - the last alert value arriving in deltas on each path is held, for a bounded number of paths, and handed to the next provider before it publishes its active set, so a clear sent once during a provider restart still ends its alert; a value for a path beyond that bound is dropped and counted;
 - after a short grace period the server raises the notification `notifications.server.alerts.provider`, and returns it to `normal` once a provider registers.
@@ -173,6 +173,6 @@ Plugins start in no fixed order, so a raise from a plugin's `start()` can reject
 
 ## Limits
 
-An alert is held in memory, persisted and published to every subscriber, so its path, message, group, `references` and `data` are bounded on every surface. The bounds are in the alert schemas in `@signalk/server-api`. The REST API and `app.alerts` reject an oversized field; a delta carrying one is ignored with a log line.
+An alert is held in memory, persisted and published to every subscriber, so its path, message, group, `references` and `data` are bounded on every surface. The bounds are in the alert schemas in `@signalk/server-api`. The REST API and `app.alerts` reject an oversized field; a delta carrying one is ignored with a log line. The exception is `references` in a delta: a list holding a reference that is not a usable path, an oversized one included, is dropped and the alert is raised without it, as for a `references` of the wrong type.
 
 The active set is capped. When it is full, a more urgent alert displaces the least urgent one: the lowest priority and, among equals, the one whose state changed longest ago. The displaced alert is resolved with `clearReason: displaced` and recorded in the audit trail as a displacement. A new alert no more urgent than everything active is refused with 409. Alerts already active keep taking updates at the cap.
