@@ -50,7 +50,10 @@ import {
   RoutePermission,
   PluginWebSocketServer,
   EnhancedDisplayUnits,
-  SKVersion
+  SKVersion,
+  Alert,
+  AlertsProvider,
+  isAlertsError
 } from '@signalk/server-api'
 import { getLogger } from '@signalk/streams/logging'
 import express, { IRouter, Request, RequestHandler, Response } from 'express'
@@ -96,6 +99,7 @@ import { queryRequest } from '../requestResponse'
 import { getMetadata } from '@signalk/path-metadata'
 import { HistoryProvider } from '@signalk/server-api/history'
 import { HistoryApiHttpRegistry } from '../api/history'
+import { AlertsApiRegistry } from '../api/alerts/registry'
 import { TrackProvider } from '@signalk/server-api/tracks'
 import { TrackApiHttpRegistry } from '../api/tracks'
 import { derivePluginId } from '../pluginid'
@@ -1131,6 +1135,34 @@ module.exports = (theApp: any) => {
     appCopy.unregisterHistoryApiProvider = () => {
       historyApiRegistry.unregisterHistoryApiProvider(plugin.id)
     }
+
+    const alertsApiRegistry: AlertsApiRegistry = app.alertsApiRegistry
+    delete (appCopy as any).alertsApiRegistry // expose only the plugin-specific facade
+    appCopy.registerAlertsProvider = (provider: AlertsProvider) => {
+      try {
+        alertsApiRegistry.register(plugin.id, provider)
+      } catch (error) {
+        // A plugin that gets no alerts provider slot is otherwise inert, so
+        // the conflict must show in its status, not only in the log.
+        if (isAlertsError(error, 'ALERTS_PROVIDER_ALREADY_REGISTERED')) {
+          app.setPluginError(plugin.id, error.message)
+        }
+        throw error
+      }
+      onStopHandlers[plugin.id].push(() => {
+        alertsApiRegistry.unregister(plugin.id)
+      })
+    }
+    appCopy.unregisterAlertsProvider = () => {
+      alertsApiRegistry.unregister(plugin.id)
+    }
+    appCopy.alertsUpdate = (alert: Alert) => {
+      alertsApiRegistry.providerUpdate(plugin.id, alert)
+    }
+    appCopy.alerts = alertsApiRegistry.api(() => ({
+      $source: plugin.id as SourceRef,
+      userId: plugin.id
+    }))
 
     const trackApiRegistry: TrackApiHttpRegistry = app.trackApiHttpRegistry
     delete (appCopy as any).trackApiHttpRegistry // expose only the plugin-specific proxy
