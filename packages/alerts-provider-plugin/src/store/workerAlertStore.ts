@@ -195,7 +195,12 @@ export class WorkerAlertStore implements IAlertStore {
     if (response.ok) {
       pending.resolve(response.value)
     } else {
-      pending.reject(new Error(response.message))
+      const error = new Error(response.message)
+      pending.reject(
+        response.code === undefined
+          ? error
+          : Object.assign(error, { code: response.code })
+      )
     }
   }
 

@@ -14,7 +14,7 @@ import * as os from 'os'
 import * as path from 'path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Worker } from 'worker_threads'
-import type { Alert } from '@signalk/server-api'
+import { isAlertsError, type Alert } from '@signalk/server-api'
 import {
   AlertManager,
   STORE_RETRY_INTERVAL_MS,
@@ -394,6 +394,16 @@ describe('alerts store worker', () => {
     expect(pendingError.message).to.include('exited')
     const laterError = await rejectionOf(store.commit(newAlertTransition()))
     expect(laterError.message).to.include('not open')
+  })
+
+  it('rejects a history cursor it did not issue with the alerts error code', async () => {
+    const store = await openStore()
+
+    const error = await rejectionOf(
+      store.queryHistory({ before: 'not a cursor' })
+    )
+
+    expect(isAlertsError(error, 'INVALID_HISTORY_CURSOR')).to.equal(true)
   })
 
   it('stops waiting for queued writes once the close timeout runs out', async () => {

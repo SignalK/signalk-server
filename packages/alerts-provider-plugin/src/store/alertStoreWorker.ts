@@ -7,6 +7,7 @@
  */
 
 import { parentPort, workerData } from 'worker_threads'
+import { isAlertsError } from '@signalk/server-api'
 import { AlertStore, asError } from './alertStore'
 import type {
   StoreRequest,
@@ -48,7 +49,12 @@ port.on('message', (request: StoreRequest) => {
     try {
       response = { id: request.id, ok: true, value: await handle(request) }
     } catch (error) {
-      response = { id: request.id, ok: false, message: asError(error).message }
+      response = {
+        id: request.id,
+        ok: false,
+        message: asError(error).message,
+        code: isAlertsError(error) ? error.code : undefined
+      }
     }
     port.postMessage(response)
   })

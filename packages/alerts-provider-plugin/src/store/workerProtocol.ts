@@ -3,7 +3,7 @@
  * the SQLite connection.
  */
 
-import type { AlertHistoryQuery } from '@signalk/server-api'
+import type { AlertHistoryQuery, AlertsErrorCode } from '@signalk/server-api'
 import type { AlertTransition } from '../types'
 
 /** What the worker is started with. */
@@ -27,4 +27,10 @@ export type StoreRequest = StoreRequestBody & { id: number }
 
 export type StoreResponse =
   | { id: number; ok: true; value: unknown }
-  | { id: number; ok: false; message: string }
+  | {
+      id: number
+      ok: false
+      message: string
+      /** Set for an alerts error, whose code decides the REST status. */
+      code: AlertsErrorCode | undefined
+    }
