@@ -104,7 +104,7 @@ describe('runDiscovery', () => {
     }) as unknown as typeof setTimeout
 
     Module._load = ((request, parent, isMain) => {
-      if (request === '@astronautlabs/mdns') {
+      if (request === '@signalk/mdns') {
         return { Browser: FakeBrowser }
       }
 
@@ -121,12 +121,6 @@ describe('runDiscovery', () => {
       if (request === 'os') {
         return {
           networkInterfaces: () => ({})
-        }
-      }
-
-      if (request === './mdnsPatch') {
-        return {
-          patchAstronautLabsMdns: () => {}
         }
       }
 
@@ -185,11 +179,10 @@ describe('runDiscovery', () => {
     discovered: DiscoveredPayload[]
   } {
     Module._load = ((request, parent, isMain) => {
-      if (request === '@astronautlabs/mdns') return { Browser: FakeBrowser }
+      if (request === '@signalk/mdns') return { Browser: FakeBrowser }
       if (request === '@canboat/canboatjs') return {}
       if (request === 'dgram') return { createSocket: () => new FakeSocket() }
       if (request === 'os') return { networkInterfaces: () => interfaces }
-      if (request === './mdnsPatch') return { patchAstronautLabsMdns: () => {} }
       return originalLoad(request, parent, isMain)
     }) as LoadFn
 

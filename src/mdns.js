@@ -17,11 +17,9 @@
 'use strict'
 
 const _ = require('lodash')
+import { Advertisement } from '@signalk/mdns'
 import { createDebug } from './debug'
-import { patchAstronautLabsMdns } from './mdnsPatch'
 const debug = createDebug('signalk-server:mdns')
-patchAstronautLabsMdns()
-const { Advertisement } = require('@astronautlabs/mdns')
 const ports = require('./ports')
 
 module.exports = function mdnsResponder(app) {

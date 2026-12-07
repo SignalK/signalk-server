@@ -60,11 +60,8 @@ describe('mdnsResponder', () => {
     debugMessages = []
 
     Module._load = ((request, parent, isMain) => {
-      if (request === '@astronautlabs/mdns') {
+      if (request === '@signalk/mdns') {
         return { Advertisement: FakeAdvertisement }
-      }
-      if (request === './mdnsPatch') {
-        return { patchAstronautLabsMdns: () => {} }
       }
       if (request === './ports') {
         return { getExternalPort: () => 3000 }

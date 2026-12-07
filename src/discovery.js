@@ -14,13 +14,11 @@
  * limitations under the License.
  */
 
+import { Browser } from '@signalk/mdns'
 import { createDebug } from './debug'
-import { patchAstronautLabsMdns } from './mdnsPatch'
 const debug = createDebug('signalk-server:discovery')
 const canboatjs = require('@canboat/canboatjs')
 const dgram = require('dgram')
-patchAstronautLabsMdns()
-const { Browser } = require('@astronautlabs/mdns')
 const { networkInterfaces } = require('os')
 
 module.exports.runDiscovery = function (app) {
