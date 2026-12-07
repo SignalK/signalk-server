@@ -11,6 +11,7 @@ import { EventEmitter } from 'events'
 import {
   AlertLimitReachedError,
   AlertNotFoundError,
+  AlertOccurrenceMismatchError,
   InvalidEscalationError,
   InvalidSilenceDurationError,
   type Alert,
@@ -381,17 +382,29 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
   /**
    * Acknowledge an alert.
    *
-   * Every alert is at its first occurrence until occurrences are counted, so
-   * `options.occurrence` cannot yet name a stale one and is not checked.
+   * A newer occurrence keeps the alert's id, so an acknowledgment sent from a
+   * display still showing the previous one would otherwise dismiss an
+   * occurrence nobody has seen. `options.occurrence` names the one the
+   * operator saw; without it the current one is acknowledged.
    */
   async acknowledge(
     alertId: string,
-    _options: AcknowledgeAlertOptions,
+    options: AcknowledgeAlertOptions,
     actor: AlertActor
   ): Promise<StateTransitionResult> {
     const alert = this.alerts.get(alertId)
     if (!alert) {
       throw new AlertNotFoundError(alertId)
+    }
+    if (
+      options.occurrence !== undefined &&
+      options.occurrence !== alert.occurrence
+    ) {
+      throw new AlertOccurrenceMismatchError(
+        alertId,
+        options.occurrence,
+        alert.occurrence
+      )
     }
 
     const result = this.stateMachine.acknowledge(alert, actor.userId)
@@ -641,6 +654,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       references: params.references ?? existing.references,
       $source: params.$source,
       priority,
+      occurrence: existing.occurrence + 1,
       message: params.message,
       group: params.group ?? existing.group,
       latching: true,
@@ -1038,9 +1052,18 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     // new priority group. `reactivate` leaves the timestamp alone for an alert
     // that was already unacknowledged, so a source-driven escalation has to
     // set it here — the timer and operator routes already do.
-    const announced: Alert = escalated
-      ? { ...updated, stateChangedAt: new Date().toISOString() }
-      : updated
+    //
+    // A condition that comes back is a new occurrence: an acknowledgment of
+    // the one that ended must not dismiss it.
+    const announced: Alert = {
+      ...updated,
+      occurrence: conditionReturned
+        ? existing.occurrence + 1
+        : existing.occurrence,
+      stateChangedAt: escalated
+        ? new Date().toISOString()
+        : updated.stateChangedAt
+    }
 
     this.alerts.set(existing.id, announced)
 

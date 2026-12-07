@@ -11,6 +11,7 @@ import {
 } from '../../packages/alerts-provider-plugin/src/config'
 import {
   AlertLimitReachedError,
+  AlertOccurrenceMismatchError,
   AlertNotFoundError,
   InvalidEscalationError,
   InvalidSilenceDurationError,
@@ -1536,6 +1537,106 @@ describe('AlertManager', () => {
       fakeTimers.advanceTime(600 * 1000)
       await Promise.resolve()
       expect(manager.get(alert.id)?.stale).to.equal(false)
+    })
+  })
+
+  describe('occurrences', () => {
+    let store: MockAlertStore
+
+    beforeEach(() => {
+      manager.stop()
+      store = new MockAlertStore()
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      manager.on('alert', (event: AlertEvent) => events.push(event))
+    })
+
+    it('counts each latching occurrence on the alert it replaces', async () => {
+      const first = await manager.raise(...raiseArgs({ latching: true }))
+      const second = await manager.raise(...raiseArgs({ latching: true }))
+
+      expect(first.occurrence).to.equal(1)
+      expect(second.id).to.equal(first.id)
+      expect(second.occurrence).to.equal(2)
+      expect(store.getStoredAlert(first.id)?.occurrence).to.equal(2)
+    })
+
+    it('refuses an acknowledgment of an occurrence the alert has moved past', async () => {
+      const first = await manager.raise(...raiseArgs({ latching: true }))
+      await manager.raise(...raiseArgs({ latching: true }))
+      const before = manager.get(first.id)
+      events.length = 0
+      store.resetHistory()
+
+      const error = await rejectionOf(
+        manager.acknowledge(first.id, { occurrence: 1 }, operator())
+      )
+
+      expect(error).to.be.instanceOf(AlertOccurrenceMismatchError)
+      expect(manager.get(first.id)).to.deep.equal(before)
+      expect(events).to.deep.equal([])
+      expect(store.history).to.deep.equal([])
+    })
+
+    it('acknowledges the current occurrence when none is named', async () => {
+      const first = await manager.raise(...raiseArgs({ latching: true }))
+      await manager.raise(...raiseArgs({ latching: true }))
+
+      await manager.acknowledge(first.id, {}, operator())
+
+      expect(manager.get(first.id)).to.equal(null)
+    })
+
+    it('acknowledges an occurrence named as the current one', async () => {
+      const first = await manager.raise(...raiseArgs({ latching: true }))
+      await manager.raise(...raiseArgs({ latching: true }))
+
+      await manager.acknowledge(first.id, { occurrence: 2 }, operator())
+
+      expect(manager.get(first.id)).to.equal(null)
+    })
+
+    it('counts a condition that returns before the alert was acknowledged', async () => {
+      // The operator who saw it end would otherwise acknowledge it as active.
+      const alert = await manager.raise(...raiseArgs())
+      await manager.clearCondition(alert.id, sourceActor())
+
+      const returned = await manager.raise(...raiseArgs())
+
+      expect(returned.id).to.equal(alert.id)
+      expect(returned.condition).to.equal(true)
+      expect(returned.occurrence).to.equal(2)
+      const error = await rejectionOf(
+        manager.acknowledge(alert.id, { occurrence: 1 }, operator())
+      )
+      expect(error).to.be.instanceOf(AlertOccurrenceMismatchError)
+    })
+
+    it('does not count a repeat, an update or an escalation', async () => {
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
+      await manager.raise(...raiseArgs({ priority: 'warning' }))
+      await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'reading 12' })
+      )
+      await manager.raise(...raiseArgs({ priority: 'alarm' }))
+      await manager.escalate(alert.id, 'emergency', operator())
+
+      expect(manager.get(alert.id)?.occurrence).to.equal(1)
+    })
+
+    it('starts a new alert at the first occurrence after resolution', async () => {
+      const first = await manager.raise(...raiseArgs({ latching: true }))
+      await manager.raise(...raiseArgs({ latching: true }))
+      await manager.acknowledge(first.id, {}, operator())
+
+      const next = await manager.raise(...raiseArgs({ latching: true }))
+
+      expect(next.id).to.not.equal(first.id)
+      expect(next.occurrence).to.equal(1)
     })
   })
 
