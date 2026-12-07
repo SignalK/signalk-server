@@ -2442,6 +2442,33 @@ describe('AlertManager', () => {
 
     // One device seen through two gateways repeats one alert under two
     // $source values. Neither repeat says anything new.
+    // Delta ingress hands a clear over without waiting for the raise before
+    // it to be written, so the raise has to be in the registry by then.
+    it('applies a clear that arrives while its raise is being written', async () => {
+      const store = new GatedAlertStore()
+      manager.stop()
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      // The worker store writes in the order transitions queue their writes.
+      const releaseRaise = store.hold()
+      const releaseClear = store.hold()
+
+      const raised = manager.raise(...raiseArgs({ priority: 'alarm' }))
+      const [existing] = manager.list()
+      expect(existing, 'the raise is in the registry before its write').to.exist
+      const cleared = manager.clearCondition(existing!.id, sourceActor())
+      releaseRaise()
+      releaseClear()
+      await Promise.all([raised, cleared])
+
+      expect(manager.get(existing!.id)?.condition).to.equal(false)
+      expect(store.getStoredAlert(existing!.id)?.condition).to.equal(false)
+    })
+
     it('treats an identical repeat from another source as a heartbeat', async () => {
       const store = new MockAlertStore()
       const published: Alert[] = []
