@@ -1395,6 +1395,35 @@ describe('Deltacache', () => {
       })
   })
 
+  it('pruneContexts keeps a stale context the caller holds', function () {
+    const kept = 'vessels.urn:mrn:imo:mmsi:230000001'
+    const pruned = 'vessels.urn:mrn:imo:mmsi:230000002'
+    const deltaCache = theServer.app.deltaCache
+    for (const context of [kept, pruned]) {
+      deltaCache.onValue({
+        context,
+        $source: 'ais.1',
+        source: { label: 'ais.1' },
+        timestamp: '2024-01-15T10:30:00.000Z',
+        path: 'navigation.speedOverGround',
+        value: 1
+      })
+      // Aged by hand so the sweep below reaches only these two contexts,
+      // not the rest of the shared server's cache.
+      deltaCache.lastModifieds[context] = 0
+    }
+    const ONE_HOUR_SECONDS = 3600
+
+    deltaCache.pruneContexts(ONE_HOUR_SECONDS, (context) => context === kept)
+
+    const vessels = deltaCache.cache.vessels
+    vessels.should.have.property('urn:mrn:imo:mmsi:230000001')
+    vessels.should.not.have.property('urn:mrn:imo:mmsi:230000002')
+
+    deltaCache.pruneContexts(ONE_HOUR_SECONDS, () => false)
+    vessels.should.not.have.property('urn:mrn:imo:mmsi:230000001')
+  })
+
   it('deleteContext removes the context entries from preferredSources', function () {
     // Regression test for a memory leak: preferredSources is keyed
     // `${context}\0${path}` and previously only grew, since

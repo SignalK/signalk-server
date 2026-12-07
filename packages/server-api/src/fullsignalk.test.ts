@@ -927,6 +927,53 @@ describe('Mixed source shapes for one NMEA0183 source', function () {
   })
 })
 
+describe('FullSignalK.pruneContexts', function () {
+  const KEPT = 'vessels.urn:mrn:imo:mmsi:200000001'
+  const PRUNED = 'vessels.urn:mrn:imo:mmsi:200000002'
+  const PRUNE_ALL_SECONDS = -1
+
+  function withContexts(): FullSignalK {
+    const fullSignalK = new FullSignalK()
+    for (const context of [KEPT, PRUNED]) {
+      fullSignalK.addDelta({
+        context,
+        updates: [
+          {
+            $source: 'ais.1',
+            timestamp: '2026-01-01T00:00:00.000Z',
+            values: [{ path: 'navigation.speedOverGround', value: 1 }]
+          }
+        ]
+      })
+    }
+    return fullSignalK
+  }
+
+  it('keeps a stale context the caller holds', function () {
+    const fullSignalK = withContexts()
+
+    fullSignalK.pruneContexts(PRUNE_ALL_SECONDS, (context) => context === KEPT)
+
+    expect(Object.keys(fullSignalK.retrieve().vessels)).to.deep.equal([
+      'urn:mrn:imo:mmsi:200000001'
+    ])
+  })
+
+  it('prunes a context once the caller no longer holds it', function () {
+    const fullSignalK = withContexts()
+    let held = true
+    fullSignalK.pruneContexts(
+      PRUNE_ALL_SECONDS,
+      (context) => held && context === KEPT
+    )
+
+    held = false
+    fullSignalK.pruneContexts(PRUNE_ALL_SECONDS, () => held)
+
+    expect(fullSignalK.retrieve().vessels).to.deep.equal({})
+  })
+})
+
 describe('FullSignalK.deletePath', function () {
   const CONTEXT = 'vessels.urn:mrn:imo:mmsi:200000000'
 
@@ -964,7 +1011,9 @@ describe('FullSignalK.deletePath', function () {
 
     fullSignalK.deletePath(CONTEXT, 'alerts.engine.overheat')
 
-    expect(vessel(fullSignalK).alerts.engine).to.have.all.keys('oilPressureLow')
+    expect(Object.keys(vessel(fullSignalK).alerts.engine)).to.deep.equal([
+      'oilPressureLow'
+    ])
   })
 
   it('ignores a path that is not there', function () {
@@ -973,7 +1022,9 @@ describe('FullSignalK.deletePath', function () {
     fullSignalK.deletePath(CONTEXT, 'alerts.hull.leak')
     fullSignalK.deletePath('vessels.unknown', 'alerts.engine.overheat')
 
-    expect(vessel(fullSignalK).alerts.engine).to.have.all.keys('overheat')
+    expect(Object.keys(vessel(fullSignalK).alerts.engine)).to.deep.equal([
+      'overheat'
+    ])
   })
 
   it('does not step onto an object prototype', function () {

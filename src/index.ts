@@ -717,11 +717,18 @@ class Server {
 
     this.app.intervals = []
 
+    // Read at each sweep: the alerts API starts after these timers, and a
+    // reload replaces it.
+    const holdsActiveAlerts = (context: string) =>
+      (app as { alertDeltas?: AlertDeltas }).alertDeltas?.holdsActiveAlerts(
+        context
+      ) === true
     this.app.intervals.push(
       setInterval(
         app.signalk.pruneContexts.bind(
           app.signalk,
-          (app.config.settings.pruneContextsMinutes || 60) * 60
+          (app.config.settings.pruneContextsMinutes || 60) * 60,
+          holdsActiveAlerts
         ),
         60 * 1000
       )
@@ -730,7 +737,8 @@ class Server {
       setInterval(
         app.deltaCache.pruneContexts.bind(
           app.deltaCache,
-          (app.config.settings.pruneContextsMinutes || 60) * 60
+          (app.config.settings.pruneContextsMinutes || 60) * 60,
+          holdsActiveAlerts
         ),
         60 * 1000
       )

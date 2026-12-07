@@ -931,12 +931,20 @@ export default class DeltaCache {
     }
   }
 
-  pruneContexts(seconds: number) {
+  /**
+   * Delete every context not modified in `seconds`, except those `keep`
+   * holds: a context can outlive its updates, such as one whose only data
+   * is an active alert.
+   */
+  pruneContexts(
+    seconds: number,
+    keep: (contextKey: string) => boolean = () => false
+  ) {
     debug('pruning contexts...')
     const threshold = Date.now() - seconds * 1000
     const pruned = new Set<string>()
     for (const contextKey in this.lastModifieds) {
-      if (this.lastModifieds[contextKey] < threshold) {
+      if (this.lastModifieds[contextKey] < threshold && !keep(contextKey)) {
         this.deleteContextEntries(contextKey)
         delete this.lastModifieds[contextKey]
         pruned.add(contextKey)

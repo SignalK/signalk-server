@@ -206,6 +206,37 @@ describe('alerts deltas', () => {
       expect(hub.events).to.deep.equal(['publish', 'publish'])
     })
 
+    it('holds a context while it has an active alert', () => {
+      const overheat = alertFixture({
+        id: 'overheat',
+        path: 'engine.overheat' as Path,
+        context: AIS_CONTEXT
+      })
+      const fire = alertFixture({
+        id: 'fire',
+        path: 'engine.fire' as Path,
+        context: AIS_CONTEXT
+      })
+      registry.providerUpdate(PROVIDER_PLUGIN, overheat)
+      registry.providerUpdate(PROVIDER_PLUGIN, fire)
+      expect(deltas.holdsActiveAlerts(AIS_CONTEXT)).to.equal(true)
+      expect(deltas.holdsActiveAlerts(SELF_CONTEXT)).to.equal(false)
+
+      registry.providerUpdate(PROVIDER_PLUGIN, {
+        ...overheat,
+        state: 'normal',
+        clearReason: 'condition'
+      })
+      expect(deltas.holdsActiveAlerts(AIS_CONTEXT)).to.equal(true)
+
+      registry.providerUpdate(PROVIDER_PLUGIN, {
+        ...fire,
+        state: 'normal',
+        clearReason: 'acknowledged'
+      })
+      expect(deltas.holdsActiveAlerts(AIS_CONTEXT)).to.equal(false)
+    })
+
     it('publishes an alert without a context on the self vessel', () => {
       registry.providerUpdate(PROVIDER_PLUGIN, alertFixture())
 
@@ -687,6 +718,54 @@ describe('alerts deltas in the data model', () => {
     await server.stop()
   })
 
+  // An AIS target whose only data is an active alert stops sending
+  // position reports long before the alert ends; pruning its context would
+  // take the alert out of the model while the provider still holds it.
+  it('keeps a context holding an active alert through a prune', async () => {
+    const app = (
+      server.server as unknown as {
+        app: {
+          alertDeltas: { holdsActiveAlerts(context: string): boolean }
+          deltaCache: {
+            lastModifieds: Record<string, number>
+            pruneContexts(s: number, keep: (c: string) => boolean): void
+          }
+          signalk: {
+            pruneContexts(s: number, keep: (c: string) => boolean): void
+            retrieve(): { vessels: Record<string, unknown> }
+          }
+        }
+      }
+    ).app
+    const ONE_HOUR_SECONDS = 3600
+    const ages = app.signalk as unknown as {
+      lastModifieds: Record<string, number>
+    }
+    const prune = () => {
+      // Aged by hand: a real sweep needs an hour of silence.
+      ages.lastModifieds[AIS_CONTEXT] = 0
+      app.deltaCache.lastModifieds[AIS_CONTEXT] = 0
+      const keep = (context: string) =>
+        app.alertDeltas.holdsActiveAlerts(context)
+      app.signalk.pruneContexts(ONE_HOUR_SECONDS, keep)
+      app.deltaCache.pruneContexts(ONE_HOUR_SECONDS, keep)
+    }
+    const aisId = AIS_CONTEXT.slice('vessels.'.length)
+    const alert = alertFixture({ context: AIS_CONTEXT })
+
+    registry.providerUpdate(PROVIDER_PLUGIN, alert)
+    prune()
+    expect(app.signalk.retrieve().vessels).to.have.property(aisId)
+
+    registry.providerUpdate(PROVIDER_PLUGIN, {
+      ...alert,
+      state: 'normal',
+      clearReason: 'condition'
+    })
+    prune()
+    expect(app.signalk.retrieve().vessels).to.not.have.property(aisId)
+  })
+
   it('does not replay a resolved alert to a new subscriber', async () => {
     registry.providerUpdate(
       PROVIDER_PLUGIN,
@@ -728,6 +807,6 @@ describe('alerts deltas in the data model', () => {
     }
 
     const model = await server.selfGetJsonV1('alerts')
-    expect(model.engine).to.have.all.keys('overheat')
+    expect(Object.keys(model.engine)).to.deep.equal(['overheat'])
   })
 })

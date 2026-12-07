@@ -102,6 +102,8 @@ export class AlertDeltas {
   private stopped = false
   private readonly queues = new Map<string, Promise<void>>()
   private readonly warned = new Set<string>()
+  /** The paths of the active alerts published, by context. */
+  private readonly mirrored = new Map<Context, Set<string>>()
 
   constructor(
     private readonly app: AlertDeltasApplication,
@@ -133,6 +135,14 @@ export class AlertDeltas {
       unsubscribe()
     }
     await this.settled()
+  }
+
+  /**
+   * Whether the model mirrors an active alert in the context, so pruning
+   * the context would take the alert out of the model.
+   */
+  holdsActiveAlerts(context: string): boolean {
+    return this.mirrored.has(context as Context)
   }
 
   /** Resolves once every value taken out of the chain has been applied. */
@@ -180,6 +190,25 @@ export class AlertDeltas {
     if (alert.state === 'normal') {
       this.app.deltaCache.removePath(context, path)
       this.app.signalk.deletePath(context, path)
+      this.forget(context, alert.path)
+    } else {
+      this.remember(context, alert.path)
+    }
+  }
+
+  private remember(context: Context, path: string): void {
+    const paths = this.mirrored.get(context)
+    if (paths) {
+      paths.add(path)
+    } else {
+      this.mirrored.set(context, new Set([path]))
+    }
+  }
+
+  private forget(context: Context, path: string): void {
+    const paths = this.mirrored.get(context)
+    if (paths?.delete(path) && paths.size === 0) {
+      this.mirrored.delete(context)
     }
   }
 

@@ -478,10 +478,21 @@ export class FullSignalK extends EventEmitter {
     this.lastModifieds[contextKey] = Date.now()
   }
 
-  pruneContexts(seconds: number): void {
+  /**
+   * Delete every context not modified in `seconds`, except those `keep`
+   * holds: a context can outlive its updates, such as one whose only data
+   * is an active alert.
+   */
+  pruneContexts(
+    seconds: number,
+    keep: (contextKey: string) => boolean = () => false
+  ): void {
     const threshold = Date.now() - seconds * 1000
     for (const contextKey of Object.keys(this.lastModifieds)) {
-      if ((this.lastModifieds[contextKey] ?? 0) < threshold) {
+      if (
+        (this.lastModifieds[contextKey] ?? 0) < threshold &&
+        !keep(contextKey)
+      ) {
         this.deleteContext(contextKey)
         delete this.lastModifieds[contextKey]
       }
