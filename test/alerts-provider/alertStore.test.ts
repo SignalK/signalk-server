@@ -9,9 +9,9 @@ import {
 } from '../../packages/alerts-provider-plugin/src/store/alertStore'
 import type {
   Alert,
-  AlertTransition,
-  HistoryEntry
-} from '../../packages/alerts-provider-plugin/src/types'
+  AlertHistoryEntry as HistoryEntry
+} from '@signalk/server-api'
+import type { AlertTransition } from '../../packages/alerts-provider-plugin/src/types'
 import { asPath, asSourceRef, storedAlert } from './helpers/fixtures'
 
 /** The mode the store must give the database file. */
@@ -348,6 +348,7 @@ describe('AlertStore', () => {
         },
         priority: 'emergency',
         state: 'acknowledged',
+        occurrence: 3,
         condition: true,
         latching: true,
         silenced: true,

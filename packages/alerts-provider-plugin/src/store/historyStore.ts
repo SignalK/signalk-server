@@ -8,17 +8,16 @@
  */
 
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
-import type { Context, Path, SourceRef } from '@signalk/server-api'
-import { InvalidHistoryCursorError } from '../errors'
+import {
+  InvalidHistoryCursorError,
+  type AlertHistoryEntry as HistoryEntry,
+  type AlertHistoryEventType as HistoryEventType,
+  type AlertHistoryPage as HistoryPage,
+  type AlertHistoryQuery as HistoryQuery,
+  type AlertPriority,
+  type AlertState
+} from '@signalk/server-api'
 import { asRecord, parseJson } from './jsonColumn'
-import type {
-  AlertPriority,
-  AlertState,
-  HistoryEntry,
-  HistoryEventType,
-  HistoryPage,
-  HistoryQuery
-} from '../types'
 
 const MILLISECONDS_PER_DAY = 24 * 60 * 60 * 1000
 
@@ -274,10 +273,10 @@ function rowToHistoryEntry(row: HistoryRow): HistoryEntry {
   const entry: HistoryEntry = {
     id: row.id,
     alertId: row.alert_id,
-    path: row.path as Path,
+    path: row.path,
     priority: row.priority as AlertPriority,
     message: row.message,
-    $source: row.source_ref as SourceRef,
+    $source: row.source_ref,
     eventType: row.event_type as HistoryEventType,
     timestamp: row.timestamp
   }
@@ -285,7 +284,7 @@ function rowToHistoryEntry(row: HistoryRow): HistoryEntry {
   // Tested against null rather than truthiness, so an empty string a caller
   // stored comes back as the empty string it was.
   if (row.context !== null) {
-    entry.context = row.context as Context
+    entry.context = row.context
   }
   if (row.user_id !== null) {
     entry.userId = row.user_id

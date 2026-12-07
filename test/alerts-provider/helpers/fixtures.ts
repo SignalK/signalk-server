@@ -6,15 +6,19 @@
  * strings.
  */
 
-import type { Context, Path, SourceRef } from '@signalk/server-api'
-import type { CreateAlertParams } from '../../../packages/alerts-provider-plugin/src/alertStateMachine'
 import type {
   Alert,
+  AlertHistoryEntry as HistoryEntry,
+  AlertHistoryEventType as HistoryEventType,
+  AlertHistoryPage as HistoryPage,
+  AlertHistoryQuery as HistoryQuery,
+  Context,
+  Path,
+  SourceRef
+} from '@signalk/server-api'
+import type { CreateAlertParams } from '../../../packages/alerts-provider-plugin/src/alertStateMachine'
+import type {
   AlertTransition,
-  HistoryEntry,
-  HistoryPage,
-  HistoryEventType,
-  HistoryQuery,
   IAlertStore
 } from '../../../packages/alerts-provider-plugin/src/types'
 
@@ -84,6 +88,7 @@ export function storedAlert(overrides: StoredAlertOverrides = {}): Alert {
     $source: asSourceRef($source ?? 'stored-source'),
     priority: 'alarm',
     state: 'unacknowledged',
+    occurrence: 1,
     condition: true,
     latching: false,
     silenced: false,

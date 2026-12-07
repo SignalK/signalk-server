@@ -11,7 +11,7 @@ import {
   AlertNotFoundError,
   InvalidEscalationError,
   InvalidSilenceDurationError
-} from '../../packages/alerts-provider-plugin/src/errors'
+} from '@signalk/server-api'
 import type { AlertTransition } from '../../packages/alerts-provider-plugin/src/types'
 import { FakeTimerFunctions } from './helpers/fakeTimerFunctions'
 import {
@@ -141,7 +141,7 @@ class GatedAlertStore extends MockAlertStore {
 }
 
 const SILENCE_DURATION_ERROR =
-  'Silence duration must be a positive number of milliseconds'
+  'Silence duration must be a positive number of seconds'
 
 describe('AlertManager', () => {
   let manager: AlertManager

@@ -10,19 +10,18 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type { DatabaseSync, SQLInputValue, StatementSync } from 'node:sqlite'
-import type { Context, Path, SourceRef, Value } from '@signalk/server-api'
 import { HistoryStore } from './historyStore'
 import { asRecord, parseJson } from './jsonColumn'
-import { ALERT_PRIORITIES, ALERT_STATES } from '../types'
-import type {
-  Alert,
-  AlertPriority,
-  AlertState,
-  AlertTransition,
-  HistoryPage,
-  HistoryQuery,
-  IAlertStore
-} from '../types'
+import {
+  ALERT_PRIORITIES,
+  ALERT_STATES,
+  type Alert,
+  type AlertHistoryPage as HistoryPage,
+  type AlertHistoryQuery as HistoryQuery,
+  type AlertPriority,
+  type AlertState
+} from '@signalk/server-api'
+import type { AlertTransition, IAlertStore } from '../types'
 
 const SCHEMA_VERSION = 1
 
@@ -62,6 +61,7 @@ interface AlertRow {
   source_obj: string | null
   priority: string
   state: string
+  occurrence: number
   condition: number
   latching: number
   silenced: number
@@ -212,13 +212,14 @@ export class AlertStore implements IAlertStore {
         writeAlert: db.prepare(`
           INSERT OR REPLACE INTO alerts (
             id, path, context, references_json, source_ref, source_obj,
-            priority, state, condition, latching, silenced, silenced_until,
+            priority, state, occurrence, condition, latching, silenced,
+            silenced_until,
             message, group_name, data, raised_at, state_changed_at,
             acknowledged_at, acknowledged_by, cleared_at, source_online,
             last_source_update, stale
           ) VALUES (
             $id, $path, $context, $references_json, $source_ref, $source_obj,
-            $priority, $state, $condition, $latching, $silenced,
+            $priority, $state, $occurrence, $condition, $latching, $silenced,
             $silenced_until, $message, $group_name, $data, $raised_at,
             $state_changed_at, $acknowledged_at, $acknowledged_by, $cleared_at,
             $source_online, $last_source_update, $stale
@@ -433,6 +434,7 @@ function migrateToV1(db: DatabaseSync): void {
         source_obj TEXT,
         priority TEXT NOT NULL,
         state TEXT NOT NULL,
+        occurrence INTEGER NOT NULL,
         condition INTEGER NOT NULL,
         latching INTEGER NOT NULL,
         silenced INTEGER NOT NULL,
@@ -518,6 +520,7 @@ function alertToRow(
     source_obj: alert.source ? JSON.stringify(alert.source) : null,
     priority: alert.priority,
     state: alert.state,
+    occurrence: alert.occurrence,
     condition: alert.condition ? 1 : 0,
     latching: alert.latching ? 1 : 0,
     silenced: alert.silenced ? 1 : 0,
@@ -553,10 +556,11 @@ function rowToAlert(row: AlertRow): Alert {
 
   const alert: Alert = {
     id: row.id,
-    path: row.path as Path,
-    $source: row.source_ref as SourceRef,
+    path: row.path,
+    $source: row.source_ref,
     priority: row.priority as AlertPriority,
     state: row.state as AlertState,
+    occurrence: row.occurrence,
     condition: row.condition === 1,
     latching: row.latching === 1,
     silenced: row.silenced === 1,
@@ -571,12 +575,12 @@ function rowToAlert(row: AlertRow): Alert {
   // Tested against null rather than truthiness: an empty string is how a
   // caller clears one of these fields, and it has to survive a restart.
   if (row.context !== null) {
-    alert.context = row.context as Context
+    alert.context = row.context
   }
   if (row.references_json !== null) {
     const parsed = parseJson(row.references_json)
     if (Array.isArray(parsed)) {
-      alert.references = parsed as Path[]
+      alert.references = parsed as string[]
     }
   }
   if (row.source_obj !== null) {
@@ -594,7 +598,7 @@ function rowToAlert(row: AlertRow): Alert {
   if (row.data !== null) {
     const parsed = asRecord(parseJson(row.data))
     if (parsed) {
-      alert.data = parsed as Record<string, Value>
+      alert.data = parsed
     }
   }
   if (row.acknowledged_at !== null) {

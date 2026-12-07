@@ -3,10 +3,7 @@ import {
   AlertStateMachine,
   createAlert
 } from '../../packages/alerts-provider-plugin/src/alertStateMachine'
-import type {
-  Alert,
-  AlertPriority
-} from '../../packages/alerts-provider-plugin/src/types'
+import type { Alert, AlertPriority } from '@signalk/server-api'
 import {
   presentAlert,
   raiseParams,
@@ -31,6 +28,11 @@ describe('AlertStateMachine', () => {
       expect(alert.state).to.equal('unacknowledged')
       expect(alert.condition).to.equal(true)
       expect(alert.silenced).to.equal(false)
+    })
+
+    it('should start at the first occurrence', () => {
+      expect(makeAlert().occurrence).to.equal(1)
+      expect(makeAlert({ latching: true }).occurrence).to.equal(1)
     })
 
     it('should generate a unique ID', () => {

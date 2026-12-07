@@ -18,7 +18,7 @@ import {
   type AlertManagerConfig
 } from '../../packages/alerts-provider-plugin/src/alertManager'
 import { AlertStore } from '../../packages/alerts-provider-plugin/src/store/alertStore'
-import type { Alert } from '../../packages/alerts-provider-plugin/src/types'
+import type { Alert } from '@signalk/server-api'
 import { FakeTimerFunctions } from './helpers/fakeTimerFunctions'
 import {
   asPath,

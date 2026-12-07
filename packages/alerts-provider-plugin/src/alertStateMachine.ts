@@ -6,8 +6,14 @@
  * alert waiting for acknowledgment.
  */
 
-import type { Context, Path, SourceRef, Value } from '@signalk/server-api'
-import type { Alert, AlertPriority, AlertState } from './types'
+import type {
+  Alert,
+  AlertPriority,
+  AlertState,
+  Context,
+  Path,
+  SourceRef
+} from '@signalk/server-api'
 
 /**
  * Parameters for creating a new alert.
@@ -38,7 +44,7 @@ export interface CreateAlertParams {
    */
   latching?: boolean
   /** Additional context data */
-  data?: Record<string, Value>
+  data?: Record<string, unknown>
   /** Vessel context for multi-vessel deployments */
   context?: Context
 }
@@ -78,6 +84,7 @@ export function createAlert(params: CreateAlertParams): Alert {
     source: params.source,
     priority: params.priority,
     state: 'unacknowledged',
+    occurrence: 1,
     // A momentary event is over by the time anyone hears of it.
     condition: !latching,
     ...(latching ? { clearedAt: now } : {}),

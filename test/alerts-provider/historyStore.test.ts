@@ -7,9 +7,11 @@ import {
   AlertStore,
   MAX_VACUUM_PAGES_PER_PRUNE
 } from '../../packages/alerts-provider-plugin/src/store/alertStore'
-import { InvalidHistoryCursorError } from '../../packages/alerts-provider-plugin/src/errors'
+import {
+  InvalidHistoryCursorError,
+  type AlertHistoryEntry as HistoryEntry
+} from '@signalk/server-api'
 import { historySelect } from '../../packages/alerts-provider-plugin/src/store/historyStore'
-import type { HistoryEntry } from '../../packages/alerts-provider-plugin/src/types'
 import { asContext, asPath, asSourceRef, storedAlert } from './helpers/fixtures'
 
 /**

@@ -8,25 +8,23 @@
  */
 
 import { EventEmitter } from 'events'
-import type { Context, Path, SourceRef } from '@signalk/server-api'
-import {
-  PRIORITY_RANK,
-  type Alert,
-  type AlertClearReason,
-  type AlertFilter,
-  type AlertPriority,
-  type AlertState,
-  type AlertTransition,
-  type HistoryEntry,
-  type HistoryEventType,
-  type IAlertStore
-} from './types'
 import {
   AlertLimitReachedError,
   AlertNotFoundError,
   InvalidEscalationError,
-  InvalidSilenceDurationError
-} from './errors'
+  InvalidSilenceDurationError,
+  type Alert,
+  type AlertClearReason,
+  type AlertFilter,
+  type AlertHistoryEntry as HistoryEntry,
+  type AlertHistoryEventType as HistoryEventType,
+  type AlertPriority,
+  type AlertState,
+  type Context,
+  type Path,
+  type SourceRef
+} from '@signalk/server-api'
+import { PRIORITY_RANK, type AlertTransition, type IAlertStore } from './types'
 import {
   AlertStateMachine,
   createAlert,
@@ -1291,7 +1289,7 @@ export class AlertManager extends EventEmitter {
     await this.commit({ alertId, alert: unsilenced, history })
   }
 
-  private getIndexKey(path: Path, context?: Context): string {
+  private getIndexKey(path: string, context?: string): string {
     // JSON-encoded rather than joined with a separator, so a path containing
     // the separator cannot forge a context-scoped key.
     return JSON.stringify([context ?? null, path])

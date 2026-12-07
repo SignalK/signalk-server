@@ -5,7 +5,7 @@
  * after a configurable timeout.
  */
 
-import type { AlertPriority } from './types'
+import type { AlertPriority } from '@signalk/server-api'
 
 const MILLISECONDS_PER_SECOND = 1000
 
