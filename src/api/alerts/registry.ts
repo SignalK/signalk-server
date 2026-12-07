@@ -190,6 +190,10 @@ export class AlertsApiRegistry {
     }
   }
 
+  hasProvider(): boolean {
+    return this.holder !== null
+  }
+
   /** Record an alert delta dropped because no provider could take it. */
   countDroppedWhileUnavailable(): void {
     this.droppedWhileUnavailable++

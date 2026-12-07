@@ -9,6 +9,7 @@ import { AutopilotApi } from './autopilot'
 import { RadarApi } from './radar'
 import { BLEApi } from './ble'
 import { AlertsApiRegistry, AlertsApplication } from './alerts/registry'
+import { initAlertsRoutes } from './alerts'
 import { HistoryApiHttpRegistry, HistoryApplication } from './history'
 import { TrackApiHttpRegistry, TrackApplication } from './tracks'
 import { SignalKApiId, WithFeatures } from '@signalk/server-api'
@@ -116,6 +117,8 @@ export const startApis = (
   )
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ;(app as any).alertsApiRegistry = alertsApiRegistry
+  initAlertsRoutes(app, alertsApiRegistry)
+  apiList.push('alerts')
 
   const trackApiHttpRegistry = new TrackApiHttpRegistry(app as TrackApplication)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
