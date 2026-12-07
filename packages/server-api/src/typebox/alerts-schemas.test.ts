@@ -117,9 +117,15 @@ describe('RaiseAlertRequestSchema', () => {
     ).to.equal(false)
   })
 
-  it('accepts the self alias and refuses a context without an identity', () => {
+  it('accepts the self alias and refuses a context without an identity or with a NUL', () => {
     expect(validRaise({ context: 'vessels.self' })).to.equal(true)
-    for (const context of ['foo', 'vessels', 'vessels.', '.self']) {
+    for (const context of [
+      'foo',
+      'vessels',
+      'vessels.',
+      '.self',
+      'vessels.a\u0000b'
+    ]) {
       expect(validRaise({ context }), context).to.equal(false)
     }
   })

@@ -120,8 +120,9 @@ export const AlertContextSchema = Type.String({
     'A Signal K context, such as a vessel: a type and an identity, ' +
     'separated by a dot.',
   maxLength: MAX_ALERT_CONTEXT_LENGTH,
-  // The data model stores only contexts with an identity segment.
-  pattern: '^[^.]+\\.[^.]+',
+  // The data model stores only contexts with an identity segment, and some
+  // node:sqlite releases cut a stored string at its first NUL.
+  pattern: '^[^.\\u0000]+\\.[^\\u0000]+$',
   examples: ['vessels.urn:mrn:imo:mmsi:230099999']
 })
 
