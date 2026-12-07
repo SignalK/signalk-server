@@ -23,6 +23,10 @@ function replayedProviderEvent(
       ws.close()
       reject(new Error('no ALERTSPROVIDER event'))
     }, EVENT_TIMEOUT_MS)
+    ws.on('error', (error) => {
+      clearTimeout(timer)
+      reject(error)
+    })
     ws.on('message', (raw) => {
       const message = JSON.parse(raw.toString())
       if (message.type === 'ALERTSPROVIDER') {
