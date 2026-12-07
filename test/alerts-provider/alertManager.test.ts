@@ -1525,6 +1525,30 @@ describe('AlertManager', () => {
       expect(again.state).to.equal('unacknowledged')
     })
 
+    it('treats a raise that omits latching as ongoing, whoever latched before', async () => {
+      const heartbeatMs = (defaultConfig.sourceTimeoutSeconds * 1000) / 2
+      const escalationMs = defaultConfig.escalation.timeoutSeconds * 1000
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', latching: true, $source: 'a' })
+      )
+      events.length = 0
+
+      for (let elapsed = 0; elapsed < escalationMs; elapsed += heartbeatMs) {
+        await manager.raise(...raiseArgs({ priority: 'warning', $source: 'b' }))
+        fakeTimers.advanceTime(heartbeatMs)
+      }
+      await Promise.resolve()
+
+      const current = manager.get(alert.id)
+      expect(current?.condition).to.equal(true)
+      expect(current?.latching).to.equal(false)
+      expect(current?.stale).to.equal(false)
+      // Only the condition arriving and the timer escalating it are news; the
+      // repeats in between are heartbeats.
+      expect(events.map((e) => e.type)).to.deep.equal(['raised', 'escalated'])
+      expect(current?.priority).to.equal('alarm')
+    })
+
     it('turns an ongoing alert into an occurrence rather than a repeat', async () => {
       const alert = await manager.raise(...raiseArgs())
       await manager.acknowledge(alert.id, {}, operator('operator'))

@@ -616,13 +616,17 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
    * Route a raise for an alert that already exists: a latching raise is a new
    * occurrence, a repeat refreshes the alert, and a higher priority or a
    * returning condition re-announces it.
+   *
+   * Latching is a property of the raise, not of the path. A source reporting
+   * an ongoing condition omits it, and inheriting it from an alert another
+   * source latched would turn every heartbeat into a new occurrence.
    */
   private raiseExisting(
     existing: Alert,
     params: CreateAlertParams,
     actor: AlertActor
   ): Promise<Alert> {
-    if (params.latching ?? existing.latching) {
+    if (params.latching === true) {
       return this.raiseOccurrence(existing, params, actor)
     }
     return isRepeat(existing, params)
@@ -727,7 +731,8 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       $source: params.$source,
       message: params.message,
       group: params.group ?? alert.group,
-      latching: params.latching ?? alert.latching,
+      // Only a latching raise reaches an occurrence, so this one is ongoing.
+      latching: false,
       references: params.references ?? alert.references,
       data: params.data ?? alert.data,
       lastSourceUpdate: new Date().toISOString(),
@@ -1028,7 +1033,8 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       priority: newPriority,
       message: params.message,
       group: params.group ?? existing.group,
-      latching: params.latching ?? existing.latching,
+      // Only a latching raise reaches an occurrence, so this one is ongoing.
+      latching: false,
       data: params.data ?? existing.data,
       lastSourceUpdate: new Date().toISOString(),
       sourceOnline: true,
