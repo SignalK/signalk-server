@@ -57,7 +57,7 @@ The v2 APIs (`src/api/<name>/`) follow the provider pattern (Course, Autopilot, 
 
 ### Touching an API that is not there yet
 
-When a change touches an API that does not follow these conventions yet, first move the part you touch towards them in a commit of its own (schemas, types derived from them, OpenAPI shapes from them, input validation) that changes no behaviour, then make the change itself in a separate commit. Keep that refactor to the part the change needs.
+When a change touches an API that does not follow these conventions yet, first move the part you touch towards them in a commit of its own (schemas, types derived from them, OpenAPI shapes from them, input validation) that changes no behaviour, then make the change itself in a separate commit. Validation added in that first commit accepts every input the API accepts today; validation that rejects such input is a behaviour change and goes into the second commit. Keep that refactor to the part the change needs.
 
 ### Keep documentation surfaces in sync
 
