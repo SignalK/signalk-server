@@ -33,6 +33,7 @@ import { createDebug } from '../../debug'
 import { check, parseInstant } from '../validate'
 import { checkAlertPathSegments } from './alertPath'
 import { checkAlertDataSize } from './description'
+import { sortForDisplay } from './ordering'
 
 const debug = createDebug('signalk-server:api:alerts')
 
@@ -275,7 +276,9 @@ export class AlertsApiRegistry {
         if (filter !== undefined) {
           valid(AlertFilterSchema, filter, 'alert filter')
         }
-        return this.holder ? this.holder.provider.list(filter) : []
+        return this.holder
+          ? sortForDisplay(this.holder.provider.list(filter))
+          : []
       },
 
       get: (alertId: string): Alert | null => {

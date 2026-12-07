@@ -119,7 +119,11 @@ export interface AlertsApi {
    */
   clearCondition(alertId: string): Promise<TransitionResult>
 
-  /** The active alerts, optionally filtered. */
+  /**
+   * The active alerts, optionally filtered, in the order an operator reads
+   * them: emergencies first, then unacknowledged, most urgent and most
+   * recent first.
+   */
   list(filter?: AlertFilter): Alert[]
 
   /** One active alert, or null. */
