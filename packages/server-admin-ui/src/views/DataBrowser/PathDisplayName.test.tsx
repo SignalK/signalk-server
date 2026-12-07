@@ -59,6 +59,13 @@ describe('PathDisplayName', () => {
     expect(queryByRole('button')).toBeNull()
   })
 
+  it('treats a whitespace-only displayName as no name', () => {
+    asReadonlyUser()
+    setMeta({ [PATH]: { displayName: ' ' } })
+    const { container } = render(<PathDisplayName context="self" path={PATH} />)
+    expect(container.firstChild).toBeNull()
+  })
+
   it('renders nothing without a name for a non-editing user', () => {
     asReadonlyUser()
     const { container } = render(<PathDisplayName context="self" path={PATH} />)
