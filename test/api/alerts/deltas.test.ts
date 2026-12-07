@@ -32,6 +32,7 @@ const { WsPromiser } = require('../../servertestutilities')
 const SELF_CONTEXT = 'vessels.urn:mrn:signalk:uuid:test-self'
 const AIS_CONTEXT = 'vessels.urn:mrn:imo:mmsi:200000000'
 const PROVIDER_PLUGIN = 'provider-plugin'
+const BUNDLED_PROVIDER = 'alerts-provider'
 const NEVER_MS = 1_000_000
 
 /** Records what reaches the server and runs the delta input chain. */
@@ -1082,11 +1083,18 @@ describe('alerts deltas in the data model', () => {
 
   beforeEach(async () => {
     server = await startServer()
-    registry = (
+    const app = (
       server.server as unknown as {
-        app: { alertsApiRegistry: AlertsApiRegistry }
+        app: {
+          alertsApiRegistry: AlertsApiRegistry
+          stopPlugin(id: string): Promise<void>
+        }
       }
-    ).app.alertsApiRegistry
+    ).app
+    // The bundled provider is enabled by default and registers once its
+    // store opens, racing the fake for the slot.
+    await app.stopPlugin(BUNDLED_PROVIDER)
+    registry = app.alertsApiRegistry
     registry.register(PROVIDER_PLUGIN, fakeProvider())
   })
 
