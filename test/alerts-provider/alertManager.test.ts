@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import {
   AlertManager,
   MAX_HELD_HISTORY,
+  STORE_RETRY_INTERVAL_MS,
   type AlertEvent,
   type StoreFailureEvent
 } from '../../packages/alerts-provider-plugin/src/alertManager'
@@ -2619,6 +2620,52 @@ describe('AlertManager', () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
 
       expect(manager.status().degraded).to.equal(true)
+    })
+
+    it('retries on its own after a sweep the retry timer fired into', async () => {
+      const racing = new RacingAlertStore()
+      manager.stop()
+      // Long enough that no liveness write comes along to trigger a resync.
+      manager = new AlertManager(
+        { ...defaultConfig, sourceTimeoutSeconds: 3600 },
+        ignorePublish,
+        fakeTimers,
+        racing
+      )
+
+      racing.failWhen = (transition) =>
+        transition.history.at(-1)?.message === 'Lost write'
+      const lost = await captureConsole(() =>
+        manager.raise(
+          ...raiseArgs({ path: 'test.alert.1', message: 'Lost write' })
+        )
+      )
+
+      // A lifecycle write fails while the sweep is in flight, and the retry
+      // the first failure armed fires before the sweep ends.
+      racing.failWhen = (transition) =>
+        transition.history.some((entry) => entry.eventType === 'acknowledge')
+      racing.duringSweep = async () => {
+        await captureConsole(() =>
+          manager.acknowledge(lost.result.id, {}, operator('operator'))
+        )
+        fakeTimers.advanceTime(STORE_RETRY_INTERVAL_MS)
+      }
+      await manager.raise(
+        ...raiseArgs({ path: 'test.alert.2', message: 'Good write' })
+      )
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(manager.status().degraded).to.equal(true)
+
+      // The store recovers and nothing else is written.
+      racing.failWhen = () => false
+      fakeTimers.advanceTime(STORE_RETRY_INTERVAL_MS)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(manager.status().degraded).to.equal(false)
+      expect(racing.getStoredAlert(lost.result.id)?.state).to.equal(
+        'acknowledged'
+      )
     })
 
     it('abandons the resync sweep when the manager stops under it', async () => {

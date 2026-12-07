@@ -1468,6 +1468,10 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       this.lostHistory === undefined
     ) {
       this.storeDegraded = false
+    } else {
+      // A retry that fired while this sweep ran was turned away by the guard
+      // above, so recovery would otherwise wait for the next lifecycle write.
+      this.scheduleStoreRetry()
     }
   }
 
