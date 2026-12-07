@@ -787,6 +787,7 @@ describe('AlertManager', () => {
         fakeTimers,
         store
       )
+      manager.on('alert', (event: AlertEvent) => events.push(event))
       const alert = await manager.raise(...raiseArgs())
       await manager.acknowledge(alert.id, {}, operator('user-1'))
       await manager.silence(alert.id, 30, operator())
@@ -2463,6 +2464,15 @@ describe('AlertManager', () => {
       )
       expect(manager.status().degraded).to.equal(true)
       expect(errors).to.have.lengthOf(1)
+
+      events = []
+      await captureConsole(async () => {
+        fakeTimers.advanceTime(defaultConfig.escalation.timeoutSeconds * 1000)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      expect(manager.get(alert.id)?.priority).to.equal('alarm')
+      expect(events.filter((e) => e.type === 'escalated')).to.have.lengthOf(1)
     })
 
     it('should emit storeError describing the failed write', async () => {
