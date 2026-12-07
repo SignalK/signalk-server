@@ -26,6 +26,15 @@ describe('depthSensorsSlice', () => {
     })
   })
 
+  it('counts every server update, also one held back by unsaved edits', () => {
+    const before = useStore.getState().depthSensorsRevision
+    useStore.getState().addDepthSensor('a.1')
+    useStore.getState().setDepthSensors({ sensors: [row('depth1', 'b.2')] })
+
+    expect(useStore.getState().depthSensorsRevision).toBe(before + 1)
+    expect(data().sensors).toEqual([row('depth1', 'a.1')])
+  })
+
   it('adds a row for a detected source with the next free label', () => {
     useStore.getState().setDepthSensors({ sensors: [row('depth1', 'a.1')] })
     useStore.getState().addDepthSensor('b.2')

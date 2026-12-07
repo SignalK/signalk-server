@@ -46,6 +46,10 @@ export function sanitizeDepthConfig(data: unknown): DepthConfigPayload {
 export interface DepthSensorsSliceState {
   depthSensorsData: DepthSensorsData
   depthSources: string[]
+  /** Count of server updates offered to setDepthSensors and setDepthSources,
+   * so a bootstrap GET can tell that a live event arrived while it ran. */
+  depthSensorsRevision: number
+  depthSourcesRevision: number
 }
 
 export interface DepthSensorsSliceActions {
@@ -113,11 +117,17 @@ export const createDepthSensorsSlice: StateCreator<
   return {
     depthSensorsData: { sensors: [], saveState: CLEAN_SAVE_STATE },
     depthSources: [],
+    depthSensorsRevision: 0,
+    depthSourcesRevision: 0,
 
     setDepthSensors: (config, force = false) => {
       set((state) => {
-        if (!force && state.depthSensorsData.saveState.dirty) return state
+        const depthSensorsRevision = state.depthSensorsRevision + 1
+        if (!force && state.depthSensorsData.saveState.dirty) {
+          return { depthSensorsRevision }
+        }
         return {
+          depthSensorsRevision,
           depthSensorsData: {
             // Copy so the frozen default is never stored as slice state.
             sensors: [...config.sensors],
@@ -128,7 +138,10 @@ export const createDepthSensorsSlice: StateCreator<
     },
 
     setDepthSources: (depthSources) => {
-      set({ depthSources })
+      set((state) => ({
+        depthSources,
+        depthSourcesRevision: state.depthSourcesRevision + 1
+      }))
     },
 
     updateDepthSensor: (index, updates) => {

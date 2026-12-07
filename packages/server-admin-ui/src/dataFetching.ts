@@ -132,6 +132,9 @@ export async function fetchAllData(): Promise<void> {
   }
 
   const state = useStore.getState()
+  // A DEPTH_SENSORS or DEPTH_SOURCES event that arrives while its GET is
+  // still pending is newer than the GET's answer, which then is dropped.
+  const { depthSensorsRevision, depthSourcesRevision } = state
 
   // The store list is applied for the role the server answered it for,
   // so the matching login status has to be in place first.
@@ -177,9 +180,17 @@ export async function fetchAllData(): Promise<void> {
     fetchAndSet('/positionSources', state.setPositionSources),
     fetchAndSet(
       DEPTH_API_PATH,
-      (data: unknown) => state.setDepthSensors(sanitizeDepthConfig(data)),
+      (data: unknown) => {
+        if (useStore.getState().depthSensorsRevision !== depthSensorsRevision)
+          return
+        state.setDepthSensors(sanitizeDepthConfig(data))
+      },
       ''
     ),
-    fetchAndSet('/depthSources', state.setDepthSources)
+    fetchAndSet('/depthSources', (sources: string[]) => {
+      if (useStore.getState().depthSourcesRevision !== depthSourcesRevision)
+        return
+      state.setDepthSources(sources)
+    })
   ])
 }
