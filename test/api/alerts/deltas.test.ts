@@ -201,6 +201,41 @@ describe('alerts deltas', () => {
       ])
     })
 
+    // A plugin seeing the clear go by can raise the path again before the
+    // clear's cleanup has run.
+    it('publishes an alert raised while its predecessor resolves after the cleanup', () => {
+      const resolved = alertFixture({
+        state: 'normal',
+        clearReason: 'condition'
+      })
+      const replacement = alertFixture({ id: 'alert-2' })
+      const handleMessage = hub.handleMessage.bind(hub)
+      hub.handleMessage = (id, delta) => {
+        handleMessage(id, delta)
+        const value = (delta as Delta).updates[0] as {
+          values: { value: Alert }[]
+        }
+        if (value.values[0].value === resolved) {
+          registry.providerUpdate(PROVIDER_PLUGIN, replacement)
+        }
+      }
+
+      registry.providerUpdate(PROVIDER_PLUGIN, resolved)
+
+      const leaf = `${SELF_CONTEXT} alerts.propulsion.port.oilPressureLow`
+      expect(hub.events).to.deep.equal([
+        'publish',
+        `cache - ${leaf}`,
+        `model - ${leaf}`,
+        'publish'
+      ])
+      expect(publishedAlerts().map((p) => p.alert.id)).to.deep.equal([
+        'alert-1',
+        'alert-2'
+      ])
+      expect(deltas.holdsActiveAlerts(SELF_CONTEXT)).to.equal(true)
+    })
+
     it('keeps an active alert in the cache and the model', () => {
       registry.providerUpdate(PROVIDER_PLUGIN, alertFixture())
       registry.providerUpdate(

@@ -119,6 +119,13 @@ export class AlertDeltas {
   private handover: Promise<void> | null = null
   /** The paths of the active alerts published, by context. */
   private readonly mirrored = new Map<Context, Set<string>>()
+  /**
+   * Alerts the provider reported while one was being published. A plugin
+   * that sees a clear go by can raise its path again on the spot, and that
+   * raise must land after the clear's cleanup, not under it.
+   */
+  private readonly toPublish: Alert[] = []
+  private publishing = false
 
   constructor(
     private readonly app: AlertDeltasApplication,
@@ -255,6 +262,24 @@ export class AlertDeltas {
   }
 
   private publish(alert: Alert): void {
+    this.toPublish.push(alert)
+    if (this.publishing) {
+      return
+    }
+    this.publishing = true
+    try {
+      let next = this.toPublish.shift()
+      while (next) {
+        this.publishOne(next)
+        next = this.toPublish.shift()
+      }
+    } finally {
+      this.publishing = false
+      this.toPublish.length = 0
+    }
+  }
+
+  private publishOne(alert: Alert): void {
     const context = canonicalContext(alert.context, this.app.selfContext)
     const path = `${ALERTS_PREFIX}${alert.path}` as Path
     const delta: Delta = {
