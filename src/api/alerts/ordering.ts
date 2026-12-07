@@ -47,11 +47,7 @@ function compareForDisplay(a: Alert, b: Alert): number {
     return priority
   }
 
-  // Both are canonical UTC instants, so byte order is chronological order.
-  if (b.stateChangedAt === a.stateChangedAt) {
-    return 0
-  }
-  return b.stateChangedAt > a.stateChangedAt ? 1 : -1
+  return Date.parse(b.stateChangedAt) - Date.parse(a.stateChangedAt)
 }
 
 export function sortForDisplay(alerts: readonly Alert[]): Alert[] {

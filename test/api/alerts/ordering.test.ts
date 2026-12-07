@@ -77,6 +77,23 @@ describe('sortForDisplay', () => {
     expect(ids(sortForDisplay(alerts))).to.deep.equal(['newer', 'older'])
   })
 
+  it('orders by instant, whatever form the provider writes it in', () => {
+    const alerts = [
+      alertFixture({ id: 'older', stateChangedAt: '2026-01-01T00:00:00Z' }),
+      alertFixture({ id: 'newer', stateChangedAt: '2026-01-01T00:00:00.100Z' }),
+      alertFixture({
+        id: 'offset',
+        stateChangedAt: '2026-01-01T01:00:00.5+01:00'
+      })
+    ]
+
+    expect(ids(sortForDisplay(alerts))).to.deep.equal([
+      'offset',
+      'newer',
+      'older'
+    ])
+  })
+
   it('leaves its input as it was', () => {
     const alerts = [
       alertFixture({ id: 'older', stateChangedAt: at(1) }),
