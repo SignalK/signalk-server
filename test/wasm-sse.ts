@@ -16,6 +16,7 @@ interface FakeResponse extends EventEmitter {
   writableLength: number
   writableEnded: boolean
   destroyed: boolean
+  destroy: () => void
 }
 
 /**
@@ -124,6 +125,20 @@ describe('WASM SSE channels', () => {
       expect(sendSseEvent(pluginId, 'panel', 'e', 'd')).to.equal(1)
       expect(nearlyFull.destroyed).to.equal(true)
       expect(fast.writes).to.have.length(1)
+    })
+
+    it('does not count a client dropped earlier whose close is still pending', () => {
+      const slow = subscribe(pluginId, 'panel')
+      slow.destroy = () => {
+        slow.destroyed = true
+      }
+      slow.writableLength = SSE_MAX_BUFFERED_BYTES - 1
+
+      expect(sendSseEvent(pluginId, 'panel', 'e', 'd')).to.equal(0)
+      expect(slow.destroyed).to.equal(true)
+      slow.writableLength = 0
+      expect(sendSseEvent(pluginId, 'panel', 'e', 'd')).to.equal(0)
+      expect(slow.writes).to.deep.equal([])
     })
 
     it('does not register a client whose initial body exceeds the limit', () => {

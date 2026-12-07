@@ -163,6 +163,11 @@ export function sendSseEvent(
   }
   let sent = 0
   for (const res of subscribers) {
+    // A response destroyed by an earlier send stays listed until its
+    // 'close' event, which Node emits on a later tick
+    if (res.destroyed) {
+      continue
+    }
     if (res.writableLength + frame.length > SSE_MAX_BUFFERED_BYTES) {
       debug('[%s] dropping slow SSE client on %s', pluginId, channel)
       // end() would wait for the backlog to drain, which a stalled client
