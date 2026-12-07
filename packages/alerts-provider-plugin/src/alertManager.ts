@@ -1293,14 +1293,26 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       return
     }
 
+    const now = Date.now()
     const untilMs = new Date(alert.silencedUntil).getTime()
     const maxMs = this.getMaxSilenceDuration(alert.priority)
     const remainingMs = Number.isFinite(untilMs)
-      ? Math.min(Math.max(untilMs - Date.now(), 0), maxMs)
+      ? Math.min(Math.max(untilMs - now, 0), maxMs)
       : 0
 
     if (remainingMs > 0) {
       this.startSilenceExpirationTimer(alertId, remainingMs)
+      // A lowered maximum shortened the silence. Readers must see the deadline
+      // the timer enforces, and a second restart must not read back the old
+      // one and grant another full maximum.
+      if (untilMs - now > maxMs) {
+        const capped: Alert = {
+          ...alert,
+          silencedUntil: new Date(now + remainingMs).toISOString()
+        }
+        this.alerts.set(alertId, capped)
+        await this.commit({ alertId, alert: capped, history: [] })
+      }
       return
     }
 

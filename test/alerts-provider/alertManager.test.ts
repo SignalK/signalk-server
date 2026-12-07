@@ -30,6 +30,7 @@ import {
   MockAlertStore,
   operator,
   OPERATOR_SOURCE,
+  presentAlert,
   raiseArgs,
   sourceActor,
   storedAlert
@@ -3785,10 +3786,23 @@ describe('AlertManager', () => {
         })
       ])
 
+      const loadStartedAt = Date.now()
       await manager.loadFromStore()
+      const loadEndedAt = Date.now()
 
       expect(fakeTimers.getPendingCount()).to.equal(
         RETENTION_TIMERS + 1 + LIVENESS_TIMER
+      )
+      // The deadline readers see, and the one a second restart would read
+      // back, is the one the timer enforces.
+      const resumed = presentAlert(manager.get('over-silenced'))
+      const untilMs = Date.parse(resumed.silencedUntil ?? '')
+      expect(untilMs).to.be.within(
+        loadStartedAt + 120_000,
+        loadEndedAt + 120_000
+      )
+      expect(store.getStoredAlert('over-silenced')?.silencedUntil).to.equal(
+        resumed.silencedUntil
       )
 
       fakeTimers.advanceTime(119_000)
