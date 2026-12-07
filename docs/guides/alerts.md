@@ -97,7 +97,7 @@ The server works with one alerts provider at a time. If you install a different 
 
 ### Without a provider
 
-If no alerts provider is running, because it is disabled, has failed to start or needs a newer Node.js than the server runs on, alerts cannot be raised, acknowledged or silenced. Apps cannot show alerts. The server keeps the last alert each device sent on each path and hands it to the provider once one runs again, so an alert that ended in the meantime still clears. After a short wait the server raises a notification saying that no alerts provider is registered, and clears it once one is. The alerts provider's entry under **Apps & Plugins > Configuration** shows why it is not running.
+If no alerts provider is running, because it is disabled, has failed to start or needs a newer Node.js than the server runs on, alerts cannot be raised, acknowledged or silenced. Apps cannot show alerts. The server keeps the last alert value sent on each path, whichever device sent it, for a limited number of paths, and hands it to the provider once one runs again, so an alert that ended in the meantime still clears. If two devices report the same path, only the later value is kept. After a short wait the server raises a notification saying that no alerts provider is registered, and clears it once one is. The alerts provider's entry under **Apps & Plugins > Configuration** shows why it is not running.
 
 ---
 
