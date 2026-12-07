@@ -409,7 +409,7 @@ function wsInterface(app: WsApp): WsApi {
             userAgent: userAgentOf(spark.request.headers),
             principal: namedPrincipal(spark),
             connectedAt: spark.skConnectedAt,
-            serverEvents: spark.query.serverevents === 'all'
+            serverEvents: spark.hasServerEvents === true
           })
           return true
         })
