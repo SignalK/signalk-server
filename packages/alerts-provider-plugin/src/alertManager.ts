@@ -63,6 +63,13 @@ const RETENTION_PRUNE_INTERVAL_MS = 24 * 60 * 60 * MILLISECONDS_PER_SECOND
 export const MAX_HELD_HISTORY = 1000
 
 /**
+ * How long a degraded store waits before it is resynced without a lifecycle
+ * write to trigger it. On a quiet system the next write can be hours away, and
+ * until a resync lands the held audit entries are missing from the trail.
+ */
+export const STORE_RETRY_INTERVAL_MS = 30 * MILLISECONDS_PER_SECOND
+
+/**
  * Whether two alerts carry the same description, ignoring the liveness fields
  * a re-emission always moves.
  */
@@ -173,7 +180,7 @@ interface HistoryDetails {
  * the write to land, so a store that cannot be written costs durability
  * across a restart rather than the alarm itself. A
  * failed commit sets the degraded flag and emits `storeError`, and its audit
- * entries are held for the next write that lands.
+ * entries are held for the next write or resync that lands.
  *
  * Each change is published through the `publish` callback, which the plugin
  * points at the server's `alertsUpdate`. The `alert` event carries the same
@@ -202,6 +209,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
   /** Whether the full active set has already been reported. */
   private limitReported = false
   private retentionTimer?: TimerHandle
+  private storeRetryTimer?: TimerHandle
 
   /**
    * Index mapping path(+context) to alertId for duplicate detection.
@@ -221,7 +229,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
 
   /**
    * Audit entries of writes the store rejected, oldest first. The next write
-   * that lands carries them, since a resync restores state, not history.
+   * or resync that lands carries them.
    */
   private heldHistory: HistoryDraft[] = []
 
@@ -251,8 +259,9 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
    * `degraded` reports whether the store currently disagrees with the
    * registry.
    *
-   * Set by a failed write and cleared once a later write succeeds and the
-   * active set has been re-committed. While it is true, alert state may not
+   * Set by a failed write and cleared once a resync has re-committed the held
+   * audit entries and the active set. The resync runs after the next write
+   * that succeeds, or on a retry timer when none comes. While it is true, alert state may not
    * survive a restart; alerts themselves keep being raised and announced.
    */
   status(): AlertsProviderStatus {
@@ -965,6 +974,11 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       this.timerFns.clearTimeout(this.retentionTimer)
       this.retentionTimer = undefined
     }
+
+    if (this.storeRetryTimer !== undefined) {
+      this.timerFns.clearTimeout(this.storeRetryTimer)
+      this.storeRetryTimer = undefined
+    }
   }
 
   private handleEscalation(alertId: string): void {
@@ -1378,9 +1392,10 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
   /**
    * Bring the store back in line with the registry after a failed write.
    *
-   * Runs on the first write that succeeds again, so a transient failure — a
-   * lock held by a backup, a moment of I/O trouble — heals itself instead of
-   * leaving the file permanently disagreeing with memory.
+   * Runs on the first write that succeeds again, or on the retry timer when
+   * no write comes, so a transient failure — a lock held by a backup, a
+   * moment of I/O trouble — heals itself instead of leaving the file
+   * permanently disagreeing with memory.
    */
   private async resync(store: IAlertStore): Promise<void> {
     if (this.resyncing) {
@@ -1397,6 +1412,12 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
       // The sweep is detached and outlives a stop, which closes the store
       // under it. Every write it makes after that fails, and reports a
       // degraded store for a manager that is no longer running.
+      if (this.stopped) {
+        return
+      }
+      if (this.heldHistory.length > 0 || this.lostHistory !== undefined) {
+        await this.commitHeldHistory(store)
+      }
       for (const alertId of Array.from(this.pendingRemovals)) {
         if (this.stopped) {
           return
@@ -1425,6 +1446,52 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     ) {
       this.storeDegraded = false
     }
+  }
+
+  /**
+   * Write the held audit entries on their own.
+   *
+   * A store commit needs an alert to carry them, so they go with the current
+   * registry state of the earliest entry's alert, which is what the store
+   * should hold for it anyway.
+   */
+  private async commitHeldHistory(store: IAlertStore): Promise<void> {
+    const held = this.heldHistory
+    const lost = this.lostHistory
+    const backlog = lost ? [...held, gapEntry(lost)] : held
+    this.heldHistory = []
+    this.lostHistory = undefined
+
+    const alertId = backlog[0].alertId
+    try {
+      await store.commit({
+        alertId,
+        alert: this.alerts.get(alertId) ?? null,
+        history: backlog
+      })
+    } catch (err) {
+      this.holdHistory(held, lost)
+      throw err
+    }
+  }
+
+  /**
+   * Resync a degraded store after a while even if no lifecycle write comes
+   * along to trigger it.
+   */
+  private scheduleStoreRetry(): void {
+    const store = this.store
+    if (!store || this.stopped || this.storeRetryTimer !== undefined) {
+      return
+    }
+
+    this.storeRetryTimer = this.timerFns.setTimeout(() => {
+      this.storeRetryTimer = undefined
+      if (this.storeDegraded) {
+        void this.resync(store)
+      }
+    }, STORE_RETRY_INTERVAL_MS)
+    unrefTimer(this.storeRetryTimer)
   }
 
   /**
@@ -1497,6 +1564,7 @@ export class AlertManager extends EventEmitter implements AlertsProvider {
     this.storeDegraded = true
     this.storeFailures++
     this.reportStoreFailure(operation, alertId, err)
+    this.scheduleStoreRetry()
   }
 
   /**
@@ -1659,6 +1727,21 @@ function byUrgency(a: Alert, b: Alert): number {
     PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
     a.stateChangedAt.localeCompare(b.stateChangedAt)
   )
+}
+
+/**
+ * Let the process exit with the timer pending. Fake timers in tests hand out
+ * plain handles, which have nothing to unref.
+ */
+function unrefTimer(handle: TimerHandle): void {
+  if (
+    typeof handle === 'object' &&
+    handle !== null &&
+    'unref' in handle &&
+    typeof handle.unref === 'function'
+  ) {
+    ;(handle as { unref: () => void }).unref()
+  }
 }
 
 function mergeLost(

@@ -41,6 +41,9 @@ import {
  */
 const LIVENESS_TIMER = 1
 
+/** A failed store write arms one timer to retry the resync. */
+const STORE_RETRY_TIMER = 1
+
 /**
  * Assert that a promise rejects with an error whose message contains `message`.
  */
@@ -2430,7 +2433,9 @@ describe('AlertManager', () => {
       expect(alert.message).to.equal('Test warning')
       expect(manager.get(alert.id)?.message).to.equal('Test warning')
       expect(events.filter((e) => e.type === 'raised')).to.have.lengthOf(1)
-      expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
+      expect(fakeTimers.getPendingCount()).to.equal(
+        1 + LIVENESS_TIMER + STORE_RETRY_TIMER
+      )
       expect(manager.status().degraded).to.equal(true)
       expect(errors).to.have.lengthOf(1)
     })
@@ -2725,7 +2730,7 @@ describe('AlertManager', () => {
       expect(manager.status().degraded).to.equal(false)
     })
 
-    it('stays degraded when the write carrying held entries fails before a later one lands', async () => {
+    it('writes the held entries in the resync when the write carrying them fails', async () => {
       const gated = new GatedAlertStore()
       manager.stop()
       manager = new AlertManager(
@@ -2754,22 +2759,17 @@ describe('AlertManager', () => {
       releaseCarrier(new Error('SQLite disk I/O error'))
       await carrying
       releaseLater()
-      const third = await later
-      await new Promise((resolve) => setTimeout(resolve, 0))
-
-      expect(manager.status().degraded).to.equal(true)
-
-      await manager.acknowledge(third.id, {}, operator())
+      await later
       await new Promise((resolve) => setTimeout(resolve, 0))
 
       expect(manager.status().degraded).to.equal(false)
       expect(
-        gated.history.map((entry) => `${entry.eventType} ${entry.path}`)
+        gated.history.map((entry) => `${entry.eventType} ${entry.path}`),
+        'the resync writes the held entries after the write that landed'
       ).to.deep.equal([
         'raise test.alert.3',
         'raise test.alert.1',
-        'raise test.alert.2',
-        'acknowledge test.alert.3'
+        'raise test.alert.2'
       ])
     })
 

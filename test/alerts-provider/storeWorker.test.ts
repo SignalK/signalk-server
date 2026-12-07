@@ -13,20 +13,36 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import type { DatabaseSync } from 'node:sqlite'
+import type { Worker } from 'worker_threads'
 import type { Alert } from '@signalk/server-api'
 import {
   AlertManager,
+  STORE_RETRY_INTERVAL_MS,
   type AlertEvent,
   type StoreFailureEvent
 } from '../../packages/alerts-provider-plugin/src/alertManager'
 import { parseConfig } from '../../packages/alerts-provider-plugin/src/config'
-import { WorkerAlertStore } from '../../packages/alerts-provider-plugin/src/store/workerAlertStore'
-import type { IAlertStore } from '../../packages/alerts-provider-plugin/src/types'
+import {
+  WorkerAlertStore,
+  type WorkerAlertStoreOptions
+} from '../../packages/alerts-provider-plugin/src/store/workerAlertStore'
+import type {
+  AlertTransition,
+  IAlertStore
+} from '../../packages/alerts-provider-plugin/src/types'
 import { FakeTimerFunctions } from './helpers/fakeTimerFunctions'
-import { captureConsole, operator, raiseArgs } from './helpers/fixtures'
+import {
+  captureConsole,
+  operator,
+  raiseArgs,
+  storedAlert
+} from './helpers/fixtures'
 
 /** How long the test's own connection holds the write lock. */
 const LOCK_HELD_MS = 200
+
+/** A close timeout that runs out well inside LOCK_HELD_MS. */
+const SHORT_CLOSE_TIMEOUT_MS = 50
 
 /** The timer that must keep firing while the store waits on the lock. */
 const PROBE_TIMER_MS = 50
@@ -56,6 +72,30 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+/** The error a promise rejected with. */
+async function rejectionOf(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise
+  } catch (err) {
+    return err as Error
+  }
+  return expect.fail('expected a rejection, got a resolved promise')
+}
+
+/** A transition that writes one new alert. */
+function newAlertTransition(): AlertTransition {
+  const alert = storedAlert()
+  return { alertId: alert.id, alert, history: [] }
+}
+
+/**
+ * The thread behind a store. No public method exposes it, and these tests
+ * need to stop it the way a crash would.
+ */
+function workerOf(store: WorkerAlertStore): Worker {
+  return (store as unknown as { worker: Worker }).worker
+}
+
 async function waitFor(condition: () => boolean): Promise<void> {
   const deadline = Date.now() + POLL_LIMIT_MS
   while (!condition()) {
@@ -75,8 +115,10 @@ describe('alerts store worker', () => {
 
   const config = parseConfig({})
 
-  async function openStore(): Promise<IAlertStore> {
-    const store = new WorkerAlertStore(dbPath)
+  async function openStore(
+    options?: WorkerAlertStoreOptions
+  ): Promise<WorkerAlertStore> {
+    const store = new WorkerAlertStore(dbPath, options)
     stores.push(store)
     await store.initialize()
     return store
@@ -84,14 +126,10 @@ describe('alerts store worker', () => {
 
   function openManager(
     store: IAlertStore,
-    publish: (alert: Alert) => void = () => undefined
+    publish: (alert: Alert) => void = () => undefined,
+    timers = new FakeTimerFunctions()
   ): AlertManager {
-    const manager = new AlertManager(
-      config,
-      publish,
-      new FakeTimerFunctions(),
-      store
-    )
+    const manager = new AlertManager(config, publish, timers, store)
     managers.push(manager)
     return manager
   }
@@ -204,6 +242,119 @@ describe('alerts store worker', () => {
     ).to.deep.equal(['raise'])
   })
 
+  /** An outside trigger that makes every new alert row fail to insert. */
+  function refuseWrites(outside: DatabaseSync): void {
+    outside.exec(`
+      CREATE TRIGGER refuse_writes BEFORE INSERT ON alerts
+      BEGIN SELECT RAISE(ABORT, 'injected write failure'); END
+    `)
+  }
+
+  it('catches up state and held audit entries on its own once writes land again', async () => {
+    const store = await openStore()
+    const timers = new FakeTimerFunctions()
+    const manager = openManager(store, undefined, timers)
+    const outside = openOutsider()
+    refuseWrites(outside)
+
+    const { result: refused } = await captureConsole(() =>
+      manager.raise(...raiseArgs({ path: 'bilge.high' }))
+    )
+    const refusedAt = new Date().toISOString()
+    expect(manager.status().degraded).to.equal(true)
+
+    outside.exec('DROP TRIGGER refuse_writes')
+    timers.advanceTime(STORE_RETRY_INTERVAL_MS)
+    await waitFor(() => !manager.status().degraded)
+
+    const stored = outside
+      .prepare('SELECT id FROM alerts')
+      .all()
+      .map((row) => row.id)
+    expect(stored, 'the retry wrote the refused alert').to.deep.equal([
+      refused.id
+    ])
+    const { entries } = await store.queryHistory({ alertId: refused.id })
+    expect(
+      entries.map((entry) => entry.eventType),
+      'the held raise is in the audit trail'
+    ).to.deep.equal(['raise'])
+    expect(
+      entries[0].timestamp <= refusedAt,
+      'the held entry keeps the time it happened'
+    ).to.equal(true)
+  })
+
+  it('keeps retrying while the store still refuses writes', async () => {
+    const store = await openStore()
+    const timers = new FakeTimerFunctions()
+    const manager = openManager(store, undefined, timers)
+    const failures: StoreFailureEvent[] = []
+    manager.on('storeError', (event: StoreFailureEvent) => failures.push(event))
+    const outside = openOutsider()
+    refuseWrites(outside)
+
+    const { result: refused } = await captureConsole(async () => {
+      const raised = await manager.raise(...raiseArgs({ path: 'bilge.high' }))
+      timers.advanceTime(STORE_RETRY_INTERVAL_MS)
+      await waitFor(() => failures.length === 2)
+      return raised
+    })
+    expect(failures.map((failure) => failure.operation)).to.deep.equal([
+      'commit',
+      'resync'
+    ])
+    expect(manager.status().degraded).to.equal(true)
+
+    outside.exec('DROP TRIGGER refuse_writes')
+    timers.advanceTime(STORE_RETRY_INTERVAL_MS)
+    await waitFor(() => !manager.status().degraded)
+
+    const { entries } = await store.queryHistory({ alertId: refused.id })
+    expect(
+      entries.map((entry) => entry.eventType),
+      'a failed retry holds the entries for the next one'
+    ).to.deep.equal(['raise'])
+  })
+
+  it('cancels a pending retry on stop and still drains on close', async () => {
+    const store = await openStore()
+    const timers = new FakeTimerFunctions()
+    const manager = openManager(store, undefined, timers)
+    const failures: StoreFailureEvent[] = []
+    manager.on('storeError', (event: StoreFailureEvent) => failures.push(event))
+    const outside = openOutsider()
+    refuseWrites(outside)
+
+    await captureConsole(() =>
+      manager.raise(...raiseArgs({ path: 'bilge.high' }))
+    )
+    outside.exec('DROP TRIGGER refuse_writes')
+    const lock = outside
+    lock.exec('BEGIN IMMEDIATE')
+    const queued = manager.raise(...raiseArgs({ path: 'engine.hot' }))
+
+    manager.stop()
+    expect(timers.getPendingCount(), 'no timer outlives the stop').to.equal(0)
+    timers.advanceTime(STORE_RETRY_INTERVAL_MS)
+
+    const release = sleep(LOCK_HELD_MS).then(() => lock.exec('COMMIT'))
+    await store.close()
+    await release
+    await queued
+
+    const stored = lock
+      .prepare('SELECT path FROM alerts')
+      .all()
+      .map((row) => row.path)
+    expect(stored, 'the write queued before stop landed').to.deep.equal([
+      'engine.hot'
+    ])
+    expect(failures.map((failure) => failure.operation)).to.deep.equal([
+      'commit'
+    ])
+  })
+
   it('lands every queued write before close resolves', async () => {
     const store = await openStore()
     const manager = openManager(store)
@@ -223,6 +374,50 @@ describe('alerts store worker', () => {
       n: number
     }
     expect(count.n).to.equal(QUEUED_PATHS.length)
+  })
+
+  it('fails pending and later requests when the worker dies', async () => {
+    const store = await openStore()
+    const lock = openOutsider()
+    lock.exec('BEGIN IMMEDIATE')
+
+    // The first commit holds the worker on the lock, so the second is
+    // still pending in its queue when the worker goes.
+    const blocked = store.commit(newAlertTransition())
+    const pending = store.commit(newAlertTransition())
+    const dying = workerOf(store).terminate()
+    const release = sleep(LOCK_HELD_MS).then(() => lock.exec('COMMIT'))
+
+    const pendingError = await rejectionOf(pending)
+    await Promise.allSettled([blocked, dying, release])
+
+    expect(pendingError.message).to.include('exited')
+    const laterError = await rejectionOf(store.commit(newAlertTransition()))
+    expect(laterError.message).to.include('not open')
+  })
+
+  it('stops waiting for queued writes once the close timeout runs out', async () => {
+    const store = await openStore({ closeTimeoutMs: SHORT_CLOSE_TIMEOUT_MS })
+    const lock = openOutsider()
+    lock.exec('BEGIN IMMEDIATE')
+    const queued = store.commit(newAlertTransition())
+    const release = sleep(LOCK_HELD_MS).then(() => lock.exec('COMMIT'))
+
+    const closeStart = Date.now()
+    const { errors } = await captureConsole(() => store.close())
+    const closeMs = Date.now() - closeStart
+    await Promise.allSettled([queued, release])
+
+    expect(
+      closeMs,
+      'close returns once the worker can stop, not after the write'
+    ).to.be.below(LOCK_HELD_MS + TIMER_SLACK_MS)
+    expect(errors.map((args) => String(args[0]))).to.satisfy(
+      (messages: string[]) =>
+        messages.some((message) =>
+          message.includes('stopped with them pending')
+        )
+    )
   })
 
   it('persists an acknowledgment made while the raise is announced after the raise', async () => {
