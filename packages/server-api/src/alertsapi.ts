@@ -84,11 +84,12 @@ export interface AlertsApi {
   /**
    * Raise an alert, or update the alert already on that path.
    *
-   * Repeat the raise every 10 seconds while the condition is active, and stop
-   * once `clearCondition` reports that it ended. The repeat is the plugin's
-   * heartbeat: a raise at the alert's priority or below keeps the alert live
-   * without re-alerting, even when its message changes, and an alert not
-   * repeated for 60 seconds is marked stale. Raise the priority to make an
+   * Repeat the raise while the condition is active, well within the
+   * provider's configured source timeout, and stop once `clearCondition`
+   * reports that it ended. The repeat is the plugin's heartbeat: a raise at
+   * the alert's priority or below keeps the alert live without re-alerting,
+   * even when its message changes, and an alert not repeated within the
+   * source timeout is marked stale. Raise the priority to make an
    * active alert demand attention again. A `latching` raise reports a
    * momentary event instead: send it once per occurrence, and never repeat or
    * clear it.
