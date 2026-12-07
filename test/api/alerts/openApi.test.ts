@@ -110,4 +110,14 @@ describe('alerts OpenAPI document', () => {
       'message'
     ])
   })
+
+  it('states exclusive bounds in the OpenAPI 3.0 form', () => {
+    const silence = doc.components.schemas.SilenceAlertRequest as {
+      properties: { duration: Record<string, unknown> }
+    }
+    expect(silence.properties.duration).to.include({
+      minimum: 0,
+      exclusiveMinimum: true
+    })
+  })
 })
