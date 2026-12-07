@@ -10,43 +10,19 @@ import type {
   Alert,
   AlertPriority,
   AlertState,
-  Context,
-  Path,
-  SourceRef
+  RaiseAlertRequest
 } from '@signalk/server-api'
 
 /**
- * Parameters for creating a new alert.
+ * A raise and the source it came from.
  *
  * A raise carries the alert's whole description, but an omitted optional field
  * means "unchanged" rather than "cleared" when it updates an existing alert.
- * A caller clears a field by sending it empty. See AlertManager.raiseAlert.
+ * A caller clears a field by sending it empty. See AlertManager.raise.
  */
-export interface CreateAlertParams {
-  /** Descriptive path naming the condition; identity together with `context` */
-  path: Path
-  /** Data paths the alert concerns; informational, never identity */
-  references?: Path[]
-  /** Signal K source reference (e.g., "n2k-on-ve.can-bus.115", "alertsApi") */
-  $source: SourceRef
-  /** Signal K structured source object, if available */
-  source?: Record<string, unknown>
-  /** Alert priority level */
-  priority: AlertPriority
-  /** Human-readable alert message */
-  message: string
-  /** Optional free-text UI grouping */
-  group?: string
-  /**
-   * Whether the raise reports a momentary event: its condition is over as
-   * soon as it is raised, and the alert waits for acknowledgment at any
-   * priority. Every latching raise is a new occurrence.
-   */
-  latching?: boolean
-  /** Additional context data */
-  data?: Record<string, unknown>
-  /** Vessel context for multi-vessel deployments */
-  context?: Context
+export interface CreateAlertParams extends RaiseAlertRequest {
+  /** Source of the raise, which becomes the alert's `$source` */
+  $source: string
 }
 
 /**
@@ -81,7 +57,6 @@ export function createAlert(params: CreateAlertParams): Alert {
     path: params.path,
     references: params.references,
     $source: params.$source,
-    source: params.source,
     priority: params.priority,
     state: 'unacknowledged',
     occurrence: 1,
@@ -98,9 +73,7 @@ export function createAlert(params: CreateAlertParams): Alert {
     sourceOnline: true,
     lastSourceUpdate: now,
     stale: false,
-    // An empty context is no context. Otherwise it would key the alert index
-    // differently from an absent one while meaning the same thing.
-    context: params.context || undefined
+    context: params.context
   }
 }
 

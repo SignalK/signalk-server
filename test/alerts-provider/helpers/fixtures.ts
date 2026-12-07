@@ -8,12 +8,14 @@
 
 import type {
   Alert,
+  AlertActor,
   AlertHistoryEntry as HistoryEntry,
   AlertHistoryEventType as HistoryEventType,
   AlertHistoryPage as HistoryPage,
   AlertHistoryQuery as HistoryQuery,
   Context,
   Path,
+  RaiseAlertRequest,
   SourceRef
 } from '@signalk/server-api'
 import type { CreateAlertParams } from '../../../packages/alerts-provider-plugin/src/alertStateMachine'
@@ -63,6 +65,36 @@ export function raiseParams(overrides: RaiseOverrides = {}): CreateAlertParams {
     ...(context === undefined ? {} : { context: asContext(context) }),
     ...(references === undefined ? {} : { references: references.map(asPath) })
   }
+}
+
+/**
+ * Build the arguments of `AlertsProvider.raise`: the request and the actor
+ * whose `$source` the raise carries.
+ */
+export function raiseArgs(
+  overrides: RaiseOverrides = {}
+): [RaiseAlertRequest, AlertActor] {
+  const { $source, ...request } = raiseParams(overrides)
+  return [request, { $source: asSourceRef($source) }]
+}
+
+/** Source label of the operator acting on alerts in the suites. */
+export const OPERATOR_SOURCE = 'test-operator'
+
+/**
+ * The actor of an operator action, optionally with the user the server
+ * authenticated.
+ */
+export function operator(userId?: string): AlertActor {
+  return {
+    $source: asSourceRef(OPERATOR_SOURCE),
+    ...(userId === undefined ? {} : { userId })
+  }
+}
+
+/** The actor of a source reporting on its own alert. */
+export function sourceActor($source: string = DEFAULT_SOURCE): AlertActor {
+  return { $source: asSourceRef($source) }
 }
 
 export interface StoredAlertOverrides extends Partial<
@@ -235,3 +267,9 @@ export async function captureConsole<T>(
     console.warn = originalWarn
   }
 }
+
+/**
+ * A publish callback for suites that observe the manager through its `alert`
+ * event instead.
+ */
+export function ignorePublish(): void {}

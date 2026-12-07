@@ -10,7 +10,10 @@ import {
   AlertLimitReachedError,
   AlertNotFoundError,
   InvalidEscalationError,
-  InvalidSilenceDurationError
+  InvalidSilenceDurationError,
+  isAlertsProvider,
+  type Alert,
+  type AlertActor
 } from '@signalk/server-api'
 import type { AlertTransition } from '../../packages/alerts-provider-plugin/src/types'
 import { FakeTimerFunctions } from './helpers/fakeTimerFunctions'
@@ -19,8 +22,12 @@ import {
   asPath,
   captureConsole,
   FailingAlertStore,
+  ignorePublish,
   MockAlertStore,
-  raiseParams,
+  operator,
+  OPERATOR_SOURCE,
+  raiseArgs,
+  sourceActor,
   storedAlert
 } from './helpers/fixtures'
 
@@ -162,7 +169,7 @@ describe('AlertManager', () => {
         emergencyMaxSilenceSeconds: 30
       }
     }
-    manager = new AlertManager(defaultConfig, fakeTimers)
+    manager = new AlertManager(defaultConfig, ignorePublish, fakeTimers)
     manager.on('alert', (event: AlertEvent) => events.push(event))
   })
 
@@ -173,11 +180,10 @@ describe('AlertManager', () => {
   describe('typed errors', () => {
     it('rejects an unknown alert id with AlertNotFoundError everywhere', async () => {
       const mutators: Array<() => Promise<unknown>> = [
-        () => manager.acknowledgeAlert('missing'),
-        () => manager.escalateAlert('missing', 'alarm'),
-        () => manager.silenceAlert('missing'),
-        () => manager.unsilenceAlert('missing'),
-        () => manager.clearCondition('missing')
+        () => manager.acknowledge('missing', {}, operator()),
+        () => manager.escalate('missing', 'alarm', operator()),
+        () => manager.silence('missing', undefined, operator()),
+        () => manager.clearCondition('missing', sourceActor())
       ]
 
       for (const mutate of mutators) {
@@ -191,10 +197,10 @@ describe('AlertManager', () => {
     })
 
     it('rejects a de-escalation with InvalidEscalationError', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ priority: 'alarm' }))
+      const alert = await manager.raise(...raiseArgs({ priority: 'alarm' }))
 
       const error = await rejectionOf(
-        manager.escalateAlert(alert.id, 'warning')
+        manager.escalate(alert.id, 'warning', operator())
       )
 
       expect(error).to.be.instanceOf(InvalidEscalationError)
@@ -204,9 +210,9 @@ describe('AlertManager', () => {
     })
 
     it('rejects a silence duration that is not positive with InvalidSilenceDurationError', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const error = await rejectionOf(manager.silenceAlert(alert.id, 0))
+      const error = await rejectionOf(manager.silence(alert.id, 0, operator()))
 
       expect(error).to.be.instanceOf(InvalidSilenceDurationError)
       expect((error as InvalidSilenceDurationError).code).to.equal(
@@ -215,17 +221,176 @@ describe('AlertManager', () => {
     })
   })
 
+  describe('as an alerts provider', () => {
+    const PLUGIN_X: AlertActor = operator('plugin-x')
+
+    let store: MockAlertStore
+    let published: Alert[]
+
+    beforeEach(() => {
+      manager.stop()
+      store = new MockAlertStore()
+      published = []
+      manager = new AlertManager(
+        defaultConfig,
+        (alert) => published.push(alert),
+        fakeTimers,
+        store
+      )
+    })
+
+    it('implements the AlertsProvider interface', () => {
+      expect(isAlertsProvider(manager)).to.equal(true)
+    })
+
+    it('records the actor of every operation in the audit trail, not the source of the alert', async () => {
+      // A warning, so escalating to alarm is a real escalation.
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', $source: 'device-a' })
+      )
+      await manager.silence(alert.id, undefined, PLUGIN_X)
+      await manager.escalate(alert.id, 'alarm', PLUGIN_X)
+      await manager.silenceAll(PLUGIN_X)
+      await manager.acknowledge(alert.id, {}, PLUGIN_X)
+      await manager.clearCondition(alert.id, PLUGIN_X)
+
+      const actions = store.history.slice(1)
+      expect(actions.map((entry) => entry.eventType)).to.deep.equal([
+        'silence',
+        'escalate',
+        'silence',
+        'acknowledge',
+        'clear'
+      ])
+      for (const entry of actions) {
+        expect(entry.$source).to.equal(OPERATOR_SOURCE)
+        expect(entry.userId).to.equal('plugin-x')
+      }
+      expect(store.history[0].$source).to.equal('device-a')
+    })
+
+    it('records the actor of a raise as the alert source and the user', async () => {
+      const [request] = raiseArgs()
+      const alert = await manager.raise(request, PLUGIN_X)
+
+      expect(alert.$source).to.equal(OPERATOR_SOURCE)
+      expect(store.history[0].$source).to.equal(OPERATOR_SOURCE)
+      expect(store.history[0].userId).to.equal('plugin-x')
+    })
+
+    it('names the acknowledging user on the alert', async () => {
+      const alert = await manager.raise(...raiseArgs())
+
+      const result = await manager.acknowledge(alert.id, {}, PLUGIN_X)
+
+      expect(result.alert?.acknowledgedBy).to.equal('plugin-x')
+    })
+
+    it('accepts an acknowledgment naming the current occurrence', async () => {
+      const alert = await manager.raise(...raiseArgs())
+
+      const result = await manager.acknowledge(
+        alert.id,
+        { occurrence: alert.occurrence },
+        PLUGIN_X
+      )
+
+      expect(result.alert?.state).to.equal('acknowledged')
+    })
+
+    it('publishes every change, in the order it happened', async () => {
+      const alert = await manager.raise(...raiseArgs())
+      await manager.acknowledge(alert.id, {}, PLUGIN_X)
+
+      expect(published.map((value) => value.state)).to.deep.equal([
+        'unacknowledged',
+        'acknowledged'
+      ])
+      expect(published[1]).to.deep.equal(manager.get(alert.id))
+    })
+
+    it('publishes the terminal value of an alert that leaves the active set', async () => {
+      const alert = await manager.raise(...raiseArgs({ priority: 'caution' }))
+      published.length = 0
+
+      await manager.clearCondition(alert.id, sourceActor())
+
+      expect(published).to.have.lengthOf(1)
+      expect(published[0].id).to.equal(alert.id)
+      expect(published[0].state).to.equal('normal')
+      expect(published[0].clearReason).to.equal('condition')
+      expect(manager.get(alert.id)).to.equal(null)
+    })
+
+    it('does not publish an identical repeat', async () => {
+      await manager.raise(...raiseArgs())
+      published.length = 0
+
+      await manager.raise(...raiseArgs())
+
+      expect(published).to.have.lengthOf(0)
+    })
+
+    it('publishes nothing once stopped', async () => {
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
+      published.length = 0
+      manager.stop()
+
+      await manager.acknowledge(alert.id, {}, PLUGIN_X)
+      fakeTimers.advanceTime(defaultConfig.escalation.timeoutSeconds * 1000)
+
+      expect(published).to.have.lengthOf(0)
+    })
+
+    it('serves the audit trail from its store', async () => {
+      const alert = await manager.raise(...raiseArgs())
+
+      const page = await manager.history({ alertId: alert.id })
+
+      expect(page.entries.map((entry) => entry.eventType)).to.deep.equal([
+        'raise'
+      ])
+    })
+
+    it('serves an empty audit trail without a store', async () => {
+      const storeless = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers
+      )
+      await storeless.raise(...raiseArgs())
+
+      expect(await storeless.history({})).to.deep.equal({ entries: [] })
+      storeless.stop()
+    })
+
+    it('reports the store as healthy in its status', () => {
+      expect(manager.status()).to.deep.equal({ degraded: false })
+    })
+
+    it('silences for the requested number of seconds', async () => {
+      const alert = await manager.raise(...raiseArgs())
+      const before = Date.now()
+
+      const silenced = await manager.silence(alert.id, 30, PLUGIN_X)
+
+      const until = Date.parse(silenced.silencedUntil ?? '')
+      expect(until - before).to.be.within(30 * 1000, 31 * 1000)
+    })
+  })
+
   describe('active alert cap', () => {
     beforeEach(() => {
       manager.stop()
       manager = new AlertManager(
         { ...defaultConfig, maxActiveAlerts: 2 },
+        ignorePublish,
         fakeTimers
       )
     })
 
     async function raisePath(path: string) {
-      return manager.raiseAlert(raiseParams({ path }))
+      return manager.raise(...raiseArgs({ path }))
     }
 
     it('refuses a new alert past the cap and keeps the ones it has', async () => {
@@ -240,15 +405,15 @@ describe('AlertManager', () => {
       expect((error as AlertLimitReachedError).code).to.equal(
         'ALERT_LIMIT_REACHED'
       )
-      expect(manager.getAlerts()).to.have.lengthOf(2)
+      expect(manager.list()).to.have.lengthOf(2)
     })
 
     it('still updates an alert that already exists at the cap', async () => {
       await raisePath('one')
       const two = await raisePath('two')
 
-      const updated = await manager.raiseAlert(
-        raiseParams({ path: 'two', message: 'louder' })
+      const updated = await manager.raise(
+        ...raiseArgs({ path: 'two', message: 'louder' })
       )
 
       expect(updated.id).to.equal(two.id)
@@ -258,8 +423,8 @@ describe('AlertManager', () => {
     it('accepts a new alert again once one resolves', async () => {
       const one = await raisePath('one')
       await raisePath('two')
-      await manager.clearCondition(one.id)
-      await manager.acknowledgeAlert(one.id)
+      await manager.clearCondition(one.id, sourceActor())
+      await manager.acknowledge(one.id, {}, operator())
 
       const three = await raisePath('three')
 
@@ -279,22 +444,16 @@ describe('AlertManager', () => {
     })
 
     it('lets a more urgent alert displace the least urgent one', async () => {
-      await manager.raiseAlert(
-        raiseParams({ path: 'one', priority: 'caution' })
-      )
-      await manager.raiseAlert(
-        raiseParams({ path: 'two', priority: 'caution' })
-      )
+      await manager.raise(...raiseArgs({ path: 'one', priority: 'caution' }))
+      await manager.raise(...raiseArgs({ path: 'two', priority: 'caution' }))
       events = []
 
       const emergency = await captureConsole(() =>
-        manager.raiseAlert(
-          raiseParams({ path: 'flooding', priority: 'emergency' })
-        )
+        manager.raise(...raiseArgs({ path: 'flooding', priority: 'emergency' }))
       )
 
       expect(emergency.result.priority).to.equal('emergency')
-      const active = manager.getAlerts().map((alert) => alert.path)
+      const active = manager.list().map((alert) => alert.path)
       expect(active).to.include('flooding')
       // Among equals the stalest gives way: the one whose state changed
       // longest ago.
@@ -306,21 +465,18 @@ describe('AlertManager', () => {
       manager.stop()
       manager = new AlertManager(
         { ...defaultConfig, maxActiveAlerts: 2 },
+        ignorePublish,
         fakeTimers,
         store
       )
       const seen: AlertEvent[] = []
       manager.on('alert', (event: AlertEvent) => seen.push(event))
-      await manager.raiseAlert(
-        raiseParams({ path: 'one', priority: 'caution' })
-      )
-      await manager.raiseAlert(
-        raiseParams({ path: 'two', priority: 'caution' })
-      )
+      await manager.raise(...raiseArgs({ path: 'one', priority: 'caution' }))
+      await manager.raise(...raiseArgs({ path: 'two', priority: 'caution' }))
       store.resetHistory()
 
       await captureConsole(() =>
-        manager.raiseAlert(raiseParams({ path: 'flooding', priority: 'alarm' }))
+        manager.raise(...raiseArgs({ path: 'flooding', priority: 'alarm' }))
       )
 
       // The mirror has to learn the displaced alert is gone, and that its
@@ -336,25 +492,25 @@ describe('AlertManager', () => {
     })
 
     it('still refuses an alert no less urgent than everything active', async () => {
-      await manager.raiseAlert(raiseParams({ path: 'one', priority: 'alarm' }))
-      await manager.raiseAlert(raiseParams({ path: 'two', priority: 'alarm' }))
+      await manager.raise(...raiseArgs({ path: 'one', priority: 'alarm' }))
+      await manager.raise(...raiseArgs({ path: 'two', priority: 'alarm' }))
 
       const { result: error } = await captureConsole(() =>
         rejectionOf(
-          manager.raiseAlert(raiseParams({ path: 'three', priority: 'alarm' }))
+          manager.raise(...raiseArgs({ path: 'three', priority: 'alarm' }))
         )
       )
 
       expect(error).to.be.instanceOf(AlertLimitReachedError)
-      expect(manager.getAlerts()).to.have.lengthOf(2)
+      expect(manager.list()).to.have.lengthOf(2)
     })
 
     it('reports the cap again after a later episode', async () => {
       const one = await raisePath('one')
       await raisePath('two')
       await captureConsole(() => rejectionOf(raisePath('three')))
-      await manager.clearCondition(one.id)
-      await manager.acknowledgeAlert(one.id)
+      await manager.clearCondition(one.id, sourceActor())
+      await manager.acknowledge(one.id, {}, operator())
       await raisePath('four')
 
       const { errors } = await captureConsole(() =>
@@ -370,9 +526,10 @@ describe('AlertManager', () => {
         const { result, errors } = await captureConsole(async () => {
           manager = new AlertManager(
             { ...defaultConfig, maxActiveAlerts: configured },
+            ignorePublish,
             fakeTimers
           )
-          return manager.raiseAlert(raiseParams())
+          return manager.raise(...raiseArgs())
         })
 
         expect(result.path).to.equal('test.alert')
@@ -390,13 +547,14 @@ describe('AlertManager', () => {
       manager.stop()
       manager = new AlertManager(
         { ...defaultConfig, maxActiveAlerts: 2 },
+        ignorePublish,
         fakeTimers,
         store
       )
 
       await manager.loadFromStore()
 
-      expect(manager.getAlerts()).to.have.lengthOf(3)
+      expect(manager.list()).to.have.lengthOf(3)
     })
 
     it('keeps one alert per path when two raises race at the cap', async () => {
@@ -409,23 +567,17 @@ describe('AlertManager', () => {
         // claimed the index key, so it must join that alert rather than mint a
         // second one nothing can reach.
         await Promise.all([
-          manager.raiseAlert(
-            raiseParams({ path: 'three', priority: 'emergency' })
-          ),
-          manager.raiseAlert(
-            raiseParams({ path: 'three', priority: 'emergency' })
-          )
+          manager.raise(...raiseArgs({ path: 'three', priority: 'emergency' })),
+          manager.raise(...raiseArgs({ path: 'three', priority: 'emergency' }))
         ])
       })
 
       const onThree = manager
-        .getAlerts()
+        .list()
         .filter((alert) => alert.path === asPath('three'))
       expect(onThree).to.have.lengthOf(1)
-      expect(manager.getAlerts()).to.have.lengthOf(2)
-      expect(manager.getAlertByPath(asPath('three'))?.id).to.equal(
-        onThree[0].id
-      )
+      expect(manager.list()).to.have.lengthOf(2)
+      expect(manager.getByPath(asPath('three'))?.id).to.equal(onThree[0].id)
       expect(errors).to.have.lengthOf(1)
     })
 
@@ -437,24 +589,20 @@ describe('AlertManager', () => {
         // The second raise finds the slot the first one freed and fills it
         // while the first is still suspended on its displacement commit.
         await Promise.all([
-          manager.raiseAlert(
-            raiseParams({ path: 'three', priority: 'emergency' })
-          ),
-          manager.raiseAlert(
-            raiseParams({ path: 'four', priority: 'emergency' })
-          )
+          manager.raise(...raiseArgs({ path: 'three', priority: 'emergency' })),
+          manager.raise(...raiseArgs({ path: 'four', priority: 'emergency' }))
         ])
       })
 
-      expect(manager.getAlerts()).to.have.lengthOf(2)
-      expect(manager.getAlertByPath(asPath('three'))).to.not.be.null
-      expect(manager.getAlertByPath(asPath('four'))).to.not.be.null
+      expect(manager.list()).to.have.lengthOf(2)
+      expect(manager.getByPath(asPath('three'))).to.not.be.null
+      expect(manager.getByPath(asPath('four'))).to.not.be.null
     })
   })
 
   describe('raiseAlert', () => {
     it('should create a new alert with correct initial state', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       expect(alert.id).to.not.be.undefined
       expect(alert.$source).to.equal('test-source')
@@ -467,7 +615,7 @@ describe('AlertManager', () => {
     })
 
     it('should emit alert-raised event', async () => {
-      await manager.raiseAlert(raiseParams())
+      await manager.raise(...raiseArgs())
 
       expect(events).to.have.lengthOf(1)
       expect(events[0].type).to.equal('raised')
@@ -475,15 +623,15 @@ describe('AlertManager', () => {
     })
 
     it('should store alert in internal collection', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const retrieved = manager.getAlert(alert.id)
+      const retrieved = manager.get(alert.id)
       expect(retrieved).to.deep.equal(alert)
     })
 
     it('should start escalation timer for warning priority', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
@@ -491,19 +639,19 @@ describe('AlertManager', () => {
       // Advance time to trigger escalation
       fakeTimers.advanceTime(300 * 1000)
 
-      const updated = manager.getAlert(alert.id)
+      const updated = manager.get(alert.id)
       expect(updated?.priority).to.equal('alarm')
     })
 
     it('should not start escalation timer for alarm priority', async () => {
-      await manager.raiseAlert(raiseParams({ message: 'Test alarm' }))
+      await manager.raise(...raiseArgs({ message: 'Test alarm' }))
 
       expect(fakeTimers.getPendingCount()).to.equal(LIVENESS_TIMER)
     })
 
     it('should support optional group and data', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({
+      const alert = await manager.raise(
+        ...raiseArgs({
           message: 'Engine alert',
           group: 'engine',
           data: { temperature: 95, threshold: 90 }
@@ -515,8 +663,8 @@ describe('AlertManager', () => {
     })
 
     it('should support latching alerts', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ message: 'Latching alert', latching: true })
+      const alert = await manager.raise(
+        ...raiseArgs({ message: 'Latching alert', latching: true })
       )
 
       expect(alert.latching).to.equal(true)
@@ -525,9 +673,9 @@ describe('AlertManager', () => {
 
   describe('acknowledgeAlert', () => {
     it('should transition unacknowledged to acknowledged', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const result = await manager.acknowledgeAlert(alert.id, 'user-1')
+      const result = await manager.acknowledge(alert.id, {}, operator('user-1'))
 
       expect(result.alert?.state).to.equal('acknowledged')
       expect(result.alert?.acknowledgedBy).to.equal('user-1')
@@ -535,38 +683,38 @@ describe('AlertManager', () => {
     })
 
     it('should emit alert-acknowledged event', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       events = [] // Clear raise event
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
 
       expect(events).to.have.lengthOf(1)
       expect(events[0].type).to.equal('acknowledged')
     })
 
     it('should cancel escalation timer on acknowledge', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
 
       expect(fakeTimers.getPendingCount()).to.equal(LIVENESS_TIMER)
     })
 
     it('should clear RTN-unacknowledged alert on acknowledge', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.clearCondition(alert.id)
-      const clearedAt = manager.getAlert(alert.id)?.clearedAt
+      await manager.clearCondition(alert.id, sourceActor())
+      const clearedAt = manager.get(alert.id)?.clearedAt
       events = []
 
-      const result = await manager.acknowledgeAlert(alert.id)
+      const result = await manager.acknowledge(alert.id, {}, operator())
 
       expect(result.cleared).to.equal(true)
-      expect(manager.getAlert(alert.id)).to.be.null
+      expect(manager.get(alert.id)).to.be.null
 
       // The alert is announced with its terminal value, not the state it held
       // before resolution.
@@ -584,19 +732,24 @@ describe('AlertManager', () => {
     it('leaves an acknowledged alert untouched when acknowledged again', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.acknowledgeAlert(alert.id, 'user-1')
-      await manager.silenceAlert(alert.id, 30000)
-      const before = manager.getAlert(alert.id)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      const alert = await manager.raise(...raiseArgs())
+      await manager.acknowledge(alert.id, {}, operator('user-1'))
+      await manager.silence(alert.id, 30, operator())
+      const before = manager.get(alert.id)
       const historyLength = store.history.length
       const commitCount = store.commitCount
       events = []
 
-      const result = await manager.acknowledgeAlert(alert.id, 'user-2')
+      const result = await manager.acknowledge(alert.id, {}, operator('user-2'))
 
       expect(result.alert).to.deep.equal(before)
-      expect(manager.getAlert(alert.id)).to.deep.equal(before)
+      expect(manager.get(alert.id)).to.deep.equal(before)
       expect(store.history).to.have.lengthOf(historyLength)
       expect(store.commitCount).to.equal(commitCount)
       expect(events).to.have.lengthOf(0)
@@ -604,7 +757,7 @@ describe('AlertManager', () => {
 
     it('should throw for non-existent alert', async () => {
       await expectRejection(
-        manager.acknowledgeAlert('non-existent'),
+        manager.acknowledge('non-existent', {}, operator()),
         'Alert not found'
       )
     })
@@ -612,28 +765,28 @@ describe('AlertManager', () => {
 
   describe('silenceAlert', () => {
     it('should set silenced flag and silencedUntil', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const silenced = await manager.silenceAlert(alert.id, 30000)
+      const silenced = await manager.silence(alert.id, 30, operator())
 
       expect(silenced.silenced).to.equal(true)
       expect(silenced.silencedUntil).to.not.be.undefined
     })
 
     it('should emit alert-silenced event', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       events = []
 
-      await manager.silenceAlert(alert.id)
+      await manager.silence(alert.id, undefined, operator())
 
       expect(events).to.have.lengthOf(1)
       expect(events[0].type).to.equal('silenced')
     })
 
     it('should use default duration from config for alarm', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const silenced = await manager.silenceAlert(alert.id)
+      const silenced = await manager.silence(alert.id, undefined, operator())
 
       // Default is 120 seconds for alarm
       if (silenced.silencedUntil === undefined) {
@@ -646,11 +799,11 @@ describe('AlertManager', () => {
     })
 
     it('should use shorter duration for emergency', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'emergency', message: 'Test emergency' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'emergency', message: 'Test emergency' })
       )
 
-      const silenced = await manager.silenceAlert(alert.id)
+      const silenced = await manager.silence(alert.id, undefined, operator())
 
       // Default is 30 seconds for emergency
       if (silenced.silencedUntil === undefined) {
@@ -663,9 +816,9 @@ describe('AlertManager', () => {
     })
 
     it('should clamp a duration longer than the configured maximum', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const silenced = await manager.silenceAlert(alert.id, 10 * 60 * 1000)
+      const silenced = await manager.silence(alert.id, 10 * 60, operator())
 
       if (silenced.silencedUntil === undefined) {
         throw new Error('Expected silencedUntil to be defined')
@@ -677,33 +830,33 @@ describe('AlertManager', () => {
 
       // The expiration timer obeys the same cap.
       fakeTimers.advanceTime(119000)
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(true)
+      expect(manager.get(alert.id)?.silenced).to.equal(true)
       fakeTimers.advanceTime(2000)
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(false)
+      expect(manager.get(alert.id)?.silenced).to.equal(false)
     })
 
     it('should reject a zero, negative or NaN duration', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       await expectRejection(
-        manager.silenceAlert(alert.id, 0),
+        manager.silence(alert.id, 0, operator()),
         SILENCE_DURATION_ERROR
       )
       await expectRejection(
-        manager.silenceAlert(alert.id, -1000),
+        manager.silence(alert.id, -1, operator()),
         SILENCE_DURATION_ERROR
       )
       await expectRejection(
-        manager.silenceAlert(alert.id, Number.NaN),
+        manager.silence(alert.id, Number.NaN, operator()),
         SILENCE_DURATION_ERROR
       )
 
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(false)
+      expect(manager.get(alert.id)?.silenced).to.equal(false)
     })
 
     it('should throw for non-existent alert', async () => {
       await expectRejection(
-        manager.silenceAlert('non-existent'),
+        manager.silence('non-existent', undefined, operator()),
         'Alert not found'
       )
     })
@@ -711,41 +864,41 @@ describe('AlertManager', () => {
 
   describe('clearCondition', () => {
     it('should transition acknowledged alert to cleared', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.acknowledgeAlert(alert.id)
-      const result = await manager.clearCondition(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
+      const result = await manager.clearCondition(alert.id, sourceActor())
 
       expect(result.cleared).to.equal(true)
-      expect(manager.getAlert(alert.id)).to.be.null
+      expect(manager.get(alert.id)).to.be.null
     })
 
     it('should transition unacknowledged to rtn-unacknowledged', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const result = await manager.clearCondition(alert.id)
+      const result = await manager.clearCondition(alert.id, sourceActor())
 
       expect(result.cleared).to.equal(false)
       expect(result.alert?.state).to.equal('rtn-unacknowledged')
     })
 
     it('should auto-clear caution alerts', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'caution', message: 'Test caution' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'caution', message: 'Test caution' })
       )
 
-      const result = await manager.clearCondition(alert.id)
+      const result = await manager.clearCondition(alert.id, sourceActor())
 
       expect(result.cleared).to.equal(true)
-      expect(manager.getAlert(alert.id)).to.be.null
+      expect(manager.get(alert.id)).to.be.null
     })
 
     it('should emit alert-cleared event when removed', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.acknowledgeAlert(alert.id)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.acknowledge(alert.id, {}, operator())
       events = []
 
-      await manager.clearCondition(alert.id)
+      await manager.clearCondition(alert.id, sourceActor())
 
       expect(events).to.have.lengthOf(1)
       expect(events[0].type).to.equal('cleared')
@@ -765,16 +918,21 @@ describe('AlertManager', () => {
     it('should not re-announce a repeat clear of an already-cleared condition', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.clearCondition(alert.id)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.clearCondition(alert.id, sourceActor())
       const commitsAfterFirstClear = store.commitCount
       store.resetHistory()
       events = []
 
-      const result = await manager.clearCondition(alert.id)
+      const result = await manager.clearCondition(alert.id, sourceActor())
 
       expect(result.cleared).to.equal(false)
       expect(result.alert?.state).to.equal('rtn-unacknowledged')
@@ -784,20 +942,20 @@ describe('AlertManager', () => {
     })
 
     it('should cancel escalation timer when clearing warning', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
-      await manager.clearCondition(alert.id)
+      await manager.clearCondition(alert.id, sourceActor())
 
       expect(fakeTimers.getPendingCount()).to.equal(0)
     })
 
     it('should throw for non-existent alert', async () => {
       await expectRejection(
-        manager.clearCondition('non-existent'),
+        manager.clearCondition('non-existent', sourceActor()),
         'Alert not found'
       )
     })
@@ -805,14 +963,14 @@ describe('AlertManager', () => {
 
   describe('repeated raise', () => {
     it('refreshes the descriptive fields without re-alerting', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ group: 'engine', data: { rpm: 1000 } })
+      const alert = await manager.raise(
+        ...raiseArgs({ group: 'engine', data: { rpm: 1000 } })
       )
-      await manager.acknowledgeAlert(alert.id, 'operator')
+      await manager.acknowledge(alert.id, {}, operator('operator'))
       events.length = 0
 
-      const updated = await manager.raiseAlert(
-        raiseParams({
+      const updated = await manager.raise(
+        ...raiseArgs({
           data: { rpm: 1200 },
           references: ['propulsion.port.revolutions']
         })
@@ -828,23 +986,21 @@ describe('AlertManager', () => {
     })
 
     it('leaves a silenced alert silenced', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.silenceAlert(alert.id, 60 * 1000)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.silence(alert.id, 60, operator())
 
-      const repeated = await manager.raiseAlert(raiseParams())
+      const repeated = await manager.raise(...raiseArgs())
 
       expect(repeated.silenced).to.equal(true)
     })
 
     it('keeps an escalated priority when the source repeats a lower one', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
-      await manager.escalateAlert(alert.id, 'alarm')
-      await manager.acknowledgeAlert(alert.id, 'operator')
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
+      await manager.escalate(alert.id, 'alarm', operator())
+      await manager.acknowledge(alert.id, {}, operator('operator'))
 
-      const repeated = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
+      const repeated = await manager.raise(
+        ...raiseArgs({ priority: 'warning' })
       )
 
       expect(repeated.priority).to.equal('alarm')
@@ -852,28 +1008,28 @@ describe('AlertManager', () => {
     })
 
     it('updates a changed message without re-alerting', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.acknowledgeAlert(alert.id, 'operator')
-      await manager.silenceAlert(alert.id, 60 * 1000)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.acknowledge(alert.id, {}, operator('operator'))
+      await manager.silence(alert.id, 60, operator())
       events.length = 0
 
-      const changed = await manager.raiseAlert(
-        raiseParams({ message: 'Something else' })
+      const changed = await manager.raise(
+        ...raiseArgs({ message: 'Something else' })
       )
 
       expect(changed.state).to.equal('acknowledged')
       expect(changed.silenced).to.equal(true)
       expect(changed.message).to.equal('Something else')
-      expect(manager.getAlert(alert.id)?.message).to.equal('Something else')
+      expect(manager.get(alert.id)?.message).to.equal('Something else')
       expect(events.map((event) => event.type)).to.deep.equal(['updated'])
     })
 
     it('reports a returning condition when the condition had ended', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.clearCondition(alert.id)
-      expect(manager.getAlert(alert.id)?.state).to.equal('rtn-unacknowledged')
+      const alert = await manager.raise(...raiseArgs())
+      await manager.clearCondition(alert.id, sourceActor())
+      expect(manager.get(alert.id)?.state).to.equal('rtn-unacknowledged')
 
-      const back = await manager.raiseAlert(raiseParams())
+      const back = await manager.raise(...raiseArgs())
 
       expect(back.state).to.equal('unacknowledged')
       expect(back.condition).to.equal(true)
@@ -882,16 +1038,21 @@ describe('AlertManager', () => {
     it('does nothing at all when the description is unchanged', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
-      const alert = await manager.raiseAlert(
-        raiseParams({ group: 'engine', data: { rpm: 1000 } })
+      const alert = await manager.raise(
+        ...raiseArgs({ group: 'engine', data: { rpm: 1000 } })
       )
       const commitsAfterRaise = store.commitCount
       events.length = 0
 
-      const same = await manager.raiseAlert(
-        raiseParams({ group: 'engine', data: { rpm: 1000 } })
+      const same = await manager.raise(
+        ...raiseArgs({ group: 'engine', data: { rpm: 1000 } })
       )
 
       // A source repeating an identical alert is the common case. It must
@@ -904,38 +1065,36 @@ describe('AlertManager', () => {
     it('stores a changed message without a history entry', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
-      const alert = await manager.raiseAlert(raiseParams())
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      const alert = await manager.raise(...raiseArgs())
       const commitsAfterRaise = store.commitCount
       store.resetHistory()
 
-      await manager.raiseAlert(raiseParams({ message: 'Reading now 11.2 V' }))
+      await manager.raise(...raiseArgs({ message: 'Reading now 11.2 V' }))
 
       expect(store.commitCount).to.equal(commitsAfterRaise + 1)
       expect(store.history).to.have.lengthOf(0)
-      expect(manager.getAlert(alert.id)?.message).to.equal('Reading now 11.2 V')
-    })
-
-    it('publishes a changed structured source', async () => {
-      await manager.raiseAlert(raiseParams())
-      events.length = 0
-
-      const updated = await manager.raiseAlert(
-        raiseParams({ source: { label: 'n2k', pgn: 127489 } })
-      )
-
-      expect(updated.source).to.deep.equal({ label: 'n2k', pgn: 127489 })
-      expect(events.map((event) => event.type)).to.deep.equal(['updated'])
+      expect(manager.get(alert.id)?.message).to.equal('Reading now 11.2 V')
     })
 
     it('records nothing in the audit trail', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
-      const alert = await manager.raiseAlert(raiseParams())
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      const alert = await manager.raise(...raiseArgs())
       store.resetHistory()
 
-      await manager.raiseAlert(raiseParams({ data: { rpm: 1200 } }))
+      await manager.raise(...raiseArgs({ data: { rpm: 1200 } }))
 
       expect(store.eventTypes()).to.deep.equal([])
       expect(store.getStoredAlert(alert.id)?.data).to.deep.equal({ rpm: 1200 })
@@ -944,11 +1103,16 @@ describe('AlertManager', () => {
     it('records a source taking the alert over', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
-      await manager.raiseAlert(raiseParams({ $source: 'source-a' }))
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      await manager.raise(...raiseArgs({ $source: 'source-a' }))
       store.resetHistory()
 
-      await manager.raiseAlert(raiseParams({ $source: 'source-b' }))
+      await manager.raise(...raiseArgs({ $source: 'source-b' }))
 
       expect(store.eventTypes()).to.deep.equal(['raise'])
     })
@@ -956,13 +1120,13 @@ describe('AlertManager', () => {
 
   describe('escalation', () => {
     it('does not report a silent source as live when an operator escalates', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
       const reportedAt = alert.lastSourceUpdate
 
       await new Promise((resolve) => setTimeout(resolve, 2))
-      const escalated = await manager.escalateAlert(alert.id, 'alarm')
+      const escalated = await manager.escalate(alert.id, 'alarm', operator())
 
       // lastSourceUpdate answers "when did the source last speak". The
       // operator escalating is not the source speaking.
@@ -971,13 +1135,13 @@ describe('AlertManager', () => {
     })
 
     it('announces a source re-raise at a higher priority as escalated', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
       events.length = 0
 
-      const raised = await manager.raiseAlert(
-        raiseParams({ priority: 'emergency', message: 'Test warning' })
+      const raised = await manager.raise(
+        ...raiseArgs({ priority: 'emergency', message: 'Test warning' })
       )
 
       // The audit trail records this as an escalation, and a listener driving
@@ -989,13 +1153,13 @@ describe('AlertManager', () => {
     })
 
     it('moves an escalated alert to the front of its new priority group', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       await new Promise((resolve) => setTimeout(resolve, 2))
-      const escalated = await manager.raiseAlert(
-        raiseParams({ priority: 'alarm', message: 'Test warning' })
+      const escalated = await manager.raise(
+        ...raiseArgs({ priority: 'alarm', message: 'Test warning' })
       )
 
       // Escalation is a state change, and display order reads stateChangedAt
@@ -1006,27 +1170,27 @@ describe('AlertManager', () => {
     })
 
     it('announces nothing for an unchanged repeat', async () => {
-      await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
       events.length = 0
 
-      await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       expect(events).to.deep.equal([])
     })
 
     it('should escalate warning to alarm after timeout', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
       events = []
 
       fakeTimers.advanceTime(300 * 1000)
 
-      const updated = manager.getAlert(alert.id)
+      const updated = manager.get(alert.id)
       expect(updated?.priority).to.equal('alarm')
       // The source never repeated the alert, so it also went stale.
       expect(events.map((event) => event.type)).to.deep.equal([
@@ -1036,8 +1200,8 @@ describe('AlertManager', () => {
     })
 
     it('advances stateChangedAt when the escalation timer fires', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
       const before = alert.stateChangedAt
       // Guarantee the wall clock advances past the raise timestamp.
@@ -1045,7 +1209,7 @@ describe('AlertManager', () => {
 
       fakeTimers.advanceTime(300 * 1000)
 
-      const updated = manager.getAlert(alert.id)
+      const updated = manager.get(alert.id)
       expect(updated?.priority).to.equal('alarm')
       expect((updated?.stateChangedAt ?? '') > before).to.equal(true)
     })
@@ -1063,21 +1227,22 @@ describe('AlertManager', () => {
             emergencyMaxSilenceSeconds: 30
           }
         },
+        ignorePublish,
         fakeTimers
       )
       events = []
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
-      await manager.silenceAlert(alert.id)
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(true)
+      await manager.silence(alert.id, undefined, operator())
+      expect(manager.get(alert.id)?.silenced).to.equal(true)
       events = []
 
       fakeTimers.advanceTime(300 * 1000)
 
-      const escalated = manager.getAlert(alert.id)
+      const escalated = manager.get(alert.id)
       expect(escalated?.priority).to.equal('alarm')
       expect(escalated?.silenced).to.equal(false)
       expect(escalated?.silencedUntil).to.be.undefined
@@ -1092,20 +1257,20 @@ describe('AlertManager', () => {
     })
 
     it('should not escalate if acknowledged before timeout', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
       fakeTimers.advanceTime(300 * 1000)
 
-      const updated = manager.getAlert(alert.id)
+      const updated = manager.get(alert.id)
       expect(updated?.priority).to.equal('warning')
     })
 
     it('should not escalate a latching warning', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({
+      const alert = await manager.raise(
+        ...raiseArgs({
           priority: 'warning',
           message: 'Test warning',
           latching: true
@@ -1116,7 +1281,7 @@ describe('AlertManager', () => {
       // acknowledgment, not for urgency.
       expect(fakeTimers.getPendingCount()).to.equal(0)
       fakeTimers.advanceTime(600 * 1000)
-      expect(manager.getAlert(alert.id)?.priority).to.equal('warning')
+      expect(manager.get(alert.id)?.priority).to.equal('warning')
     })
 
     it('should not escalate if disabled in config', async () => {
@@ -1126,41 +1291,42 @@ describe('AlertManager', () => {
           ...defaultConfig,
           escalation: { enabled: false, timeoutSeconds: 300 }
         },
+        ignorePublish,
         fakeTimers
       )
 
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       fakeTimers.advanceTime(300 * 1000)
 
-      const updated = manager.getAlert(alert.id)
+      const updated = manager.get(alert.id)
       expect(updated?.priority).to.equal('warning')
     })
   })
 
   describe('source liveness', () => {
     it('keeps an alert fresh while its source keeps repeating it', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       for (let i = 0; i < 4; i++) {
         fakeTimers.advanceTime(30 * 1000)
-        await manager.raiseAlert(raiseParams())
+        await manager.raise(...raiseArgs())
       }
       fakeTimers.advanceTime(30 * 1000)
 
-      expect(manager.getAlert(alert.id)?.stale).to.equal(false)
+      expect(manager.get(alert.id)?.stale).to.equal(false)
     })
 
     it('marks an alert stale when its source stops repeating it', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       events = []
 
       fakeTimers.advanceTime(61 * 1000)
       await Promise.resolve()
 
-      const stale = manager.getAlert(alert.id)
+      const stale = manager.get(alert.id)
       expect(stale?.stale).to.equal(true)
       expect(stale?.sourceOnline).to.equal(false)
       // The mirror has to learn about it, so the transition is announced.
@@ -1170,18 +1336,23 @@ describe('AlertManager', () => {
     it('clears staleness when the source repeats again', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       fakeTimers.advanceTime(61 * 1000)
       await Promise.resolve()
-      expect(manager.getAlert(alert.id)?.stale).to.equal(true)
+      expect(manager.get(alert.id)?.stale).to.equal(true)
       events.length = 0
 
       // The description has not moved, but the source coming back is the
       // whole point of the repeat: staying stale would misreport a live
       // source for as long as it keeps saying the same thing.
-      const recovered = await manager.raiseAlert(raiseParams())
+      const recovered = await manager.raise(...raiseArgs())
 
       expect(recovered.stale).to.equal(false)
       expect(recovered.sourceOnline).to.equal(true)
@@ -1190,30 +1361,28 @@ describe('AlertManager', () => {
     })
 
     it('follows the source that owns the alert now', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ $source: 'source-a' })
-      )
+      const alert = await manager.raise(...raiseArgs({ $source: 'source-a' }))
 
       for (let i = 0; i < 3; i++) {
         fakeTimers.advanceTime(30 * 1000)
-        await manager.raiseAlert(raiseParams({ $source: 'source-b' }))
+        await manager.raise(...raiseArgs({ $source: 'source-b' }))
       }
       await Promise.resolve()
 
-      const current = manager.getAlert(alert.id)
+      const current = manager.get(alert.id)
       expect(current?.$source).to.equal('source-b')
       expect(current?.stale).to.equal(false)
     })
 
     it('does not touch lifecycle state, silencing or the condition', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.silenceAlert(alert.id, 300 * 1000)
-      const before = manager.getAlert(alert.id)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.silence(alert.id, 300, operator())
+      const before = manager.get(alert.id)
 
       fakeTimers.advanceTime(61 * 1000)
       await Promise.resolve()
 
-      const after = manager.getAlert(alert.id)
+      const after = manager.get(alert.id)
       expect(after?.state).to.equal(before?.state)
       expect(after?.silenced).to.equal(true)
       expect(after?.condition).to.equal(true)
@@ -1223,24 +1392,24 @@ describe('AlertManager', () => {
     it('stops timing an alert once its condition has ended', async () => {
       // Held for acknowledgment, the alert has no condition left for its
       // source to vouch for, so the source stops repeating it.
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.clearCondition(alert.id)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.clearCondition(alert.id, sourceActor())
 
       fakeTimers.advanceTime(600 * 1000)
       await Promise.resolve()
 
-      expect(manager.getAlert(alert.id)?.stale).to.equal(false)
+      expect(manager.get(alert.id)?.stale).to.equal(false)
     })
 
     it('is no longer stale once the source reports the condition ended', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       fakeTimers.advanceTime(61 * 1000)
       await Promise.resolve()
-      expect(manager.getAlert(alert.id)?.stale).to.equal(true)
+      expect(manager.get(alert.id)?.stale).to.equal(true)
 
-      await manager.clearCondition(alert.id)
+      await manager.clearCondition(alert.id, sourceActor())
 
-      const held = manager.getAlert(alert.id)
+      const held = manager.get(alert.id)
       expect(held?.stale).to.equal(false)
       expect(held?.sourceOnline).to.equal(true)
     })
@@ -1249,14 +1418,19 @@ describe('AlertManager', () => {
       const store = new MockAlertStore()
       store.prePopulate([storedAlert({ condition: true })])
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       await manager.loadFromStore()
-      const [restored] = manager.getAlerts()
+      const [restored] = manager.list()
 
       fakeTimers.advanceTime(61 * 1000)
       await Promise.resolve()
 
-      expect(manager.getAlert(restored.id)?.stale).to.equal(true)
+      expect(manager.get(restored.id)?.stale).to.equal(true)
     })
 
     it('does not time a restored alert whose condition has ended', async () => {
@@ -1265,20 +1439,25 @@ describe('AlertManager', () => {
         storedAlert({ condition: false, state: 'rtn-unacknowledged' })
       ])
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       await manager.loadFromStore()
-      const [restored] = manager.getAlerts()
+      const [restored] = manager.list()
 
       fakeTimers.advanceTime(600 * 1000)
       await Promise.resolve()
 
-      expect(manager.getAlert(restored.id)?.stale).to.equal(false)
+      expect(manager.get(restored.id)?.stale).to.equal(false)
     })
   })
 
   describe('latching (momentary events)', () => {
     it('raises the alert with its condition already ended', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ latching: true }))
+      const alert = await manager.raise(...raiseArgs({ latching: true }))
 
       expect(alert.state).to.equal('unacknowledged')
       expect(alert.condition).to.equal(false)
@@ -1287,51 +1466,51 @@ describe('AlertManager', () => {
     })
 
     it('holds a latching caution until it is acknowledged', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'caution', latching: true })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'caution', latching: true })
       )
-      await manager.clearCondition(alert.id)
-      expect(manager.getAlert(alert.id)?.state).to.equal('unacknowledged')
+      await manager.clearCondition(alert.id, sourceActor())
+      expect(manager.get(alert.id)?.state).to.equal('unacknowledged')
 
-      await manager.acknowledgeAlert(alert.id, 'operator')
+      await manager.acknowledge(alert.id, {}, operator('operator'))
 
-      expect(manager.getAlert(alert.id)).to.equal(null)
+      expect(manager.get(alert.id)).to.equal(null)
     })
 
     it('resolves when acknowledged', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ latching: true }))
+      const alert = await manager.raise(...raiseArgs({ latching: true }))
 
-      await manager.acknowledgeAlert(alert.id, 'operator')
+      await manager.acknowledge(alert.id, {}, operator('operator'))
 
-      expect(manager.getAlert(alert.id)).to.equal(null)
+      expect(manager.get(alert.id)).to.equal(null)
     })
 
     it('is not timed, so it never goes stale', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ latching: true }))
+      const alert = await manager.raise(...raiseArgs({ latching: true }))
 
       fakeTimers.advanceTime(600 * 1000)
       await Promise.resolve()
 
-      expect(manager.getAlert(alert.id)?.stale).to.equal(false)
+      expect(manager.get(alert.id)?.stale).to.equal(false)
     })
 
     it('ignores a report that the condition ended', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ latching: true }))
+      const alert = await manager.raise(...raiseArgs({ latching: true }))
       events.length = 0
 
-      await manager.clearCondition(alert.id)
+      await manager.clearCondition(alert.id, sourceActor())
 
-      expect(manager.getAlert(alert.id)?.state).to.equal('unacknowledged')
+      expect(manager.get(alert.id)?.state).to.equal('unacknowledged')
       expect(events).to.deep.equal([])
     })
 
     it('announces a resend while held as a new occurrence', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ latching: true }))
-      await manager.silenceAlert(alert.id, 60 * 1000)
+      const alert = await manager.raise(...raiseArgs({ latching: true }))
+      await manager.silence(alert.id, 60, operator())
       await new Promise((resolve) => setTimeout(resolve, 2))
       events.length = 0
 
-      const again = await manager.raiseAlert(raiseParams({ latching: true }))
+      const again = await manager.raise(...raiseArgs({ latching: true }))
 
       expect(again.id).to.equal(alert.id)
       expect(again.state).to.equal('unacknowledged')
@@ -1344,53 +1523,56 @@ describe('AlertManager', () => {
     it('records each occurrence in the audit trail', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
-      await manager.raiseAlert(raiseParams({ latching: true }))
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
+      await manager.raise(...raiseArgs({ latching: true }))
       store.resetHistory()
 
-      await manager.raiseAlert(raiseParams({ latching: true }))
+      await manager.raise(...raiseArgs({ latching: true }))
 
       expect(store.eventTypes()).to.deep.equal(['raise'])
     })
 
     it('raises a new alert for a resend after acknowledgment', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ latching: true }))
-      await manager.acknowledgeAlert(alert.id, 'operator')
+      const alert = await manager.raise(...raiseArgs({ latching: true }))
+      await manager.acknowledge(alert.id, {}, operator('operator'))
 
-      const again = await manager.raiseAlert(raiseParams({ latching: true }))
+      const again = await manager.raise(...raiseArgs({ latching: true }))
 
       expect(again.id).to.not.equal(alert.id)
       expect(again.state).to.equal('unacknowledged')
     })
 
     it('turns an ongoing alert into an occurrence rather than a repeat', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.acknowledgeAlert(alert.id, 'operator')
+      const alert = await manager.raise(...raiseArgs())
+      await manager.acknowledge(alert.id, {}, operator('operator'))
 
-      const occurrence = await manager.raiseAlert(
-        raiseParams({ latching: true })
-      )
+      const occurrence = await manager.raise(...raiseArgs({ latching: true }))
 
       expect(occurrence.state).to.equal('unacknowledged')
       expect(occurrence.condition).to.equal(false)
       expect(occurrence.latching).to.equal(true)
       fakeTimers.advanceTime(600 * 1000)
       await Promise.resolve()
-      expect(manager.getAlert(alert.id)?.stale).to.equal(false)
+      expect(manager.get(alert.id)?.stale).to.equal(false)
     })
   })
 
   describe('getAlerts', () => {
     it('should return all active alerts', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1'
         })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           priority: 'warning',
@@ -1398,46 +1580,46 @@ describe('AlertManager', () => {
         })
       )
 
-      const alerts = manager.getAlerts()
+      const alerts = manager.list()
 
       expect(alerts).to.have.lengthOf(2)
     })
 
     it('should filter by state', async () => {
-      const alert1 = await manager.raiseAlert(
-        raiseParams({
+      const alert1 = await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1'
         })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           message: 'Alert 2'
         })
       )
 
-      await manager.acknowledgeAlert(alert1.id)
+      await manager.acknowledge(alert1.id, {}, operator())
 
-      const unacked = manager.getAlerts({ state: 'unacknowledged' })
-      const acked = manager.getAlerts({ state: 'acknowledged' })
+      const unacked = manager.list({ state: 'unacknowledged' })
+      const acked = manager.list({ state: 'acknowledged' })
 
       expect(unacked).to.have.lengthOf(1)
       expect(acked).to.have.lengthOf(1)
     })
 
     it('should filter by priority', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1'
         })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           priority: 'warning',
@@ -1445,23 +1627,23 @@ describe('AlertManager', () => {
         })
       )
 
-      const alarms = manager.getAlerts({ priority: 'alarm' })
+      const alarms = manager.list({ priority: 'alarm' })
 
       expect(alarms).to.have.lengthOf(1)
       expect(alarms[0].priority).to.equal('alarm')
     })
 
     it('should filter by group', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1',
           group: 'engine'
         })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           message: 'Alert 2',
@@ -1469,22 +1651,22 @@ describe('AlertManager', () => {
         })
       )
 
-      const engineAlerts = manager.getAlerts({ group: 'engine' })
+      const engineAlerts = manager.list({ group: 'engine' })
 
       expect(engineAlerts).to.have.lengthOf(1)
       expect(engineAlerts[0].group).to.equal('engine')
     })
 
     it('should filter by stale', async () => {
-      const alert1 = await manager.raiseAlert(
-        raiseParams({
+      const alert1 = await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1'
         })
       )
-      const alert2 = await manager.raiseAlert(
-        raiseParams({
+      const alert2 = await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           message: 'Alert 2'
@@ -1493,8 +1675,8 @@ describe('AlertManager', () => {
 
       // Only alert2's source keeps repeating, so only alert1 goes stale.
       fakeTimers.advanceTime(40 * 1000)
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           message: 'Alert 2'
@@ -1503,48 +1685,48 @@ describe('AlertManager', () => {
       fakeTimers.advanceTime(21 * 1000)
       await Promise.resolve()
 
-      expect(manager.getAlerts({ stale: true }).map((a) => a.id)).to.deep.equal(
-        [alert1.id]
-      )
-      expect(
-        manager.getAlerts({ stale: false }).map((a) => a.id)
-      ).to.deep.equal([alert2.id])
+      expect(manager.list({ stale: true }).map((a) => a.id)).to.deep.equal([
+        alert1.id
+      ])
+      expect(manager.list({ stale: false }).map((a) => a.id)).to.deep.equal([
+        alert2.id
+      ])
     })
   })
 
   describe('getAlertByPath', () => {
     it('should resolve the active alert on a path', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({
+      const alert = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           message: 'Oil pressure low'
         })
       )
 
       expect(
-        manager.getAlertByPath(asPath('propulsion.port.oilPressureLow'))?.id
+        manager.getByPath(asPath('propulsion.port.oilPressureLow'))?.id
       ).to.equal(alert.id)
     })
 
     it('should return null for a path with no active alert', () => {
-      expect(manager.getAlertByPath(asPath('propulsion.port.oilPressureLow')))
-        .to.be.null
+      expect(manager.getByPath(asPath('propulsion.port.oilPressureLow'))).to.be
+        .null
     })
 
     it('should scope the lookup by context', async () => {
       const context = 'vessels.urn:mrn:signalk:uuid:test'
-      const alert = await manager.raiseAlert(
-        raiseParams({
+      const alert = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           message: 'Oil pressure low',
           context
         })
       )
 
-      expect(manager.getAlertByPath(asPath('propulsion.port.oilPressureLow')))
-        .to.be.null
+      expect(manager.getByPath(asPath('propulsion.port.oilPressureLow'))).to.be
+        .null
       expect(
-        manager.getAlertByPath(
+        manager.getByPath(
           asPath('propulsion.port.oilPressureLow'),
           asContext(context)
         )?.id
@@ -1552,81 +1734,44 @@ describe('AlertManager', () => {
     })
 
     it('should not let a path containing a separator collide with a context-scoped key', async () => {
-      const scoped = await manager.raiseAlert(
-        raiseParams({
+      const scoped = await manager.raise(
+        ...raiseArgs({
           path: 'oilPressureLow',
           context: 'vessels.self',
           message: 'Scoped'
         })
       )
-      const literal = await manager.raiseAlert(
-        raiseParams({
+      const literal = await manager.raise(
+        ...raiseArgs({
           path: 'vessels.self::oilPressureLow',
           message: 'Literal'
         })
       )
 
       expect(literal.id).to.not.equal(scoped.id)
-      expect(manager.getAlerts()).to.have.lengthOf(2)
+      expect(manager.list()).to.have.lengthOf(2)
       expect(
-        manager.getAlertByPath(asPath('vessels.self::oilPressureLow'))?.id
+        manager.getByPath(asPath('vessels.self::oilPressureLow'))?.id
       ).to.equal(literal.id)
       expect(
-        manager.getAlertByPath(
-          asPath('oilPressureLow'),
-          asContext('vessels.self')
-        )?.id
+        manager.getByPath(asPath('oilPressureLow'), asContext('vessels.self'))
+          ?.id
       ).to.equal(scoped.id)
     })
 
-    it('should treat an empty context as no context', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({
-          path: 'propulsion.port.oilPressureLow',
-          message: 'Oil pressure low',
-          context: ''
-        })
-      )
-
-      expect(alert.context).to.be.undefined
-      expect(
-        manager.getAlertByPath(asPath('propulsion.port.oilPressureLow'))?.id
-      ).to.equal(alert.id)
-
-      // The empty context keys the index the same way an absent one does, so
-      // neither a repeat empty-context raise nor a context-less one duplicates.
-      const reraisedEmpty = await manager.raiseAlert(
-        raiseParams({
-          path: 'propulsion.port.oilPressureLow',
-          message: 'Oil pressure low',
-          context: ''
-        })
-      )
-      expect(reraisedEmpty.id).to.equal(alert.id)
-
-      const reraisedWithout = await manager.raiseAlert(
-        raiseParams({
-          path: 'propulsion.port.oilPressureLow',
-          message: 'Oil pressure low'
-        })
-      )
-      expect(reraisedWithout.id).to.equal(alert.id)
-      expect(manager.getAlerts()).to.have.lengthOf(1)
-    })
-
     it('should return null once the alert is cleared', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({
+      const alert = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           priority: 'caution',
           message: 'Oil pressure low'
         })
       )
 
-      await manager.clearCondition(alert.id)
+      await manager.clearCondition(alert.id, sourceActor())
 
-      expect(manager.getAlertByPath(asPath('propulsion.port.oilPressureLow')))
-        .to.be.null
+      expect(manager.getByPath(asPath('propulsion.port.oilPressureLow'))).to.be
+        .null
     })
 
     it('should resolve alerts restored from the store', async () => {
@@ -1640,64 +1785,69 @@ describe('AlertManager', () => {
       ])
 
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
       await manager.loadFromStore()
 
       expect(
-        manager.getAlertByPath(asPath('propulsion.port.oilPressureLow'))?.id
+        manager.getByPath(asPath('propulsion.port.oilPressureLow'))?.id
       ).to.equal('restored-1')
     })
   })
 
   describe('duplicate handling', () => {
     it('should update existing alert with same path', async () => {
-      const alert1 = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', data: { value: 1 } })
+      const alert1 = await manager.raise(
+        ...raiseArgs({ priority: 'warning', data: { value: 1 } })
       )
 
-      const alert2 = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', data: { value: 2 } })
+      const alert2 = await manager.raise(
+        ...raiseArgs({ priority: 'warning', data: { value: 2 } })
       )
 
       // Same alert ID - updated, not duplicated
       expect(alert2.id).to.equal(alert1.id)
       expect(alert2.data).to.deep.equal({ value: 2 })
-      expect(manager.getAlerts()).to.have.lengthOf(1)
+      expect(manager.list()).to.have.lengthOf(1)
     })
 
     it('should create separate alerts for different paths', async () => {
-      await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.msg1', message: 'Alert 1' })
+      await manager.raise(
+        ...raiseArgs({ path: 'test.alert.msg1', message: 'Alert 1' })
       )
 
-      await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.msg2', message: 'Alert 2' })
+      await manager.raise(
+        ...raiseArgs({ path: 'test.alert.msg2', message: 'Alert 2' })
       )
 
-      expect(manager.getAlerts()).to.have.lengthOf(2)
+      expect(manager.list()).to.have.lengthOf(2)
     })
 
     it('should emit nothing for an identical duplicate', async () => {
-      await manager.raiseAlert(raiseParams({ priority: 'warning' }))
+      await manager.raise(...raiseArgs({ priority: 'warning' }))
       events = []
 
-      await manager.raiseAlert(raiseParams({ priority: 'warning' }))
+      await manager.raise(...raiseArgs({ priority: 'warning' }))
 
       expect(events).to.have.lengthOf(0)
     })
 
     it('should dedup by path regardless of message', async () => {
-      const alert1 = await manager.raiseAlert(
-        raiseParams({
+      const alert1 = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.main.coolantTemperature',
           priority: 'warning',
           message: 'Coolant temp high'
         })
       )
 
-      const alert2 = await manager.raiseAlert(
-        raiseParams({
+      const alert2 = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.main.coolantTemperature',
           priority: 'warning',
           message: 'Coolant temp very high'
@@ -1706,12 +1856,12 @@ describe('AlertManager', () => {
 
       expect(alert2.id).to.equal(alert1.id)
       expect(alert2.message).to.equal('Coolant temp very high')
-      expect(manager.getAlerts()).to.have.lengthOf(1)
+      expect(manager.list()).to.have.lengthOf(1)
     })
 
     it('should dedup by path across different sources', async () => {
-      const alert1 = await manager.raiseAlert(
-        raiseParams({
+      const alert1 = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.main.coolantTemperature',
           $source: 'source-A',
           priority: 'warning',
@@ -1719,8 +1869,8 @@ describe('AlertManager', () => {
         })
       )
 
-      const alert2 = await manager.raiseAlert(
-        raiseParams({
+      const alert2 = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.main.coolantTemperature',
           $source: 'source-B',
           message: 'From source B'
@@ -1728,20 +1878,20 @@ describe('AlertManager', () => {
       )
 
       expect(alert2.id).to.equal(alert1.id)
-      expect(manager.getAlerts()).to.have.lengthOf(1)
+      expect(manager.list()).to.have.lengthOf(1)
     })
 
     it('should update message on re-raise', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'engine.overheating',
           priority: 'warning',
           message: 'Temperature 85°C'
         })
       )
 
-      const updated = await manager.raiseAlert(
-        raiseParams({
+      const updated = await manager.raise(
+        ...raiseArgs({
           path: 'engine.overheating',
           priority: 'warning',
           message: 'Temperature 92°C'
@@ -1749,37 +1899,35 @@ describe('AlertManager', () => {
       )
 
       expect(updated.message).to.equal('Temperature 92°C')
-      expect(manager.getAlert(updated.id)?.message).to.equal('Temperature 92°C')
+      expect(manager.get(updated.id)?.message).to.equal('Temperature 92°C')
     })
 
     it('should update group on re-raise', async () => {
-      const first = await manager.raiseAlert(raiseParams({ group: 'engine' }))
+      const first = await manager.raise(...raiseArgs({ group: 'engine' }))
 
-      const updated = await manager.raiseAlert(
-        raiseParams({ group: 'navigation' })
-      )
+      const updated = await manager.raise(...raiseArgs({ group: 'navigation' }))
 
       expect(updated.id).to.equal(first.id)
       expect(updated.group).to.equal('navigation')
-      expect(manager.getAlert(first.id)?.group).to.equal('navigation')
+      expect(manager.get(first.id)?.group).to.equal('navigation')
     })
 
     it('should update latching on re-raise', async () => {
-      const first = await manager.raiseAlert(raiseParams({ latching: false }))
+      const first = await manager.raise(...raiseArgs({ latching: false }))
 
-      const updated = await manager.raiseAlert(raiseParams({ latching: true }))
+      const updated = await manager.raise(...raiseArgs({ latching: true }))
 
       expect(updated.id).to.equal(first.id)
       expect(updated.latching).to.equal(true)
-      expect(manager.getAlert(first.id)?.latching).to.equal(true)
+      expect(manager.get(first.id)?.latching).to.equal(true)
     })
 
     it('should keep data when a re-raise omits it', async () => {
-      const first = await manager.raiseAlert(
-        raiseParams({ data: { temperature: 95 } })
+      const first = await manager.raise(
+        ...raiseArgs({ data: { temperature: 95 } })
       )
 
-      const updated = await manager.raiseAlert(raiseParams())
+      const updated = await manager.raise(...raiseArgs())
 
       expect(updated.id).to.equal(first.id)
       expect(updated.data).to.deep.equal({ temperature: 95 })
@@ -1788,8 +1936,8 @@ describe('AlertManager', () => {
 
   describe('references', () => {
     it('should store every reference given at raise', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({
+      const alert = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           references: [
             'propulsion.port.oilPressure',
@@ -1806,8 +1954,8 @@ describe('AlertManager', () => {
     })
 
     it('should leave references absent when none are given', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({
+      const alert = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           message: 'Oil pressure low'
         })
@@ -1817,16 +1965,16 @@ describe('AlertManager', () => {
     })
 
     it('should not use references for dedup', async () => {
-      const first = await manager.raiseAlert(
-        raiseParams({
+      const first = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           references: ['propulsion.port.oilPressure'],
           message: 'Oil pressure low'
         })
       )
 
-      const second = await manager.raiseAlert(
-        raiseParams({
+      const second = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           references: ['propulsion.port.oilPressure.secondary'],
           message: 'Oil pressure low'
@@ -1834,15 +1982,15 @@ describe('AlertManager', () => {
       )
 
       expect(second.id).to.equal(first.id)
-      expect(manager.getAlerts()).to.have.lengthOf(1)
+      expect(manager.list()).to.have.lengthOf(1)
       expect(second.references).to.deep.equal([
         'propulsion.port.oilPressure.secondary'
       ])
     })
 
     it('should keep alerts on distinct paths that share a reference separate', async () => {
-      const low = await manager.raiseAlert(
-        raiseParams({
+      const low = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           references: ['propulsion.port.oilPressure'],
           priority: 'warning',
@@ -1850,8 +1998,8 @@ describe('AlertManager', () => {
         })
       )
 
-      const critical = await manager.raiseAlert(
-        raiseParams({
+      const critical = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureCritical',
           references: ['propulsion.port.oilPressure'],
           message: 'Oil pressure critical'
@@ -1859,20 +2007,20 @@ describe('AlertManager', () => {
       )
 
       expect(critical.id).to.not.equal(low.id)
-      expect(manager.getAlerts()).to.have.lengthOf(2)
+      expect(manager.list()).to.have.lengthOf(2)
     })
 
     it('should keep references when a re-raise omits them', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           references: ['propulsion.port.oilPressure'],
           message: 'Oil pressure low'
         })
       )
 
-      const reraised = await manager.raiseAlert(
-        raiseParams({
+      const reraised = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           message: 'Oil pressure low'
         })
@@ -1882,16 +2030,16 @@ describe('AlertManager', () => {
     })
 
     it('should clear references when a re-raise sends an empty list', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           references: ['propulsion.port.oilPressure'],
           message: 'Oil pressure low'
         })
       )
 
-      const reraised = await manager.raiseAlert(
-        raiseParams({
+      const reraised = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           references: [],
           message: 'Oil pressure low'
@@ -1904,16 +2052,16 @@ describe('AlertManager', () => {
 
   describe('multiple sources on one path', () => {
     it('should keep one alert and hand ownership to the later source', async () => {
-      const first = await manager.raiseAlert(
-        raiseParams({
+      const first = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-A',
           message: 'From A'
         })
       )
 
-      const second = await manager.raiseAlert(
-        raiseParams({
+      const second = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-B',
           message: 'From B'
@@ -1921,25 +2069,30 @@ describe('AlertManager', () => {
       )
 
       expect(second.id).to.equal(first.id)
-      expect(manager.getAlerts()).to.have.lengthOf(1)
+      expect(manager.list()).to.have.lengthOf(1)
       expect(second.$source).to.equal('source-B')
     })
 
     it('should record the ownership change in history', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-A',
           message: 'From A'
         })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-B',
           message: 'From B'
@@ -1958,18 +2111,23 @@ describe('AlertManager', () => {
     it('should not record history when the same source re-raises', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-A',
           message: 'From A'
         })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-A',
           message: 'From A again'
@@ -1986,44 +2144,50 @@ describe('AlertManager', () => {
     beforeEach(() => {
       store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
     })
 
     it('should save alert to store on raise', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       expect(store.getStoredAlert(alert.id)).to.not.be.undefined
       expect(store.getStoredAlert(alert.id)?.message).to.equal('Test alert')
     })
 
     it('should update store on acknowledge', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
 
       expect(store.getStoredAlert(alert.id)?.state).to.equal('acknowledged')
     })
 
     it('should delete from store when alert is cleared', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.acknowledgeAlert(alert.id)
-      await manager.clearCondition(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
+      await manager.clearCondition(alert.id, sourceActor())
 
       expect(store.getStoredAlert(alert.id)).to.be.undefined
     })
 
     it('should not report a degraded store before a write fails', async () => {
-      await manager.raiseAlert(raiseParams())
+      await manager.raise(...raiseArgs())
 
-      expect(manager.isStoreDegraded()).to.equal(false)
+      expect(manager.status().degraded).to.equal(false)
     })
 
     it('should raise, announce and escalate even when the store write fails', async () => {
       manager.stop()
       manager = new AlertManager(
         defaultConfig,
+        ignorePublish,
         fakeTimers,
         new FailingAlertStore()
       )
@@ -2031,16 +2195,16 @@ describe('AlertManager', () => {
       events = []
 
       const { result: alert, errors } = await captureConsole(() =>
-        manager.raiseAlert(
-          raiseParams({ priority: 'warning', message: 'Test warning' })
+        manager.raise(
+          ...raiseArgs({ priority: 'warning', message: 'Test warning' })
         )
       )
 
       expect(alert.message).to.equal('Test warning')
-      expect(manager.getAlert(alert.id)?.message).to.equal('Test warning')
+      expect(manager.get(alert.id)?.message).to.equal('Test warning')
       expect(events.filter((e) => e.type === 'raised')).to.have.lengthOf(1)
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
       expect(errors).to.have.lengthOf(1)
     })
 
@@ -2048,6 +2212,7 @@ describe('AlertManager', () => {
       manager.stop()
       manager = new AlertManager(
         defaultConfig,
+        ignorePublish,
         fakeTimers,
         new FailingAlertStore()
       )
@@ -2057,7 +2222,7 @@ describe('AlertManager', () => {
       )
 
       const { result: alert } = await captureConsole(() =>
-        manager.raiseAlert(raiseParams())
+        manager.raise(...raiseArgs())
       )
 
       expect(failures).to.have.lengthOf(1)
@@ -2068,12 +2233,12 @@ describe('AlertManager', () => {
 
     it('should work without store (in-memory only)', async () => {
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers) // No store
+      manager = new AlertManager(defaultConfig, ignorePublish, fakeTimers) // No store
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const kept = manager.getAlert(alert.id)
+      const kept = manager.get(alert.id)
       expect(kept).to.not.be.null
       expect(kept?.message).to.equal('Test alert')
     })
@@ -2087,7 +2252,12 @@ describe('AlertManager', () => {
       store = new ScriptedAlertStore()
       failures = []
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
       manager.on('storeError', (event: StoreFailureEvent) =>
         failures.push(event)
@@ -2100,39 +2270,37 @@ describe('AlertManager', () => {
       store.failAttempt = (attempt) => attempt === 1
 
       const { result: lost } = await captureConsole(() =>
-        manager.raiseAlert(
-          raiseParams({ path: 'test.alert.1', message: 'Lost write' })
+        manager.raise(
+          ...raiseArgs({ path: 'test.alert.1', message: 'Lost write' })
         )
       )
 
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
       expect(store.getStoredAlert(lost.id)).to.be.undefined
       expect(failures.map((f) => f.operation)).to.deep.equal(['commit'])
 
-      const written = await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.2', message: 'Good write' })
+      const written = await manager.raise(
+        ...raiseArgs({ path: 'test.alert.2', message: 'Good write' })
       )
 
       expect(store.getStoredAlertCount()).to.equal(2)
-      expect(store.getStoredAlert(lost.id)).to.deep.equal(
-        manager.getAlert(lost.id)
-      )
+      expect(store.getStoredAlert(lost.id)).to.deep.equal(manager.get(lost.id))
       expect(store.getStoredAlert(written.id)).to.deep.equal(
-        manager.getAlert(written.id)
+        manager.get(written.id)
       )
-      expect(manager.isStoreDegraded()).to.equal(false)
+      expect(manager.status().degraded).to.equal(false)
     })
 
     it('should re-commit a removal the store rejected', async () => {
-      const removed = await manager.raiseAlert(
-        raiseParams({
+      const removed = await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           priority: 'caution',
           message: 'Goes away'
         })
       )
-      const kept = await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.2', message: 'Stays' })
+      const kept = await manager.raise(
+        ...raiseArgs({ path: 'test.alert.2', message: 'Stays' })
       )
       expect(store.getStoredAlertCount()).to.equal(2)
 
@@ -2141,36 +2309,41 @@ describe('AlertManager', () => {
       // resync repeats the removal.
       store.failAttempt = (attempt) => attempt === 3
       const { result } = await captureConsole(() =>
-        manager.clearCondition(removed.id)
+        manager.clearCondition(removed.id, sourceActor())
       )
 
       expect(result.cleared).to.equal(true)
-      expect(manager.getAlert(removed.id)).to.be.null
+      expect(manager.get(removed.id)).to.be.null
       expect(store.getStoredAlert(removed.id)?.message).to.equal('Goes away')
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
 
-      await manager.acknowledgeAlert(kept.id)
+      await manager.acknowledge(kept.id, {}, operator())
 
       expect(store.getStoredAlert(removed.id)).to.be.undefined
       expect(store.getStoredAlertCount()).to.equal(1)
       expect(store.getStoredAlert(kept.id)?.state).to.equal('acknowledged')
-      expect(manager.isStoreDegraded()).to.equal(false)
+      expect(manager.status().degraded).to.equal(false)
     })
 
     it('stays degraded when a write fails while the resync sweep runs', async () => {
       const racing = new RacingAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, racing)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        racing
+      )
 
       // Only the raise's own write: the next write carries its held entry.
       racing.failWhen = (transition) =>
         transition.history.at(-1)?.message === 'Lost write'
       const lost = await captureConsole(() =>
-        manager.raiseAlert(
-          raiseParams({ path: 'test.alert.1', message: 'Lost write' })
+        manager.raise(
+          ...raiseArgs({ path: 'test.alert.1', message: 'Lost write' })
         )
       )
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
 
       // The sweep is about to succeed. A lifecycle write fails while it is in
       // flight, so the sweep must not report the store healthy on the strength
@@ -2179,23 +2352,28 @@ describe('AlertManager', () => {
         transition.history.some((entry) => entry.eventType === 'acknowledge')
       racing.duringSweep = async () => {
         await captureConsole(() =>
-          manager.acknowledgeAlert(lost.result.id, 'operator')
+          manager.acknowledge(lost.result.id, {}, operator('operator'))
         )
       }
 
-      await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.2', message: 'Good write' })
+      await manager.raise(
+        ...raiseArgs({ path: 'test.alert.2', message: 'Good write' })
       )
       // The sweep is detached, so let it run to its end before asking.
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
     })
 
     it('abandons the resync sweep when the manager stops under it', async () => {
       const racing = new RacingAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, racing)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        racing
+      )
       const stopped: StoreFailureEvent[] = []
       manager.on('storeError', (event: StoreFailureEvent) =>
         stopped.push(event)
@@ -2205,11 +2383,11 @@ describe('AlertManager', () => {
       racing.failWhen = (transition) =>
         transition.history.at(-1)?.message === 'Lost write'
       await captureConsole(() =>
-        manager.raiseAlert(
-          raiseParams({ path: 'test.alert.1', message: 'Lost write' })
+        manager.raise(
+          ...raiseArgs({ path: 'test.alert.1', message: 'Lost write' })
         )
       )
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
 
       // A stop closes the store under the detached sweep, so every write it
       // makes afterwards fails. Standing in for that: the store rejects
@@ -2221,13 +2399,13 @@ describe('AlertManager', () => {
       }
       stopped.length = 0
 
-      await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.2', message: 'Good write' })
+      await manager.raise(
+        ...raiseArgs({ path: 'test.alert.2', message: 'Good write' })
       )
       await new Promise((resolve) => setTimeout(resolve, 0))
 
       expect(stopped.map((f) => f.operation)).to.deep.equal([])
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
     })
 
     it('should report a failed resync and stay degraded', async () => {
@@ -2236,19 +2414,19 @@ describe('AlertManager', () => {
       store.failAttempt = (attempt) => attempt === 1 || attempt >= 3
 
       const { result: lost } = await captureConsole(() =>
-        manager.raiseAlert(
-          raiseParams({ path: 'test.alert.1', message: 'Lost write' })
+        manager.raise(
+          ...raiseArgs({ path: 'test.alert.1', message: 'Lost write' })
         )
       )
       const { result: written } = await captureConsole(() =>
-        manager.raiseAlert(
-          raiseParams({ path: 'test.alert.2', message: 'Good write' })
+        manager.raise(
+          ...raiseArgs({ path: 'test.alert.2', message: 'Good write' })
         )
       )
 
       expect(store.getStoredAlert(written.id)?.message).to.equal('Good write')
       expect(store.getStoredAlert(lost.id)).to.be.undefined
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
 
       expect(failures.map((f) => f.operation)).to.deep.equal([
         'commit',
@@ -2262,24 +2440,21 @@ describe('AlertManager', () => {
       manager.stop()
       manager = new AlertManager(
         { ...defaultConfig, maxActiveAlerts: 2 },
+        ignorePublish,
         fakeTimers,
         store
       )
-      await manager.raiseAlert(
-        raiseParams({ path: 'one', priority: 'caution' })
-      )
-      await manager.raiseAlert(
-        raiseParams({ path: 'two', priority: 'caution' })
-      )
+      await manager.raise(...raiseArgs({ path: 'one', priority: 'caution' }))
+      await manager.raise(...raiseArgs({ path: 'two', priority: 'caution' }))
 
       // The displacement's removal fails; the raise it made room for lands.
       store.failAttempt = (attempt) => attempt === 3
       await captureConsole(() =>
-        manager.raiseAlert(raiseParams({ path: 'flooding', priority: 'alarm' }))
+        manager.raise(...raiseArgs({ path: 'flooding', priority: 'alarm' }))
       )
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      expect(manager.isStoreDegraded()).to.equal(false)
+      expect(manager.status().degraded).to.equal(false)
       expect(
         store.history.map((entry) => `${entry.eventType} ${entry.path}`)
       ).to.deep.equal(['raise one', 'raise two', 'clear one', 'raise flooding'])
@@ -2293,16 +2468,16 @@ describe('AlertManager', () => {
       store.failAttempt = (attempt) => attempt <= 2
 
       await captureConsole(() =>
-        manager.raiseAlert(raiseParams({ path: 'test.alert.1' }))
+        manager.raise(...raiseArgs({ path: 'test.alert.1' }))
       )
       await captureConsole(() =>
-        manager.raiseAlert(raiseParams({ path: 'test.alert.2' }))
+        manager.raise(...raiseArgs({ path: 'test.alert.2' }))
       )
 
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
       expect(store.history).to.deep.equal([])
 
-      await manager.raiseAlert(raiseParams({ path: 'test.alert.3' }))
+      await manager.raise(...raiseArgs({ path: 'test.alert.3' }))
       await new Promise((resolve) => setTimeout(resolve, 0))
 
       expect(store.history.map((entry) => entry.path)).to.deep.equal([
@@ -2310,17 +2485,22 @@ describe('AlertManager', () => {
         'test.alert.2',
         'test.alert.3'
       ])
-      expect(manager.isStoreDegraded()).to.equal(false)
+      expect(manager.status().degraded).to.equal(false)
     })
 
     it('stays degraded when the write carrying held entries fails before a later one lands', async () => {
       const gated = new GatedAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, gated)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        gated
+      )
 
       const releaseFirst = gated.hold()
       const first = captureConsole(() =>
-        manager.raiseAlert(raiseParams({ path: 'test.alert.1' }))
+        manager.raise(...raiseArgs({ path: 'test.alert.1' }))
       )
       releaseFirst(new Error('SQLite disk I/O error'))
       await first
@@ -2331,21 +2511,21 @@ describe('AlertManager', () => {
       const releaseCarrier = gated.hold()
       const releaseLater = gated.hold()
       const carrying = captureConsole(() =>
-        manager.raiseAlert(raiseParams({ path: 'test.alert.2' }))
+        manager.raise(...raiseArgs({ path: 'test.alert.2' }))
       )
-      const later = manager.raiseAlert(raiseParams({ path: 'test.alert.3' }))
+      const later = manager.raise(...raiseArgs({ path: 'test.alert.3' }))
       releaseCarrier(new Error('SQLite disk I/O error'))
       await carrying
       releaseLater()
       const third = await later
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
 
-      await manager.acknowledgeAlert(third.id)
+      await manager.acknowledge(third.id, {}, operator())
       await new Promise((resolve) => setTimeout(resolve, 0))
 
-      expect(manager.isStoreDegraded()).to.equal(false)
+      expect(manager.status().degraded).to.equal(false)
       expect(
         gated.history.map((entry) => `${entry.eventType} ${entry.path}`)
       ).to.deep.equal([
@@ -2361,18 +2541,19 @@ describe('AlertManager', () => {
       manager.stop()
       manager = new AlertManager(
         { ...defaultConfig, maxActiveAlerts: MAX_HELD_HISTORY + overflow + 1 },
+        ignorePublish,
         fakeTimers,
         store
       )
       store.failAttempt = () => true
       await captureConsole(async () => {
         for (let i = 0; i < MAX_HELD_HISTORY + overflow; i++) {
-          await manager.raiseAlert(raiseParams({ path: `test.alert.${i}` }))
+          await manager.raise(...raiseArgs({ path: `test.alert.${i}` }))
         }
       })
       store.failAttempt = () => false
 
-      await manager.raiseAlert(raiseParams({ path: 'test.alert.last' }))
+      await manager.raise(...raiseArgs({ path: 'test.alert.last' }))
       await new Promise((resolve) => setTimeout(resolve, 0))
 
       expect(store.history).to.have.lengthOf(MAX_HELD_HISTORY + 2)
@@ -2386,7 +2567,7 @@ describe('AlertManager', () => {
       expect(store.history[MAX_HELD_HISTORY + 1].path).to.equal(
         'test.alert.last'
       )
-      expect(manager.isStoreDegraded()).to.equal(false)
+      expect(manager.status().degraded).to.equal(false)
     })
   })
 
@@ -2396,12 +2577,17 @@ describe('AlertManager', () => {
     beforeEach(() => {
       store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
     })
 
     it('should commit a raise as one transition holding the alert and its raise entry', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       expect(store.commitCount).to.equal(1)
       expect(store.getStoredAlert(alert.id)).to.deep.equal(alert)
@@ -2412,13 +2598,11 @@ describe('AlertManager', () => {
     })
 
     it('should commit a clear as one transition that drops the alert and holds its clear entry', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'caution' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'caution' }))
       store.resetHistory()
       const commitsAfterRaise = store.commitCount
 
-      const result = await manager.clearCondition(alert.id)
+      const result = await manager.clearCondition(alert.id, sourceActor())
 
       expect(result.cleared).to.equal(true)
       expect(store.commitCount).to.equal(commitsAfterRaise + 1)
@@ -2431,8 +2615,8 @@ describe('AlertManager', () => {
     })
 
     it('should commit an escalating owner change as one transition carrying both entries', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-A',
           priority: 'warning',
@@ -2442,8 +2626,8 @@ describe('AlertManager', () => {
       store.resetHistory()
       const commitsAfterRaise = store.commitCount
 
-      const updated = await manager.raiseAlert(
-        raiseParams({
+      const updated = await manager.raise(
+        ...raiseArgs({
           path: 'propulsion.port.oilPressureLow',
           $source: 'source-B',
           priority: 'alarm',
@@ -2463,7 +2647,7 @@ describe('AlertManager', () => {
     })
 
     it('should commit a stale mark as a transition with no audit entries', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       store.resetHistory()
       const commitsAfterRaise = store.commitCount
 
@@ -2479,16 +2663,16 @@ describe('AlertManager', () => {
 
   describe('stop', () => {
     it('should cancel all escalation timers on stop', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           priority: 'warning',
           message: 'Warning 1'
         })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           priority: 'warning',
@@ -2504,8 +2688,8 @@ describe('AlertManager', () => {
     })
 
     it('should cancel silence expiration timers on stop', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.silenceAlert(alert.id, 5000)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.silence(alert.id, 5, operator())
 
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
@@ -2515,8 +2699,8 @@ describe('AlertManager', () => {
     })
 
     it('should not emit events after stop', async () => {
-      await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
       events = []
 
@@ -2534,62 +2718,67 @@ describe('AlertManager', () => {
       // the stale snapshot.
       const store = new HookedAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       events = []
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      const first = await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.1', message: 'Alert 1' })
+      const first = await manager.raise(
+        ...raiseArgs({ path: 'test.alert.1', message: 'Alert 1' })
       )
-      const second = await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.2', message: 'Alert 2' })
+      const second = await manager.raise(
+        ...raiseArgs({ path: 'test.alert.2', message: 'Alert 2' })
       )
 
       store.onCommit = async () => {
-        await manager.acknowledgeAlert(second.id, 'operator')
+        await manager.acknowledge(second.id, {}, operator('operator'))
       }
 
-      await manager.silenceAll()
+      await manager.silenceAll(operator())
 
-      expect(manager.getAlert(first.id)?.silenced).to.equal(true)
-      const secondAfter = manager.getAlert(second.id)
+      expect(manager.get(first.id)?.silenced).to.equal(true)
+      const secondAfter = manager.get(second.id)
       expect(secondAfter?.state).to.equal('acknowledged')
       expect(secondAfter?.acknowledgedBy).to.equal('operator')
       expect(secondAfter?.silenced).to.equal(false)
     })
 
     it('should silence all unacknowledged alerts', async () => {
-      const alert1 = await manager.raiseAlert(
-        raiseParams({
+      const alert1 = await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1'
         })
       )
-      const alert2 = await manager.raiseAlert(
-        raiseParams({
+      const alert2 = await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           message: 'Alert 2'
         })
       )
 
-      await manager.silenceAll()
+      await manager.silenceAll(operator())
 
-      expect(manager.getAlert(alert1.id)?.silenced).to.equal(true)
-      expect(manager.getAlert(alert2.id)?.silenced).to.equal(true)
+      expect(manager.get(alert1.id)?.silenced).to.equal(true)
+      expect(manager.get(alert2.id)?.silenced).to.equal(true)
     })
 
     it('should emit silenced events for each alert', async () => {
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1'
         })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           message: 'Alert 2'
@@ -2597,44 +2786,44 @@ describe('AlertManager', () => {
       )
       events = []
 
-      await manager.silenceAll()
+      await manager.silenceAll(operator())
 
       const silencedEvents = events.filter((e) => e.type === 'silenced')
       expect(silencedEvents).to.have.lengthOf(2)
     })
 
     it('should not silence acknowledged alerts', async () => {
-      const acknowledged = await manager.raiseAlert(
-        raiseParams({
+      const acknowledged = await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1'
         })
       )
-      const unacknowledged = await manager.raiseAlert(
-        raiseParams({
+      const unacknowledged = await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           message: 'Alert 2'
         })
       )
-      await manager.acknowledgeAlert(acknowledged.id)
+      await manager.acknowledge(acknowledged.id, {}, operator())
       events = []
 
-      await manager.silenceAll()
+      await manager.silenceAll(operator())
 
-      expect(manager.getAlert(acknowledged.id)?.silenced).to.equal(false)
-      expect(manager.getAlert(unacknowledged.id)?.silenced).to.equal(true)
+      expect(manager.get(acknowledged.id)?.silenced).to.equal(false)
+      expect(manager.get(unacknowledged.id)?.silenced).to.equal(true)
       expect(events.filter((e) => e.type === 'silenced')).to.have.lengthOf(1)
     })
 
     it('should not silence already silenced alerts', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.silenceAlert(alert.id)
+      await manager.silence(alert.id, undefined, operator())
       events = []
 
-      await manager.silenceAll()
+      await manager.silenceAll(operator())
 
       expect(events.filter((e) => e.type === 'silenced')).to.have.lengthOf(0)
     })
@@ -2642,152 +2831,80 @@ describe('AlertManager', () => {
 
   describe('getActiveAlertCount', () => {
     it('should return count of active alerts', async () => {
-      expect(manager.getActiveAlertCount()).to.equal(0)
+      expect(manager.list().length).to.equal(0)
 
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.1',
           $source: 'source-1',
           message: 'Alert 1'
         })
       )
 
-      expect(manager.getActiveAlertCount()).to.equal(1)
+      expect(manager.list().length).to.equal(1)
 
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           $source: 'source-2',
           message: 'Alert 2'
         })
       )
 
-      expect(manager.getActiveAlertCount()).to.equal(2)
-    })
-  })
-
-  describe('getUnacknowledgedCount', () => {
-    it('should return count of unacknowledged alerts', async () => {
-      const alert1 = await manager.raiseAlert(
-        raiseParams({
-          path: 'test.alert.1',
-          $source: 'source-1',
-          message: 'Alert 1'
-        })
-      )
-      await manager.raiseAlert(
-        raiseParams({
-          path: 'test.alert.2',
-          $source: 'source-2',
-          message: 'Alert 2'
-        })
-      )
-
-      expect(manager.getUnacknowledgedCount()).to.equal(2)
-
-      await manager.acknowledgeAlert(alert1.id)
-
-      expect(manager.getUnacknowledgedCount()).to.equal(1)
-    })
-  })
-
-  describe('unsilenceAlert', () => {
-    it('should remove silenced flag from alert', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-
-      await manager.silenceAlert(alert.id)
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(true)
-
-      const unsilenced = await manager.unsilenceAlert(alert.id)
-
-      expect(unsilenced.silenced).to.equal(false)
-      expect(unsilenced.silencedUntil).to.be.undefined
-    })
-
-    it('should emit unsilenced event', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.silenceAlert(alert.id)
-      events = []
-
-      await manager.unsilenceAlert(alert.id)
-
-      expect(events).to.have.lengthOf(1)
-      expect(events[0].type).to.equal('unsilenced')
-    })
-
-    it('should throw for non-existent alert', async () => {
-      await expectRejection(
-        manager.unsilenceAlert('non-existent'),
-        'Alert not found'
-      )
+      expect(manager.list().length).to.equal(2)
     })
   })
 
   describe('silence expiration', () => {
     it('should automatically unsilence alert after duration', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.silenceAlert(alert.id, 5000) // 5 second silence
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(true)
+      await manager.silence(alert.id, 5, operator()) // 5 second silence
+      expect(manager.get(alert.id)?.silenced).to.equal(true)
 
       fakeTimers.advanceTime(5000)
 
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(false)
+      expect(manager.get(alert.id)?.silenced).to.equal(false)
     })
 
     it('should emit unsilenced event on expiration', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.silenceAlert(alert.id, 5000)
+      await manager.silence(alert.id, 5, operator())
       events = []
 
       fakeTimers.advanceTime(5000)
 
       expect(events).to.have.lengthOf(1)
       expect(events[0].type).to.equal('unsilenced')
-    })
-
-    it('should cancel expiration timer when manually unsilenced', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-
-      await manager.silenceAlert(alert.id, 5000)
-      await manager.unsilenceAlert(alert.id)
-      events = []
-
-      fakeTimers.advanceTime(5000)
-
-      // Should not emit another unsilenced event
-      expect(events).to.have.lengthOf(0)
     })
 
     it('should cancel expiration timer when alert is cleared', async () => {
       // Caution auto-clears, so the condition going away removes the alert
       // outright. An acknowledge first would unsilence it and the removal
       // would never have a silence timer left to cancel.
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'caution' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'caution' }))
 
-      await manager.silenceAlert(alert.id, 5000)
+      await manager.silence(alert.id, 5, operator())
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
-      const result = await manager.clearCondition(alert.id)
+      const result = await manager.clearCondition(alert.id, sourceActor())
 
       expect(result.cleared).to.equal(true)
-      expect(manager.getAlert(alert.id)).to.be.null
+      expect(manager.get(alert.id)).to.be.null
       expect(fakeTimers.getPendingCount()).to.equal(0)
     })
 
     it('should cancel silence timer and clear flags on acknowledge', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.silenceAlert(alert.id, 5000)
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(true)
+      await manager.silence(alert.id, 5, operator())
+      expect(manager.get(alert.id)?.silenced).to.equal(true)
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
 
       // Silence flags should be cleared immediately on acknowledge
-      const acknowledged = manager.getAlert(alert.id)
+      const acknowledged = manager.get(alert.id)
       expect(acknowledged?.silenced).to.equal(false)
       expect(acknowledged?.silencedUntil).to.be.undefined
 
@@ -2798,18 +2915,18 @@ describe('AlertManager', () => {
     })
 
     it('should clear silenced rtn-unacknowledged alert without emitting unsilenced event', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       // Silence, then clear condition -> rtn-unacknowledged (still silenced)
-      await manager.silenceAlert(alert.id, 10000)
-      await manager.clearCondition(alert.id)
-      expect(manager.getAlert(alert.id)?.state).to.equal('rtn-unacknowledged')
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(true)
-      const clearedAt = manager.getAlert(alert.id)?.clearedAt
+      await manager.silence(alert.id, 10, operator())
+      await manager.clearCondition(alert.id, sourceActor())
+      expect(manager.get(alert.id)?.state).to.equal('rtn-unacknowledged')
+      expect(manager.get(alert.id)?.silenced).to.equal(true)
+      const clearedAt = manager.get(alert.id)?.clearedAt
 
       // Acknowledge clears the alert entirely (rtn-unacknowledged -> cleared)
       events = []
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
 
       // Should emit 'cleared' but NOT 'unsilenced'
       const clearedEvents = events.filter((e) => e.type === 'cleared')
@@ -2818,7 +2935,7 @@ describe('AlertManager', () => {
       expect(clearedEvents[0].alert.condition).to.equal(false)
       expect(clearedEvents[0].alert.clearedAt).to.equal(clearedAt)
       expect(events.filter((e) => e.type === 'unsilenced')).to.have.lengthOf(0)
-      expect(manager.getAlert(alert.id)).to.be.null
+      expect(manager.get(alert.id)).to.be.null
 
       // Silence timer should not fire
       fakeTimers.advanceTime(10000)
@@ -2828,114 +2945,100 @@ describe('AlertManager', () => {
 
   describe('priority escalation on update', () => {
     it('should allow source to escalate priority', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
 
-      const updated = await manager.raiseAlert(raiseParams())
+      const updated = await manager.raise(...raiseArgs())
 
       expect(updated.id).to.equal(alert.id)
       expect(updated.priority).to.equal('alarm')
     })
 
     it('should not allow priority reduction', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const updated = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
+      const updated = await manager.raise(...raiseArgs({ priority: 'warning' }))
 
       expect(updated.id).to.equal(alert.id)
       expect(updated.priority).to.equal('alarm') // Stays at alarm
     })
 
     it('should cancel escalation timer when priority is escalated by source', async () => {
-      await manager.raiseAlert(raiseParams({ priority: 'warning' }))
+      await manager.raise(...raiseArgs({ priority: 'warning' }))
 
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
-      await manager.raiseAlert(raiseParams())
+      await manager.raise(...raiseArgs())
 
       // Escalation timer should be cancelled since priority was manually escalated
       expect(fakeTimers.getPendingCount()).to.equal(LIVENESS_TIMER)
     })
 
     it('should start escalation timer when a re-raise promotes caution to warning', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'caution' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'caution' }))
 
       // Caution does not escalate
       expect(fakeTimers.getPendingCount()).to.equal(LIVENESS_TIMER)
 
-      const updated = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
+      const updated = await manager.raise(...raiseArgs({ priority: 'warning' }))
 
       expect(updated.id).to.equal(alert.id)
       expect(updated.priority).to.equal('warning')
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
       fakeTimers.advanceTime(300 * 1000)
-      expect(manager.getAlert(alert.id)?.priority).to.equal('alarm')
+      expect(manager.get(alert.id)?.priority).to.equal('alarm')
     })
   })
 
   describe('explicit escalateAlert', () => {
     it('should escalate from warning to alarm', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
 
-      const updated = await manager.escalateAlert(alert.id, 'alarm')
+      const updated = await manager.escalate(alert.id, 'alarm', operator())
       expect(updated.id).to.equal(alert.id)
       expect(updated.priority).to.equal('alarm')
     })
 
     it('should reject escalation to same priority', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       await expectRejection(
-        manager.escalateAlert(alert.id, 'alarm'),
+        manager.escalate(alert.id, 'alarm', operator()),
         'Cannot escalate'
       )
     })
 
     it('should reject de-escalation', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       await expectRejection(
-        manager.escalateAlert(alert.id, 'warning'),
+        manager.escalate(alert.id, 'warning', operator()),
         'Cannot escalate'
       )
     })
 
     it('should throw for non-existent alert', async () => {
       await expectRejection(
-        manager.escalateAlert('non-existent', 'alarm'),
+        manager.escalate('non-existent', 'alarm', operator()),
         'Alert not found'
       )
     })
 
     it('should cancel escalation timer on explicit escalation', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
 
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
-      await manager.escalateAlert(alert.id, 'alarm')
+      await manager.escalate(alert.id, 'alarm', operator())
 
       expect(fakeTimers.getPendingCount()).to.equal(LIVENESS_TIMER)
     })
 
     it('should emit escalated event', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
       events = []
 
-      await manager.escalateAlert(alert.id, 'alarm')
+      await manager.escalate(alert.id, 'alarm', operator())
 
       expect(events).to.have.lengthOf(1)
       expect(events[0].type).to.equal('escalated')
@@ -2943,43 +3046,39 @@ describe('AlertManager', () => {
     })
 
     it('should reactivate acknowledged alert on escalation', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
 
-      await manager.acknowledgeAlert(alert.id)
-      const acked = manager.getAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
+      const acked = manager.get(alert.id)
       expect(acked?.state).to.equal('acknowledged')
 
-      const updated = await manager.escalateAlert(alert.id, 'alarm')
+      const updated = await manager.escalate(alert.id, 'alarm', operator())
       expect(updated.state).to.equal('unacknowledged')
       expect(updated.priority).to.equal('alarm')
     })
 
     it('should clear silence when escalating a silenced alert', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'warning' }))
 
-      await manager.silenceAlert(alert.id)
-      const silenced = manager.getAlert(alert.id)
+      await manager.silence(alert.id, undefined, operator())
+      const silenced = manager.get(alert.id)
       expect(silenced?.silenced).to.equal(true)
 
-      const updated = await manager.escalateAlert(alert.id, 'alarm')
+      const updated = await manager.escalate(alert.id, 'alarm', operator())
       expect(updated.silenced).to.equal(false)
       expect(updated.silencedUntil).to.be.undefined
       expect(updated.priority).to.equal('alarm')
     })
 
     it('advances stateChangedAt when escalating an unacknowledged alert', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
       const before = alert.stateChangedAt
       // Guarantee the wall clock advances past the raise timestamp.
       await new Promise<void>((resolve) => setTimeout(resolve, 5))
 
-      const updated = await manager.escalateAlert(alert.id, 'alarm')
+      const updated = await manager.escalate(alert.id, 'alarm', operator())
 
       expect(updated.state).to.equal('unacknowledged')
       expect(updated.priority).to.equal('alarm')
@@ -2987,21 +3086,19 @@ describe('AlertManager', () => {
     })
 
     it('should start escalation timer when escalating caution to warning', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'caution' })
-      )
+      const alert = await manager.raise(...raiseArgs({ priority: 'caution' }))
 
       // Caution does not start an escalation timer
       expect(fakeTimers.getPendingCount()).to.equal(LIVENESS_TIMER)
 
-      await manager.escalateAlert(alert.id, 'warning')
+      await manager.escalate(alert.id, 'warning', operator())
 
       // Warning should start an escalation timer
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
       // Advance time to trigger escalation to alarm
       fakeTimers.advanceTime(300 * 1000)
-      expect(manager.getAlert(alert.id)?.priority).to.equal('alarm')
+      expect(manager.get(alert.id)?.priority).to.equal('alarm')
     })
   })
 
@@ -3011,13 +3108,18 @@ describe('AlertManager', () => {
     beforeEach(() => {
       store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
     })
 
     it('should persist escalation to store', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       fakeTimers.advanceTime(300 * 1000)
@@ -3033,7 +3135,7 @@ describe('AlertManager', () => {
     it('should not raise alerts after stop', async () => {
       manager.stop()
 
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       // Alert is still created in memory but no events are emitted
       expect(alert).to.not.be.undefined
@@ -3041,13 +3143,13 @@ describe('AlertManager', () => {
     })
 
     it('should handle silencing an already silenced alert', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.silenceAlert(alert.id, 10000)
-      const firstSilencedUntil = manager.getAlert(alert.id)?.silencedUntil
+      await manager.silence(alert.id, 10, operator())
+      const firstSilencedUntil = manager.get(alert.id)?.silencedUntil
 
-      await manager.silenceAlert(alert.id, 20000)
-      const secondSilencedUntil = manager.getAlert(alert.id)?.silencedUntil
+      await manager.silence(alert.id, 20, operator())
+      const secondSilencedUntil = manager.get(alert.id)?.silencedUntil
 
       // Second silence should update the silencedUntil
       expect(secondSilencedUntil).to.not.equal(firstSilencedUntil)
@@ -3064,7 +3166,12 @@ describe('AlertManager', () => {
     beforeEach(() => {
       store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
     })
 
@@ -3084,9 +3191,9 @@ describe('AlertManager', () => {
 
       await manager.loadFromStore()
 
-      expect(manager.getActiveAlertCount()).to.equal(2)
-      expect(manager.getAlert('stored-1')?.message).to.equal('Alert 1')
-      expect(manager.getAlert('stored-2')?.message).to.equal('Alert 2')
+      expect(manager.list().length).to.equal(2)
+      expect(manager.get('stored-1')?.message).to.equal('Alert 1')
+      expect(manager.get('stored-2')?.message).to.equal('Alert 2')
     })
 
     it('should rebuild alert index for duplicate detection', async () => {
@@ -3101,13 +3208,13 @@ describe('AlertManager', () => {
       await manager.loadFromStore()
 
       // Raising an alert with the same path should update the existing one
-      const updated = await manager.raiseAlert(
-        raiseParams({ path: 'stored.alert', message: 'Test message' })
+      const updated = await manager.raise(
+        ...raiseArgs({ path: 'stored.alert', message: 'Test message' })
       )
 
       // Should be the same alert, not a new one
       expect(updated.id).to.equal('stored-1')
-      expect(manager.getActiveAlertCount()).to.equal(1)
+      expect(manager.list().length).to.equal(1)
     })
 
     it('should restart escalation timers for unacknowledged warnings', async () => {
@@ -3130,7 +3237,7 @@ describe('AlertManager', () => {
       fakeTimers.advanceTime(TIMEOUT_MS)
 
       // Should have escalated to alarm
-      expect(manager.getAlert('warning-1')?.priority).to.equal('alarm')
+      expect(manager.get('warning-1')?.priority).to.equal('alarm')
     })
 
     it('should account for elapsed time when restarting escalation timers', async () => {
@@ -3156,11 +3263,11 @@ describe('AlertManager', () => {
 
       // Should NOT escalate after 40 seconds (still 10 seconds remaining)
       fakeTimers.advanceTime(40 * 1000)
-      expect(manager.getAlert('old-warning')?.priority).to.equal('warning')
+      expect(manager.get('old-warning')?.priority).to.equal('warning')
 
       // Should escalate after another 20 seconds (total 60 seconds, past remaining 50)
       fakeTimers.advanceTime(20 * 1000)
-      expect(manager.getAlert('old-warning')?.priority).to.equal('alarm')
+      expect(manager.get('old-warning')?.priority).to.equal('alarm')
     })
 
     it('should escalate warnings that have exceeded timeout on the next tick', async () => {
@@ -3184,14 +3291,14 @@ describe('AlertManager', () => {
       expect(fakeTimers.getPendingCount()).to.equal(
         RETENTION_TIMERS + 1 + LIVENESS_TIMER
       )
-      expect(manager.getAlert('very-old-warning')?.priority).to.equal('warning')
+      expect(manager.get('very-old-warning')?.priority).to.equal('warning')
 
       fakeTimers.advanceTime(0)
 
       expect(fakeTimers.getPendingCount()).to.equal(
         RETENTION_TIMERS + LIVENESS_TIMER
       )
-      expect(manager.getAlert('very-old-warning')?.priority).to.equal('alarm')
+      expect(manager.get('very-old-warning')?.priority).to.equal('alarm')
     })
 
     it('should give a full window to a stateChangedAt ahead of the clock', async () => {
@@ -3213,13 +3320,13 @@ describe('AlertManager', () => {
       expect(fakeTimers.getPendingCount()).to.equal(
         RETENTION_TIMERS + 1 + LIVENESS_TIMER
       )
-      expect(manager.getAlert('future-warning')?.priority).to.equal('warning')
+      expect(manager.get('future-warning')?.priority).to.equal('warning')
 
       fakeTimers.advanceTime(TIMEOUT_MS - 2000)
-      expect(manager.getAlert('future-warning')?.priority).to.equal('warning')
+      expect(manager.get('future-warning')?.priority).to.equal('warning')
 
       fakeTimers.advanceTime(4000)
-      expect(manager.getAlert('future-warning')?.priority).to.equal('alarm')
+      expect(manager.get('future-warning')?.priority).to.equal('alarm')
     })
 
     it('should give a full window to a malformed stateChangedAt', async () => {
@@ -3239,12 +3346,10 @@ describe('AlertManager', () => {
       )
 
       fakeTimers.advanceTime(TIMEOUT_MS - 2000)
-      expect(manager.getAlert('malformed-warning')?.priority).to.equal(
-        'warning'
-      )
+      expect(manager.get('malformed-warning')?.priority).to.equal('warning')
 
       fakeTimers.advanceTime(4000)
-      expect(manager.getAlert('malformed-warning')?.priority).to.equal('alarm')
+      expect(manager.get('malformed-warning')?.priority).to.equal('alarm')
     })
 
     it('should give a full window to an unusable configured timeout', async () => {
@@ -3258,6 +3363,7 @@ describe('AlertManager', () => {
             ...defaultConfig,
             escalation: { enabled: true, timeoutSeconds: Number.NaN }
           },
+          ignorePublish,
           fakeTimers,
           store
         )
@@ -3272,14 +3378,10 @@ describe('AlertManager', () => {
       }).then((captured) => captured.result)
 
       fakeTimers.advanceTime(0)
-      expect(manager.getAlert('nan-timeout-warning')?.priority).to.equal(
-        'warning'
-      )
+      expect(manager.get('nan-timeout-warning')?.priority).to.equal('warning')
 
       fakeTimers.advanceTime(TIMEOUT_MS)
-      expect(manager.getAlert('nan-timeout-warning')?.priority).to.equal(
-        'alarm'
-      )
+      expect(manager.get('nan-timeout-warning')?.priority).to.equal('alarm')
     })
 
     it('should not start escalation timers for caution priority', async () => {
@@ -3350,7 +3452,7 @@ describe('AlertManager', () => {
       expect(fakeTimers.getPendingCount()).to.equal(RETENTION_TIMERS)
 
       fakeTimers.advanceTime(TIMEOUT_MS)
-      expect(manager.getAlert('latched-warning')?.priority).to.equal('warning')
+      expect(manager.get('latched-warning')?.priority).to.equal('warning')
     })
 
     it('should escalate a restored warning after its remaining time', async () => {
@@ -3373,7 +3475,7 @@ describe('AlertManager', () => {
 
       fakeTimers.advanceTime(4_000)
       expect(events.filter((e) => e.type === 'escalated')).to.have.lengthOf(1)
-      expect(manager.getAlert('restored-warning')?.priority).to.equal('alarm')
+      expect(manager.get('restored-warning')?.priority).to.equal('alarm')
     })
 
     it('should not escalate a warning that changed state just before the reload', async () => {
@@ -3393,7 +3495,7 @@ describe('AlertManager', () => {
       await manager.loadFromStore()
 
       expect(events.filter((e) => e.type === 'escalated')).to.have.lengthOf(0)
-      expect(manager.getAlert('restored-warning')?.priority).to.equal('warning')
+      expect(manager.get('restored-warning')?.priority).to.equal('warning')
 
       fakeTimers.advanceTime(TIMEOUT_MS - 5_000 - 2_000)
       expect(events.filter((e) => e.type === 'escalated')).to.have.lengthOf(0)
@@ -3421,7 +3523,7 @@ describe('AlertManager', () => {
 
       // Verify it unsilences when time expires
       fakeTimers.advanceTime(16000)
-      expect(manager.getAlert('silenced-1')?.silenced).to.equal(false)
+      expect(manager.get('silenced-1')?.silenced).to.equal(false)
     })
 
     it('should clamp a resumed silence to the configured maximum', async () => {
@@ -3441,10 +3543,10 @@ describe('AlertManager', () => {
       )
 
       fakeTimers.advanceTime(119_000)
-      expect(manager.getAlert('over-silenced')?.silenced).to.equal(true)
+      expect(manager.get('over-silenced')?.silenced).to.equal(true)
 
       fakeTimers.advanceTime(2_000)
-      expect(manager.getAlert('over-silenced')?.silenced).to.equal(false)
+      expect(manager.get('over-silenced')?.silenced).to.equal(false)
     })
 
     it('should immediately unsilence alerts with expired silence time', async () => {
@@ -3460,7 +3562,7 @@ describe('AlertManager', () => {
       await manager.loadFromStore()
 
       // Should have immediately unsilenced
-      expect(manager.getAlert('expired-silenced')?.silenced).to.equal(false)
+      expect(manager.get('expired-silenced')?.silenced).to.equal(false)
     })
 
     it('should immediately unsilence alerts with a malformed silencedUntil', async () => {
@@ -3474,7 +3576,7 @@ describe('AlertManager', () => {
 
       await manager.loadFromStore()
 
-      const loaded = manager.getAlert('malformed-silenced')
+      const loaded = manager.get('malformed-silenced')
       expect(loaded?.silenced).to.equal(false)
       expect(loaded?.silencedUntil).to.be.undefined
       expect(fakeTimers.getPendingCount()).to.equal(
@@ -3519,7 +3621,7 @@ describe('AlertManager', () => {
       await manager.loadFromStore()
       fakeTimers.advanceTime(0)
 
-      const loaded = manager.getAlert('overdue-both')
+      const loaded = manager.get('overdue-both')
       expect(loaded?.priority).to.equal('alarm')
       expect(loaded?.silenced).to.equal(false)
       expect(loaded?.silencedUntil).to.be.undefined
@@ -3538,7 +3640,7 @@ describe('AlertManager', () => {
       await manager.loadFromStore()
 
       // Should remain silenced (no timer started, no unsilencing)
-      expect(manager.getAlert('silenced-no-until')?.silenced).to.equal(true)
+      expect(manager.get('silenced-no-until')?.silenced).to.equal(true)
       expect(fakeTimers.getPendingCount()).to.equal(
         RETENTION_TIMERS + LIVENESS_TIMER
       )
@@ -3547,7 +3649,7 @@ describe('AlertManager', () => {
     it('should handle empty store gracefully', async () => {
       await manager.loadFromStore()
 
-      expect(manager.getActiveAlertCount()).to.equal(0)
+      expect(manager.list().length).to.equal(0)
     })
 
     it('should fail loudly when store.getAll() fails', async () => {
@@ -3559,17 +3661,17 @@ describe('AlertManager', () => {
         expectRejection(manager.loadFromStore(), 'SQLite disk I/O error')
       )
 
-      expect(manager.getActiveAlertCount()).to.equal(0)
+      expect(manager.list().length).to.equal(0)
       expect(errors).to.have.lengthOf(1)
     })
 
     it('should work without store configured', async () => {
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers) // No store
+      manager = new AlertManager(defaultConfig, ignorePublish, fakeTimers) // No store
 
       // Should not throw
       await manager.loadFromStore()
-      expect(manager.getActiveAlertCount()).to.equal(0)
+      expect(manager.list().length).to.equal(0)
     })
 
     it('should preserve all alert fields when loading', async () => {
@@ -3592,26 +3694,31 @@ describe('AlertManager', () => {
 
       await manager.loadFromStore()
 
-      const loaded = manager.getAlert('full-alert')
+      const loaded = manager.get('full-alert')
       expect(loaded).to.deep.equal(fullAlert)
     })
 
     it('should survive manager restart with persisted alerts', async () => {
       // Create an alert
-      const alert = await manager.raiseAlert(
-        raiseParams({ message: 'Persistent alert' })
+      const alert = await manager.raise(
+        ...raiseArgs({ message: 'Persistent alert' })
       )
 
       // Stop and create a new manager with the same store
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
 
       // Load from store
       await manager.loadFromStore()
 
       // Alert should be restored
-      expect(manager.getActiveAlertCount()).to.equal(1)
-      expect(manager.getAlert(alert.id)?.message).to.equal('Persistent alert')
+      expect(manager.list().length).to.equal(1)
+      expect(manager.get(alert.id)?.message).to.equal('Persistent alert')
     })
   })
 
@@ -3623,6 +3730,7 @@ describe('AlertManager', () => {
       manager.stop()
       manager = new AlertManager(
         { ...defaultConfig, retentionDays: 90 },
+        ignorePublish,
         fakeTimers,
         store
       )
@@ -3631,7 +3739,7 @@ describe('AlertManager', () => {
 
     it('should log raise event', async () => {
       const context = 'vessels.urn:mrn:signalk:uuid:test'
-      await manager.raiseAlert(raiseParams({ group: 'engine', context }))
+      await manager.raise(...raiseArgs({ group: 'engine', context }))
 
       expect(store.history).to.have.lengthOf(1)
       const entry = store.history[0]
@@ -3648,10 +3756,10 @@ describe('AlertManager', () => {
     })
 
     it('should log acknowledge event', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       store.resetHistory()
 
-      await manager.acknowledgeAlert(alert.id, 'user-1')
+      await manager.acknowledge(alert.id, {}, operator('user-1'))
 
       expect(store.history).to.have.lengthOf(1)
       expect(store.history[0].eventType).to.equal('acknowledge')
@@ -3661,11 +3769,11 @@ describe('AlertManager', () => {
     })
 
     it('should log clear event with newState normal when RTN alert is acknowledged', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ group: 'engine' }))
-      await manager.clearCondition(alert.id)
+      const alert = await manager.raise(...raiseArgs({ group: 'engine' }))
+      await manager.clearCondition(alert.id, sourceActor())
       store.resetHistory()
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
 
       expect(store.history).to.have.lengthOf(1)
       const entry = store.history[0]
@@ -3674,38 +3782,28 @@ describe('AlertManager', () => {
       expect(entry.path).to.equal('test.alert')
       expect(entry.priority).to.equal('alarm')
       expect(entry.message).to.equal('Test alert')
-      expect(entry.$source).to.equal('test-source')
+      // The operator resolved it, not the source that raised it.
+      expect(entry.$source).to.equal(OPERATOR_SOURCE)
       expect(entry.details).to.be.undefined
     })
 
     it('should log silence event', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       store.resetHistory()
 
-      await manager.silenceAlert(alert.id, 30000)
+      await manager.silence(alert.id, 30, operator())
 
       expect(store.history).to.have.lengthOf(1)
       expect(store.history[0].eventType).to.equal('silence')
       expect(store.history[0].details).to.have.property('silencedUntil')
     })
 
-    it('should log unsilence event', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.silenceAlert(alert.id, 30000)
-      store.resetHistory()
-
-      await manager.unsilenceAlert(alert.id)
-
-      expect(store.history).to.have.lengthOf(1)
-      expect(store.history[0].eventType).to.equal('unsilence')
-    })
-
     it('should log clear event with newState normal on clearCondition (when alert is removed)', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ group: 'engine' }))
-      await manager.acknowledgeAlert(alert.id)
+      const alert = await manager.raise(...raiseArgs({ group: 'engine' }))
+      await manager.acknowledge(alert.id, {}, operator())
       store.resetHistory()
 
-      await manager.clearCondition(alert.id)
+      await manager.clearCondition(alert.id, sourceActor())
 
       expect(store.history).to.have.lengthOf(1)
       const entry = store.history[0]
@@ -3719,10 +3817,10 @@ describe('AlertManager', () => {
     })
 
     it('should log clear event on clearCondition (RTN transition)', async () => {
-      const alert = await manager.raiseAlert(raiseParams({ group: 'engine' }))
+      const alert = await manager.raise(...raiseArgs({ group: 'engine' }))
       store.resetHistory()
 
-      await manager.clearCondition(alert.id)
+      await manager.clearCondition(alert.id, sourceActor())
 
       expect(store.history).to.have.lengthOf(1)
       const entry = store.history[0]
@@ -3736,8 +3834,8 @@ describe('AlertManager', () => {
     })
 
     it('should log escalate event', async () => {
-      await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
       store.resetHistory()
 
@@ -3753,13 +3851,13 @@ describe('AlertManager', () => {
     })
 
     it('should log the state change an operator escalation causes', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
       store.resetHistory()
 
-      await manager.escalateAlert(alert.id, 'alarm')
+      await manager.escalate(alert.id, 'alarm', operator())
 
       expect(store.history).to.have.lengthOf(1)
       const entry = store.history[0]
@@ -3771,8 +3869,8 @@ describe('AlertManager', () => {
     })
 
     it('should log unsilence event on silence expiration', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.silenceAlert(alert.id, 5000)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.silence(alert.id, 5, operator())
       store.resetHistory()
 
       fakeTimers.advanceTime(5000)
@@ -3784,11 +3882,11 @@ describe('AlertManager', () => {
     })
 
     it('should log silence events for each alert in silenceAll', async () => {
-      await manager.raiseAlert(
-        raiseParams({ path: 'test.alert.1', message: 'Alert 1' })
+      await manager.raise(
+        ...raiseArgs({ path: 'test.alert.1', message: 'Alert 1' })
       )
-      await manager.raiseAlert(
-        raiseParams({
+      await manager.raise(
+        ...raiseArgs({
           path: 'test.alert.2',
           priority: 'warning',
           message: 'Alert 2'
@@ -3796,7 +3894,7 @@ describe('AlertManager', () => {
       )
       store.resetHistory()
 
-      await manager.silenceAll()
+      await manager.silenceAll(operator())
 
       const silenceEntries = store.entriesOfType('silence')
       expect(silenceEntries).to.have.lengthOf(2)
@@ -3806,10 +3904,10 @@ describe('AlertManager', () => {
     })
 
     it('should log escalate event when re-raising with higher priority', async () => {
-      await manager.raiseAlert(raiseParams({ priority: 'warning' }))
+      await manager.raise(...raiseArgs({ priority: 'warning' }))
       store.resetHistory()
 
-      await manager.raiseAlert(raiseParams())
+      await manager.raise(...raiseArgs())
 
       const escalateEntries = store.entriesOfType('escalate')
       expect(escalateEntries).to.have.lengthOf(1)
@@ -3835,6 +3933,7 @@ describe('AlertManager', () => {
       // Create a new manager and load from store
       const newManager = new AlertManager(
         { ...defaultConfig, retentionDays: 90 },
+        ignorePublish,
         fakeTimers,
         store
       )
@@ -3850,6 +3949,7 @@ describe('AlertManager', () => {
       manager.stop()
       manager = new AlertManager(
         { ...defaultConfig, retentionDays: 90 },
+        ignorePublish,
         fakeTimers,
         new FailingAlertStore()
       )
@@ -3860,16 +3960,16 @@ describe('AlertManager', () => {
       )
 
       const { result: alert, errors } = await captureConsole(() =>
-        manager.raiseAlert(raiseParams())
+        manager.raise(...raiseArgs())
       )
 
       // The alert survives the failed commit, intact.
-      const kept = manager.getAlert(alert.id)
+      const kept = manager.get(alert.id)
       expect(kept).to.not.be.null
       expect(kept?.message).to.equal('Test alert')
 
       // The failure is recorded rather than swallowed silently.
-      expect(manager.isStoreDegraded()).to.equal(true)
+      expect(manager.status().degraded).to.equal(true)
       expect(failures.map((f) => f.operation)).to.deep.equal(['commit'])
       expect(failures[0].alertId).to.equal(alert.id)
       expect(errors).to.have.lengthOf(1)
@@ -3886,12 +3986,12 @@ describe('AlertManager', () => {
 
     it('should work without a store (no errors)', async () => {
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers)
+      manager = new AlertManager(defaultConfig, ignorePublish, fakeTimers)
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      const kept = manager.getAlert(alert.id)
+      const kept = manager.get(alert.id)
       expect(kept).to.not.be.null
       expect(kept?.message).to.equal('Test alert')
     })
@@ -3910,6 +4010,7 @@ describe('AlertManager', () => {
     it('should keep pruning every 24 hours after the initial load', async () => {
       manager = new AlertManager(
         { ...defaultConfig, retentionDays: 90 },
+        ignorePublish,
         fakeTimers,
         store
       )
@@ -3928,6 +4029,7 @@ describe('AlertManager', () => {
     it('should stop the repeating prune when the manager stops', async () => {
       manager = new AlertManager(
         { ...defaultConfig, retentionDays: 90 },
+        ignorePublish,
         fakeTimers,
         store
       )
@@ -3945,7 +4047,12 @@ describe('AlertManager', () => {
     it('should apply the default window when none is configured', async () => {
       // Unbounded is the wrong default on a device whose root filesystem is an
       // SD card, so an absent setting means 90 days rather than never.
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
 
       await manager.loadFromStore()
 
@@ -3961,6 +4068,7 @@ describe('AlertManager', () => {
     it('should prefer a configured window over the default', async () => {
       manager = new AlertManager(
         { ...defaultConfig, retentionDays: 7 },
+        ignorePublish,
         fakeTimers,
         store
       )
@@ -3977,6 +4085,7 @@ describe('AlertManager', () => {
       it(`should refuse a retention window of ${String(retentionDays)} as a configuration error`, async () => {
         manager = new AlertManager(
           { ...defaultConfig, retentionDays },
+          ignorePublish,
           fakeTimers,
           store
         )
@@ -3986,7 +4095,7 @@ describe('AlertManager', () => {
         expect(store.pruneCalledWith).to.deep.equal([])
         expect(fakeTimers.getPendingCount()).to.equal(0)
         // A bad setting is the operator's to fix, not lost durability.
-        expect(manager.isStoreDegraded()).to.equal(false)
+        expect(manager.status().degraded).to.equal(false)
         expect(errors).to.have.lengthOf(1)
         expect(String(errors[0][0])).to.include(
           'must be a whole number of days'
@@ -4003,6 +4112,7 @@ describe('AlertManager', () => {
       store.getAll = () => Promise.reject(new Error('SQLite disk I/O error'))
       manager = new AlertManager(
         { ...defaultConfig, retentionDays: 30 },
+        ignorePublish,
         fakeTimers,
         store
       )
@@ -4019,6 +4129,7 @@ describe('AlertManager', () => {
     it('should keep one prune timer when the store is loaded twice', async () => {
       manager = new AlertManager(
         { ...defaultConfig, retentionDays: 30 },
+        ignorePublish,
         fakeTimers,
         store
       )
@@ -4041,6 +4152,7 @@ describe('AlertManager', () => {
       store.prePopulate([storedAlert({ id: 'kept-1', message: 'Kept alert' })])
       manager = new AlertManager(
         { ...defaultConfig, retentionDays: 30 },
+        ignorePublish,
         fakeTimers,
         store
       )
@@ -4055,10 +4167,10 @@ describe('AlertManager', () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
 
-      expect(manager.getAlert('kept-1')?.message).to.equal('Kept alert')
+      expect(manager.get('kept-1')?.message).to.equal('Kept alert')
       // An unpruned trail is not a durability failure: the store and the
       // registry still agree about every active alert.
-      expect(manager.isStoreDegraded()).to.equal(false)
+      expect(manager.status().degraded).to.equal(false)
       expect(failures).to.have.lengthOf(1)
       expect(failures[0].operation).to.equal('prune')
       expect(failures[0].alertId).to.be.null
@@ -4068,13 +4180,13 @@ describe('AlertManager', () => {
 
   describe('re-raise reactivation', () => {
     it('should reactivate acknowledged alert to unacknowledged on a higher priority', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.acknowledgeAlert(alert.id, 'user-1')
-      expect(manager.getAlert(alert.id)?.state).to.equal('acknowledged')
+      await manager.acknowledge(alert.id, {}, operator('user-1'))
+      expect(manager.get(alert.id)?.state).to.equal('acknowledged')
 
-      const reraised = await manager.raiseAlert(
-        raiseParams({ priority: 'emergency' })
+      const reraised = await manager.raise(
+        ...raiseArgs({ priority: 'emergency' })
       )
 
       expect(reraised.id).to.equal(alert.id)
@@ -4084,12 +4196,12 @@ describe('AlertManager', () => {
     })
 
     it('should reactivate rtn-unacknowledged alert to unacknowledged on re-raise', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.clearCondition(alert.id)
-      expect(manager.getAlert(alert.id)?.state).to.equal('rtn-unacknowledged')
+      await manager.clearCondition(alert.id, sourceActor())
+      expect(manager.get(alert.id)?.state).to.equal('rtn-unacknowledged')
 
-      const reraised = await manager.raiseAlert(raiseParams())
+      const reraised = await manager.raise(...raiseArgs())
 
       expect(reraised.id).to.equal(alert.id)
       expect(reraised.state).to.equal('unacknowledged')
@@ -4097,12 +4209,12 @@ describe('AlertManager', () => {
     })
 
     it('should emit raised event on reactivation (not updated)', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
       events = []
 
-      await manager.raiseAlert(raiseParams({ priority: 'emergency' }))
+      await manager.raise(...raiseArgs({ priority: 'emergency' }))
 
       expect(events).to.have.lengthOf(1)
       expect(events[0].type).to.equal('raised')
@@ -4110,27 +4222,27 @@ describe('AlertManager', () => {
     })
 
     it('should emit updated event for unacknowledged re-raise (no state change)', async () => {
-      await manager.raiseAlert(raiseParams())
+      await manager.raise(...raiseArgs())
       events = []
 
-      await manager.raiseAlert(raiseParams({ message: 'Test alert updated' }))
+      await manager.raise(...raiseArgs({ message: 'Test alert updated' }))
 
       expect(events).to.have.lengthOf(1)
       expect(events[0].type).to.equal('updated')
     })
 
     it('should restart escalation timer for a warning whose condition returns', async () => {
-      const alert = await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      const alert = await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       expect(fakeTimers.getPendingCount()).to.equal(1 + LIVENESS_TIMER)
 
-      await manager.clearCondition(alert.id)
+      await manager.clearCondition(alert.id, sourceActor())
       expect(fakeTimers.getPendingCount()).to.equal(0)
 
-      await manager.raiseAlert(
-        raiseParams({ priority: 'warning', message: 'Test warning' })
+      await manager.raise(
+        ...raiseArgs({ priority: 'warning', message: 'Test warning' })
       )
 
       // Escalation timer should be restarted
@@ -4138,20 +4250,20 @@ describe('AlertManager', () => {
 
       // Verify it fires
       fakeTimers.advanceTime(300 * 1000)
-      expect(manager.getAlert(alert.id)?.priority).to.equal('alarm')
+      expect(manager.get(alert.id)?.priority).to.equal('alarm')
     })
 
     it('should un-silence and cancel silence timer on a higher priority', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
       // Silence the acknowledged alert
-      await manager.silenceAlert(alert.id, 30000)
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(true)
+      await manager.silence(alert.id, 30, operator())
+      expect(manager.get(alert.id)?.silenced).to.equal(true)
 
-      await manager.raiseAlert(raiseParams({ priority: 'emergency' }))
+      await manager.raise(...raiseArgs({ priority: 'emergency' }))
 
-      const reactivated = manager.getAlert(alert.id)
+      const reactivated = manager.get(alert.id)
       expect(reactivated?.silenced).to.equal(false)
       expect(reactivated?.silencedUntil).to.be.undefined
 
@@ -4162,16 +4274,16 @@ describe('AlertManager', () => {
     })
 
     it('should un-silence an unacknowledged alert on a higher priority', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
 
       // Silence without acknowledging first
-      await manager.silenceAlert(alert.id, 30000)
-      expect(manager.getAlert(alert.id)?.silenced).to.equal(true)
-      expect(manager.getAlert(alert.id)?.state).to.equal('unacknowledged')
+      await manager.silence(alert.id, 30, operator())
+      expect(manager.get(alert.id)?.silenced).to.equal(true)
+      expect(manager.get(alert.id)?.state).to.equal('unacknowledged')
 
-      await manager.raiseAlert(raiseParams({ priority: 'emergency' }))
+      await manager.raise(...raiseArgs({ priority: 'emergency' }))
 
-      const reactivated = manager.getAlert(alert.id)
+      const reactivated = manager.get(alert.id)
       expect(reactivated?.state).to.equal('unacknowledged')
       expect(reactivated?.silenced).to.equal(false)
       expect(reactivated?.silencedUntil).to.be.undefined
@@ -4183,13 +4295,13 @@ describe('AlertManager', () => {
     })
 
     it('should preserve raisedAt on reactivation', async () => {
-      const alert = await manager.raiseAlert(raiseParams())
+      const alert = await manager.raise(...raiseArgs())
       const originalRaisedAt = alert.raisedAt
 
-      await manager.acknowledgeAlert(alert.id)
+      await manager.acknowledge(alert.id, {}, operator())
 
-      const reraised = await manager.raiseAlert(
-        raiseParams({ priority: 'emergency' })
+      const reraised = await manager.raise(
+        ...raiseArgs({ priority: 'emergency' })
       )
 
       expect(reraised.raisedAt).to.equal(originalRaisedAt)
@@ -4198,14 +4310,19 @@ describe('AlertManager', () => {
     it('should log raise history event on reactivation', async () => {
       const store = new MockAlertStore()
       manager.stop()
-      manager = new AlertManager(defaultConfig, fakeTimers, store)
+      manager = new AlertManager(
+        defaultConfig,
+        ignorePublish,
+        fakeTimers,
+        store
+      )
       manager.on('alert', (event: AlertEvent) => events.push(event))
 
-      const alert = await manager.raiseAlert(raiseParams())
-      await manager.acknowledgeAlert(alert.id)
+      const alert = await manager.raise(...raiseArgs())
+      await manager.acknowledge(alert.id, {}, operator())
       store.resetHistory()
 
-      await manager.raiseAlert(raiseParams({ priority: 'emergency' }))
+      await manager.raise(...raiseArgs({ priority: 'emergency' }))
 
       const raiseEntries = store.entriesOfType('raise')
       expect(raiseEntries).to.have.lengthOf(1)

@@ -24,8 +24,11 @@ import {
   asPath,
   asSourceRef,
   captureConsole,
+  ignorePublish,
+  operator,
   presentAlert,
-  raiseParams
+  raiseArgs,
+  sourceActor
 } from './helpers/fixtures'
 
 const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000
@@ -83,7 +86,12 @@ describe('alerts persistence', () => {
     timers: FakeTimerFunctions,
     overrides: Partial<AlertManagerConfig> = {}
   ): AlertManager {
-    const manager = new AlertManager({ ...config, ...overrides }, timers, store)
+    const manager = new AlertManager(
+      { ...config, ...overrides },
+      ignorePublish,
+      timers,
+      store
+    )
     managers.push(manager)
     return manager
   }
@@ -130,8 +138,8 @@ describe('alerts persistence', () => {
     const first = await openStore()
     const firstManager = openManager(first, new FakeTimerFunctions())
 
-    const raised = await firstManager.raiseAlert(
-      raiseParams({
+    const raised = await firstManager.raise(
+      ...raiseArgs({
         path: 'propulsion.port.oilPressureLow',
         references: [
           'propulsion.port.oilPressure',
@@ -139,7 +147,6 @@ describe('alerts persistence', () => {
         ],
         context: 'vessels.urn:mrn:imo:mmsi:230099999',
         $source: 'n2k-on-ve.can-bus.115',
-        source: { label: 'n2k-on-ve.can-bus', pgn: 127489 },
         priority: 'alarm',
         message: 'Oil pressure low',
         group: 'engine',
@@ -147,15 +154,14 @@ describe('alerts persistence', () => {
         data: { pressure: 84000, threshold: 100000 }
       })
     )
-    const silenced = await firstManager.silenceAlert(raised.id, 60_000)
+    const silenced = await firstManager.silence(raised.id, 60, operator())
 
-    const other = await firstManager.raiseAlert(
-      raiseParams({
+    const other = await firstManager.raise(
+      ...raiseArgs({
         path: 'electrical.batteries.house.lowVoltage',
         references: ['electrical.batteries.house.voltage'],
         context: 'vessels.urn:mrn:imo:mmsi:230099999',
         $source: 'n2k-on-ve.can-bus.16',
-        source: { label: 'n2k-on-ve.can-bus', pgn: 127508 },
         priority: 'warning',
         message: 'House bank low',
         group: 'electrical',
@@ -163,8 +169,8 @@ describe('alerts persistence', () => {
         data: { voltage: 11.4 }
       })
     )
-    await firstManager.acknowledgeAlert(other.id, 'user-1')
-    const acknowledged = presentAlert(firstManager.getAlert(other.id))
+    await firstManager.acknowledge(other.id, {}, operator('user-1'))
+    const acknowledged = presentAlert(firstManager.get(other.id))
 
     firstManager.stop()
     await first.close()
@@ -173,17 +179,15 @@ describe('alerts persistence', () => {
     const secondManager = openManager(second, new FakeTimerFunctions())
     await secondManager.loadFromStore()
 
-    expect(secondManager.getActiveAlertCount()).to.equal(2)
-    expect(presentAlert(secondManager.getAlert(raised.id))).to.deep.equal(
-      silenced
-    )
-    expect(presentAlert(secondManager.getAlert(other.id))).to.deep.equal(
+    expect(secondManager.list().length).to.equal(2)
+    expect(presentAlert(secondManager.get(raised.id))).to.deep.equal(silenced)
+    expect(presentAlert(secondManager.get(other.id))).to.deep.equal(
       acknowledged
     )
 
     // Spelled out as well as deep-compared, so a fixture that quietly stopped
     // populating one of these cannot make the comparison vacuous.
-    const restored = presentAlert(secondManager.getAlert(raised.id))
+    const restored = presentAlert(secondManager.get(raised.id))
     expect(restored.state).to.equal('unacknowledged')
     expect(restored.silenced).to.equal(true)
     expect(restored.silencedUntil).to.equal(silenced.silencedUntil)
@@ -194,24 +198,21 @@ describe('alerts persistence', () => {
       'propulsion.port.revolutions'
     ])
     expect(restored.context).to.equal('vessels.urn:mrn:imo:mmsi:230099999')
-    expect(restored.source).to.deep.equal({
-      label: 'n2k-on-ve.can-bus',
-      pgn: 127489
-    })
+    expect(restored.occurrence).to.equal(1)
     expect(restored.data).to.deep.equal({ pressure: 84000, threshold: 100000 })
-    expect(
-      presentAlert(secondManager.getAlert(other.id)).acknowledgedBy
-    ).to.equal('user-1')
+    expect(presentAlert(secondManager.get(other.id)).acknowledgedBy).to.equal(
+      'user-1'
+    )
   })
 
   it('unsilences a silence that ran out during the downtime and records it', async () => {
     const first = await openStore()
     const firstManager = openManager(first, new FakeTimerFunctions())
 
-    const raised = await firstManager.raiseAlert(
-      raiseParams({ path: 'test.alert.silenced' })
+    const raised = await firstManager.raise(
+      ...raiseArgs({ path: 'test.alert.silenced' })
     )
-    const silenced = await firstManager.silenceAlert(raised.id, 60_000)
+    const silenced = await firstManager.silence(raised.id, 60, operator())
     await afterDowntime(first, silenced, {
       silencedUntil: new Date(Date.now() - 1000).toISOString()
     })
@@ -225,7 +226,7 @@ describe('alerts persistence', () => {
     secondManager.on('alert', (event: AlertEvent) => events.push(event))
     await secondManager.loadFromStore()
 
-    const restored = presentAlert(secondManager.getAlert(raised.id))
+    const restored = presentAlert(secondManager.get(raised.id))
     expect(restored.silenced).to.equal(false)
     expect(restored.silencedUntil).to.be.undefined
     expect(events.map((event) => event.type)).to.deep.equal(['unsilenced'])
@@ -247,10 +248,10 @@ describe('alerts persistence', () => {
     const first = await openStore()
     const firstManager = openManager(first, new FakeTimerFunctions())
 
-    const raised = await firstManager.raiseAlert(
-      raiseParams({ path: 'test.alert.silenced' })
+    const raised = await firstManager.raise(
+      ...raiseArgs({ path: 'test.alert.silenced' })
     )
-    const silenced = await firstManager.silenceAlert(raised.id, 60_000)
+    const silenced = await firstManager.silence(raised.id, 60, operator())
     // Down for 45 of the 60 seconds.
     await afterDowntime(first, silenced, {
       silencedUntil: new Date(Date.now() + 15_000).toISOString()
@@ -267,27 +268,21 @@ describe('alerts persistence', () => {
     expect(timers.getPendingCount()).to.equal(
       RETENTION_TIMERS + LIVENESS_TIMER + 1
     )
-    expect(presentAlert(secondManager.getAlert(raised.id)).silenced).to.equal(
-      true
-    )
+    expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(true)
 
     timers.advanceTime(14_000)
-    expect(presentAlert(secondManager.getAlert(raised.id)).silenced).to.equal(
-      true
-    )
+    expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(true)
 
     timers.advanceTime(2_000)
-    expect(presentAlert(secondManager.getAlert(raised.id)).silenced).to.equal(
-      false
-    )
+    expect(presentAlert(secondManager.get(raised.id)).silenced).to.equal(false)
   })
 
   it('escalates a restored warning when the rest of its window runs out', async () => {
     const first = await openStore()
     const firstManager = openManager(first, new FakeTimerFunctions())
 
-    const raised = await firstManager.raiseAlert(
-      raiseParams({
+    const raised = await firstManager.raise(
+      ...raiseArgs({
         path: 'propulsion.port.coolantTemperatureHigh',
         priority: 'warning',
         message: 'Coolant temperature high'
@@ -306,17 +301,17 @@ describe('alerts persistence', () => {
     const secondManager = openManager(second, timers)
     await secondManager.loadFromStore()
 
-    expect(presentAlert(secondManager.getAlert(raised.id)).priority).to.equal(
+    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'warning'
     )
 
     timers.advanceTime(40_000)
-    expect(presentAlert(secondManager.getAlert(raised.id)).priority).to.equal(
+    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'warning'
     )
 
     timers.advanceTime(20_000)
-    expect(presentAlert(secondManager.getAlert(raised.id)).priority).to.equal(
+    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'alarm'
     )
 
@@ -330,8 +325,8 @@ describe('alerts persistence', () => {
     const first = await openStore()
     const firstManager = openManager(first, new FakeTimerFunctions())
 
-    const raised = await firstManager.raiseAlert(
-      raiseParams({
+    const raised = await firstManager.raise(
+      ...raiseArgs({
         path: 'propulsion.port.coolantTemperatureHigh',
         priority: 'warning',
         message: 'Coolant temperature high'
@@ -354,12 +349,12 @@ describe('alerts persistence', () => {
     // An unresolved NaN reaches setTimeout through the resumed window and
     // escalates every restored warning on the next tick.
     timers.advanceTime(1)
-    expect(presentAlert(secondManager.getAlert(raised.id)).priority).to.equal(
+    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'warning'
     )
 
     timers.advanceTime(DEFAULT_ESCALATION_TIMEOUT_MS)
-    expect(presentAlert(secondManager.getAlert(raised.id)).priority).to.equal(
+    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'alarm'
     )
   })
@@ -368,8 +363,8 @@ describe('alerts persistence', () => {
     const first = await openStore()
     const firstManager = openManager(first, new FakeTimerFunctions())
 
-    const raised = await firstManager.raiseAlert(
-      raiseParams({
+    const raised = await firstManager.raise(
+      ...raiseArgs({
         path: 'propulsion.port.coolantTemperatureHigh',
         priority: 'warning',
         message: 'Coolant temperature high'
@@ -389,7 +384,7 @@ describe('alerts persistence', () => {
     expect(
       events.filter((event) => event.type === 'escalated')
     ).to.have.lengthOf(0)
-    expect(presentAlert(secondManager.getAlert(raised.id)).priority).to.equal(
+    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'warning'
     )
     expect(timers.getPendingCount()).to.equal(
@@ -397,12 +392,12 @@ describe('alerts persistence', () => {
     )
 
     timers.advanceTime(ESCALATION_TIMEOUT_MS - 5_000)
-    expect(presentAlert(secondManager.getAlert(raised.id)).priority).to.equal(
+    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'warning'
     )
 
     timers.advanceTime(10_000)
-    expect(presentAlert(secondManager.getAlert(raised.id)).priority).to.equal(
+    expect(presentAlert(secondManager.get(raised.id)).priority).to.equal(
       'alarm'
     )
   })
@@ -411,27 +406,27 @@ describe('alerts persistence', () => {
     const first = await openStore()
     const firstManager = openManager(first, new FakeTimerFunctions())
 
-    const raised = await firstManager.raiseAlert(
-      raiseParams({
+    const raised = await firstManager.raise(
+      ...raiseArgs({
         path: 'propulsion.port.oilPressureLow',
         $source: 'source-A',
         priority: 'warning',
         message: 'From A'
       })
     )
-    await firstManager.silenceAlert(raised.id, 30_000)
+    await firstManager.silence(raised.id, 30, operator())
     // One transition, two entries: the priority rises and a second source
     // takes the alert over.
-    await firstManager.raiseAlert(
-      raiseParams({
+    await firstManager.raise(
+      ...raiseArgs({
         path: 'propulsion.port.oilPressureLow',
         $source: 'source-B',
         priority: 'alarm',
         message: 'From B'
       })
     )
-    await firstManager.acknowledgeAlert(raised.id, 'user-1')
-    await firstManager.clearCondition(raised.id)
+    await firstManager.acknowledge(raised.id, {}, operator('user-1'))
+    await firstManager.clearCondition(raised.id, sourceActor())
 
     firstManager.stop()
     await first.close()
@@ -468,8 +463,8 @@ describe('alerts persistence', () => {
     const manager = openManager(store, timers, { retentionDays: 1 })
     await manager.loadFromStore()
 
-    const raised = await manager.raiseAlert(
-      raiseParams({ path: 'test.alert.kept' })
+    const raised = await manager.raise(
+      ...raiseArgs({ path: 'test.alert.kept' })
     )
     // An entry from three days ago, as a server left running would hold.
     await store.commit({

@@ -76,12 +76,6 @@ describe('AlertStateMachine', () => {
       const alert = makeAlert()
       expect(alert.stale).to.equal(false)
     })
-
-    it('should normalise an empty context to undefined', () => {
-      // An empty context must key the alert index the same as an absent one
-      const alert = makeAlert({ context: '' })
-      expect(alert.context).to.be.undefined
-    })
   })
 
   describe('acknowledge', () => {

@@ -3,8 +3,8 @@
  *
  * Owns the active alert set and drives every lifecycle operation, coordinating
  * the state machine, the escalation timer, and the store. It is the
- * authoritative record of alert state; the Signal K model tree is a mirror fed
- * by the events emitted here.
+ * authoritative record of alert state; the server's data model is a mirror fed
+ * by the alerts published here.
  */
 
 import { EventEmitter } from 'events'
@@ -20,9 +20,15 @@ import {
   type AlertHistoryEventType as HistoryEventType,
   type AlertPriority,
   type AlertState,
+  type AcknowledgeAlertOptions,
+  type AlertActor,
+  type AlertHistoryPage,
+  type AlertHistoryQuery,
+  type AlertsProvider,
+  type AlertsProviderStatus,
   type Context,
   type Path,
-  type SourceRef
+  type RaiseAlertRequest
 } from '@signalk/server-api'
 import { PRIORITY_RANK, type AlertTransition, type IAlertStore } from './types'
 import {
@@ -223,9 +229,12 @@ interface LostHistory {
  * Extra fields an audit entry carries beyond the alert's own identity.
  */
 interface HistoryDetails {
-  /** Who caused this entry, when that is not the alert's own source */
-  $source?: SourceRef
-  userId?: string
+  /**
+   * Who caused this entry. Absent for what the manager does on its own, such
+   * as a timer escalating an alert, which is recorded against the alert's
+   * source.
+   */
+  actor?: AlertActor
   previousState?: AlertState
   newState?: AlertState
   previousPriority?: AlertPriority
@@ -241,12 +250,16 @@ interface HistoryDetails {
  * priority promotion and optionally persists through an IAlertStore.
  *
  * Annunciation never waits on the store. Every lifecycle change is applied
- * to the registry, announced, and only then committed, so a store that cannot
+ * to the registry, published, and only then committed, so a store that cannot
  * be written costs durability across a restart rather than the alarm itself. A
  * failed commit sets the degraded flag and emits `storeError`, and its audit
  * entries are held for the next write that lands.
+ *
+ * Each change is published through the `publish` callback, which the plugin
+ * points at the server's `alertsUpdate`. The `alert` event carries the same
+ * change with its lifecycle event type, for observers inside the provider.
  */
-export class AlertManager extends EventEmitter {
+export class AlertManager extends EventEmitter implements AlertsProvider {
   private config: AlertManagerConfig
   private alerts = new Map<string, Alert>()
   private stateMachine = new AlertStateMachine()
@@ -299,6 +312,7 @@ export class AlertManager extends EventEmitter {
 
   constructor(
     config: AlertManagerConfig,
+    private readonly publish: (alert: Alert) => void,
     timerFunctions?: TimerFunctions,
     store?: IAlertStore
   ) {
@@ -320,14 +334,15 @@ export class AlertManager extends EventEmitter {
   }
 
   /**
-   * Whether the store currently disagrees with the registry.
+   * `degraded` reports whether the store currently disagrees with the
+   * registry.
    *
    * Set by a failed write and cleared once a later write succeeds and the
    * active set has been re-committed. While it is true, alert state may not
    * survive a restart; alerts themselves keep being raised and announced.
    */
-  isStoreDegraded(): boolean {
-    return this.storeDegraded
+  status(): AlertsProviderStatus {
+    return { degraded: this.storeDegraded }
   }
 
   /**
@@ -381,8 +396,11 @@ export class AlertManager extends EventEmitter {
    * that only repeats an active alert refreshes it without re-alerting, and
    * every raise counts as the source's heartbeat.
    */
-  async raiseAlert(params: CreateAlertParams): Promise<Alert> {
-    const alert = await this.applyRaise(params)
+  async raise(request: RaiseAlertRequest, actor: AlertActor): Promise<Alert> {
+    const alert = await this.applyRaise(
+      { ...request, $source: actor.$source },
+      actor
+    )
     // A clear can land while the raise awaits its write, and a liveness timer
     // armed for an alert whose condition has gone would mark it stale.
     if (this.alerts.get(alert.id)?.condition) {
@@ -391,8 +409,11 @@ export class AlertManager extends EventEmitter {
     return alert
   }
 
-  private async applyRaise(params: CreateAlertParams): Promise<Alert> {
-    const context = params.context || undefined
+  private async applyRaise(
+    params: CreateAlertParams,
+    actor: AlertActor
+  ): Promise<Alert> {
+    const context = params.context
     const existingId = this.alertIndex.get(
       this.getIndexKey(params.path, context)
     )
@@ -400,7 +421,7 @@ export class AlertManager extends EventEmitter {
     if (existingId) {
       const existing = this.alerts.get(existingId)
       if (existing) {
-        return this.raiseExisting(existing, params)
+        return this.raiseExisting(existing, params, actor)
       }
     }
 
@@ -422,7 +443,7 @@ export class AlertManager extends EventEmitter {
       )
       const raced = racedId ? this.alerts.get(racedId) : undefined
       if (raced) {
-        return this.raiseExisting(raced, params)
+        return this.raiseExisting(raced, params, actor)
       }
     }
 
@@ -433,7 +454,7 @@ export class AlertManager extends EventEmitter {
 
     this.syncEscalationTimer(alert)
     const history = [
-      this.historyEntry('raise', alert, { newState: alert.state })
+      this.historyEntry('raise', alert, { actor, newState: alert.state })
     ]
     this.emitEvent('raised', alert)
 
@@ -444,17 +465,21 @@ export class AlertManager extends EventEmitter {
 
   /**
    * Acknowledge an alert.
+   *
+   * Every alert is at its first occurrence until occurrences are counted, so
+   * `options.occurrence` cannot yet name a stale one and is not checked.
    */
-  async acknowledgeAlert(
+  async acknowledge(
     alertId: string,
-    userId?: string
+    _options: AcknowledgeAlertOptions,
+    actor: AlertActor
   ): Promise<StateTransitionResult> {
     const alert = this.alerts.get(alertId)
     if (!alert) {
       throw new AlertNotFoundError(alertId)
     }
 
-    const result = this.stateMachine.acknowledge(alert, userId)
+    const result = this.stateMachine.acknowledge(alert, actor.userId)
     // A second display acknowledging the same alert changes nothing, and an
     // audit entry for it would name a different acknowledger than the alert.
     if (result.previousState === 'acknowledged') {
@@ -471,7 +496,7 @@ export class AlertManager extends EventEmitter {
       this.removeFromRegistry(alertId, alert)
       const history = [
         this.historyEntry('clear', terminal, {
-          userId,
+          actor,
           previousState: result.previousState,
           newState: 'normal'
         })
@@ -486,7 +511,7 @@ export class AlertManager extends EventEmitter {
       this.alerts.set(alertId, updated)
       const history = [
         this.historyEntry('acknowledge', updated, {
-          userId,
+          actor,
           previousState: result.previousState,
           newState: updated.state
         })
@@ -505,9 +530,10 @@ export class AlertManager extends EventEmitter {
    * intentionally not allowed. If the condition has improved, the source
    * should clear and re-raise at the lower priority instead.
    */
-  async escalateAlert(
+  async escalate(
     alertId: string,
-    newPriority: AlertPriority
+    newPriority: AlertPriority,
+    actor: AlertActor
   ): Promise<Alert> {
     const alert = this.alerts.get(alertId)
     if (!alert) {
@@ -547,6 +573,7 @@ export class AlertManager extends EventEmitter {
 
     const history = [
       this.historyEntry('escalate', updated, {
+        actor,
         previousState: alert.state,
         newState: updated.state,
         previousPriority,
@@ -564,16 +591,23 @@ export class AlertManager extends EventEmitter {
    * Silence an alert.
    *
    * @param alertId - The alert ID to silence
-   * @param durationMs - Duration in milliseconds, clamped to the configured
+   * @param durationSeconds - Duration in seconds, clamped to the configured
    *   maximum for the alert's priority. Defaults to that maximum.
    */
-  async silenceAlert(alertId: string, durationMs?: number): Promise<Alert> {
+  async silence(
+    alertId: string,
+    durationSeconds: number | undefined,
+    actor: AlertActor
+  ): Promise<Alert> {
     const alert = this.alerts.get(alertId)
     if (!alert) {
       throw new AlertNotFoundError(alertId)
     }
 
-    const duration = this.resolveSilenceDuration(alert.priority, durationMs)
+    const duration = this.resolveSilenceDuration(
+      alert.priority,
+      durationSeconds
+    )
     const silenced = this.stateMachine.silence(
       alert,
       new Date(Date.now() + duration)
@@ -583,6 +617,7 @@ export class AlertManager extends EventEmitter {
     this.startSilenceExpirationTimer(alertId, duration)
     const history = [
       this.historyEntry('silence', silenced, {
+        actor,
         details: { silencedUntil: silenced.silencedUntil }
       })
     ]
@@ -594,31 +629,9 @@ export class AlertManager extends EventEmitter {
   }
 
   /**
-   * Unsilence an alert.
-   */
-  async unsilenceAlert(alertId: string): Promise<Alert> {
-    const alert = this.alerts.get(alertId)
-    if (!alert) {
-      throw new AlertNotFoundError(alertId)
-    }
-
-    this.cancelSilenceExpirationTimer(alertId)
-
-    const unsilenced = this.stateMachine.unsilence(alert)
-    this.alerts.set(alertId, unsilenced)
-
-    const history = [this.historyEntry('unsilence', unsilenced)]
-    this.emitEvent('unsilenced', unsilenced)
-
-    await this.commit({ alertId, alert: unsilenced, history })
-
-    return unsilenced
-  }
-
-  /**
    * Silence all unacknowledged alerts.
    */
-  async silenceAll(): Promise<void> {
+  async silenceAll(actor: AlertActor): Promise<void> {
     const candidateIds = Array.from(this.alerts.values())
       .filter((a) => AlertStateMachine.isUnacknowledged(a) && !a.silenced)
       .map((a) => a.id)
@@ -646,6 +659,7 @@ export class AlertManager extends EventEmitter {
       this.startSilenceExpirationTimer(alertId, duration)
       const history = [
         this.historyEntry('silence', silenced, {
+          actor,
           details: { silencedUntil: silenced.silencedUntil }
         })
       ]
@@ -662,14 +676,15 @@ export class AlertManager extends EventEmitter {
    */
   private raiseExisting(
     existing: Alert,
-    params: CreateAlertParams
+    params: CreateAlertParams,
+    actor: AlertActor
   ): Promise<Alert> {
     if (params.latching ?? existing.latching) {
-      return this.raiseOccurrence(existing, params)
+      return this.raiseOccurrence(existing, params, actor)
     }
     return isRepeat(existing, params)
-      ? this.refreshAlert(existing, params)
-      : this.updateExistingAlert(existing, params)
+      ? this.refreshAlert(existing, params, actor)
+      : this.updateExistingAlert(existing, params, actor)
   }
 
   /**
@@ -681,7 +696,8 @@ export class AlertManager extends EventEmitter {
    */
   private async raiseOccurrence(
     existing: Alert,
-    params: CreateAlertParams
+    params: CreateAlertParams,
+    actor: AlertActor
   ): Promise<Alert> {
     const now = new Date().toISOString()
     const priority =
@@ -694,7 +710,6 @@ export class AlertManager extends EventEmitter {
       ...this.clearSilencingIfSuperseded(existing.id, existing),
       references: params.references ?? existing.references,
       $source: params.$source,
-      source: params.source ?? existing.source,
       priority,
       message: params.message,
       group: params.group ?? existing.group,
@@ -721,6 +736,7 @@ export class AlertManager extends EventEmitter {
     if (priority !== existing.priority) {
       history.push(
         this.historyEntry('escalate', occurrence, {
+          actor,
           previousPriority: existing.priority,
           newPriority: priority
         })
@@ -728,6 +744,7 @@ export class AlertManager extends EventEmitter {
     }
     history.push(
       this.historyEntry('raise', occurrence, {
+        actor,
         previousState: existing.state,
         newState: occurrence.state,
         details:
@@ -754,14 +771,14 @@ export class AlertManager extends EventEmitter {
    */
   private async refreshAlert(
     alert: Alert,
-    params: CreateAlertParams
+    params: CreateAlertParams,
+    actor: AlertActor
   ): Promise<Alert> {
     // An omitted field means unchanged, as it does for any raise.
     const updated: Alert = {
       ...alert,
       $source: params.$source,
       message: params.message,
-      source: params.source ?? alert.source,
       group: params.group ?? alert.group,
       latching: params.latching ?? alert.latching,
       references: params.references ?? alert.references,
@@ -791,6 +808,7 @@ export class AlertManager extends EventEmitter {
         ? []
         : [
             this.historyEntry('raise', updated, {
+              actor,
               previousState: alert.state,
               newState: updated.state,
               details: { previousSource: alert.$source }
@@ -808,7 +826,7 @@ export class AlertManager extends EventEmitter {
    */
   async clearCondition(
     alertId: string,
-    clearedBy?: SourceRef
+    actor: AlertActor
   ): Promise<StateTransitionResult> {
     const alert = this.alerts.get(alertId)
     if (!alert) {
@@ -822,7 +840,7 @@ export class AlertManager extends EventEmitter {
       this.removeFromRegistry(alertId, alert)
       const history = [
         this.historyEntry('clear', terminal, {
-          $source: clearedBy,
+          actor,
           previousState: result.previousState,
           newState: 'normal'
         })
@@ -858,7 +876,7 @@ export class AlertManager extends EventEmitter {
       if (changed) {
         const history = [
           this.historyEntry('clear', updated, {
-            $source: clearedBy,
+            actor,
             previousState: result.previousState,
             newState: updated.state
           })
@@ -871,7 +889,7 @@ export class AlertManager extends EventEmitter {
     return result
   }
 
-  getAlert(alertId: string): Alert | null {
+  get(alertId: string): Alert | null {
     return this.alerts.get(alertId) ?? null
   }
 
@@ -881,7 +899,7 @@ export class AlertManager extends EventEmitter {
    * Delta and REST ingress resolve alerts through this index rather than
    * keeping their own path-to-id maps, which would not survive a restart.
    */
-  getAlertByPath(path: Path, context?: Context): Alert | null {
+  getByPath(path: Path, context?: Context): Alert | null {
     const alertId = this.alertIndex.get(this.getIndexKey(path, context))
     return alertId ? (this.alerts.get(alertId) ?? null) : null
   }
@@ -889,7 +907,7 @@ export class AlertManager extends EventEmitter {
   /**
    * Get all alerts, optionally filtered.
    */
-  getAlerts(filter?: AlertFilter): Alert[] {
+  list(filter?: AlertFilter): Alert[] {
     let alerts = Array.from(this.alerts.values())
 
     if (filter?.state) {
@@ -917,13 +935,14 @@ export class AlertManager extends EventEmitter {
     return alerts
   }
 
-  getActiveAlertCount(): number {
-    return this.alerts.size
-  }
-
-  getUnacknowledgedCount(): number {
-    return this.getAlerts({ state: ['unacknowledged', 'rtn-unacknowledged'] })
-      .length
+  /**
+   * Query the audit trail. Without a store there is none, and every page is
+   * empty.
+   */
+  history(query: AlertHistoryQuery): Promise<AlertHistoryPage> {
+    return this.store
+      ? this.store.queryHistory(query)
+      : Promise.resolve({ entries: [] })
   }
 
   /** Give the alert's source one timeout from now to repeat it. */
@@ -1028,7 +1047,8 @@ export class AlertManager extends EventEmitter {
    */
   private async updateExistingAlert(
     existing: Alert,
-    params: CreateAlertParams
+    params: CreateAlertParams,
+    actor: AlertActor
   ): Promise<Alert> {
     const newPriority =
       PRIORITY_RANK[params.priority] > PRIORITY_RANK[existing.priority]
@@ -1042,7 +1062,6 @@ export class AlertManager extends EventEmitter {
       ...existing,
       references: params.references ?? existing.references,
       $source: params.$source,
-      source: params.source ?? existing.source,
       priority: newPriority,
       message: params.message,
       group: params.group ?? existing.group,
@@ -1081,6 +1100,7 @@ export class AlertManager extends EventEmitter {
     if (newPriority !== existing.priority) {
       history.push(
         this.historyEntry('escalate', announced, {
+          actor,
           previousPriority: existing.priority,
           newPriority
         })
@@ -1100,6 +1120,7 @@ export class AlertManager extends EventEmitter {
     if (reAnnounced || ownerChanged) {
       history.push(
         this.historyEntry('raise', announced, {
+          actor,
           previousState: reactivation.previousState,
           newState: announced.state,
           details: ownerChanged
@@ -1318,16 +1339,16 @@ export class AlertManager extends EventEmitter {
    */
   private resolveSilenceDuration(
     priority: AlertPriority,
-    requestedMs?: number
+    requestedSeconds?: number
   ): number {
     const maxMs = this.getMaxSilenceDuration(priority)
-    if (requestedMs === undefined) {
+    if (requestedSeconds === undefined) {
       return maxMs
     }
-    if (!(requestedMs > 0)) {
+    if (!(requestedSeconds > 0)) {
       throw new InvalidSilenceDurationError()
     }
-    return Math.min(requestedMs, maxMs)
+    return Math.min(requestedSeconds * MILLISECONDS_PER_SECOND, maxMs)
   }
 
   /**
@@ -1542,10 +1563,10 @@ export class AlertManager extends EventEmitter {
       context: alert.context,
       priority: alert.priority,
       message: alert.message,
-      $source: extra?.$source ?? alert.$source,
+      $source: extra?.actor?.$source ?? alert.$source,
       eventType,
       timestamp: new Date().toISOString(),
-      userId: extra?.userId,
+      userId: extra?.actor?.userId,
       previousState: extra?.previousState,
       newState: extra?.newState,
       previousPriority: extra?.previousPriority,
@@ -1569,6 +1590,7 @@ export class AlertManager extends EventEmitter {
       previousState
     }
 
+    this.publish(alert)
     this.emit('alert', event)
   }
 
