@@ -1,15 +1,19 @@
 /**
  * The `alerts.*` delta surface.
  *
- * Ingress takes every `alerts.*` value out of the delta chain and hands it
- * to the provider: nothing reaches the model unmanaged, whatever it claims
- * about itself, because the provider is the only writer of alert state.
+ * Egress mirrors every alert the provider reports into the Signal K model,
+ * so a subscriber sees alerts without polling. Ingress takes every
+ * `alerts.*` value out of the delta chain and hands it to the provider:
+ * nothing reaches the model unmanaged, whatever it claims about itself,
+ * because the provider is the only writer of alert state.
  */
 
 import {
   hasMeta,
   hasValues,
   isAlertsError,
+  SKVersion,
+  type Alert,
   type AlertActor,
   type AlertsProvider,
   type Context,
@@ -18,6 +22,7 @@ import {
   type Path,
   type PathValue,
   type SourceRef,
+  type Timestamp,
   type Update,
   type Value
 } from '@signalk/server-api'
@@ -29,7 +34,11 @@ import { TypeCompiler } from '@sinclair/typebox/compiler'
 import type { SignalKMessageHub } from '../../app'
 import { checkAlertPathSegments } from './alertPath'
 import { checkAlertDataSize } from './description'
-import { canonicalContext, type AlertsApiRegistry } from './registry'
+import {
+  ALERTS_API_SOURCE,
+  canonicalContext,
+  type AlertsApiRegistry
+} from './registry'
 
 const ALERTS_PREFIX = 'alerts.'
 
@@ -49,6 +58,15 @@ export const MAX_SUPPRESSED_REPORTS = 200
 // checker would cost every alert value a schema walk.
 const AlertPathCheck = TypeCompiler.Compile(AlertPathSchema)
 const RaiseRequestCheck = TypeCompiler.Compile(RaiseAlertRequestSchema)
+
+/**
+ * Marks a delta this class published.
+ *
+ * A symbol cannot survive JSON, so no incoming delta can carry one and pass
+ * itself off as our own output. Source labels are sender-controlled and would
+ * not do.
+ */
+const OWN_EGRESS = Symbol('alerts.egress')
 
 /** What the delta surface needs from the server. */
 export interface AlertDeltasApplication {
@@ -76,7 +94,7 @@ interface IngressValue {
 }
 
 export class AlertDeltas {
-  private unregisterInput?: () => void
+  private readonly unsubscribe: Array<() => void> = []
   private stopped = false
   private readonly queues = new Map<string, Promise<void>>()
   private readonly warned = new Set<string>()
@@ -86,20 +104,30 @@ export class AlertDeltas {
     private readonly registry: AlertsApiRegistry
   ) {}
 
-  /** Take over `alerts.*` ingress. */
+  /** Mirror the provider's alerts and take over `alerts.*` ingress. */
   start(): void {
-    this.unregisterInput = this.app.registerDeltaInputHandler((delta, next) => {
-      this.onDelta(delta, next)
-    })
+    this.unsubscribe.push(
+      this.registry.onUpdate((alert) => this.publish(alert)),
+      this.registry.onProviderChange((pluginId) => {
+        if (pluginId !== null) {
+          this.publishActiveSet()
+        }
+      }),
+      this.app.registerDeltaInputHandler((delta, next) => {
+        this.onDelta(delta, next)
+      })
+    )
   }
 
-  /** Leave the delta chain and let the work already handed off finish. */
+  /** Stop mirroring and let the work already handed off finish. */
   async stop(): Promise<void> {
     this.stopped = true
-    // A reload builds a new AlertDeltas on the same delta chains, so leaving
-    // this registered would stack a dead handler for every reload.
-    this.unregisterInput?.()
-    this.unregisterInput = undefined
+    // A reload builds a new AlertDeltas on the same delta chains, so
+    // leaving the input handler registered would stack a dead one for
+    // every reload.
+    for (const unsubscribe of this.unsubscribe.splice(0)) {
+      unsubscribe()
+    }
     await this.settled()
   }
 
@@ -111,12 +139,43 @@ export class AlertDeltas {
   }
 
   /**
+   * A provider holds its active set across a registration, restored from
+   * its store or carried over from an earlier registration, and has no
+   * transition to announce it by.
+   */
+  private publishActiveSet(): void {
+    for (const alert of this.registry.currentProvider()?.list() ?? []) {
+      this.publish(alert)
+    }
+  }
+
+  private publish(alert: Alert): void {
+    const delta: Delta = {
+      context: canonicalContext(alert.context, this.app.selfContext),
+      updates: [
+        {
+          $source: ALERTS_API_SOURCE as SourceRef,
+          timestamp: alert.stateChangedAt as Timestamp,
+          values: [
+            {
+              path: `${ALERTS_PREFIX}${alert.path}` as Path,
+              value: alert as unknown as Value
+            }
+          ]
+        }
+      ]
+    }
+    Object.defineProperty(delta, OWN_EGRESS, { value: true })
+    this.app.handleMessage(ALERTS_API_SOURCE, delta, SKVersion.v1)
+  }
+
+  /**
    * Recognize and extract, nothing more: the provider call is handed off,
    * because this runs inside delta dispatch and taxes every delta in the
    * system.
    */
   private onDelta(delta: Delta, next: (delta: Delta) => void): void {
-    if (this.stopped || !carriesAlerts(delta)) {
+    if (this.stopped || OWN_EGRESS in delta || !carriesAlerts(delta)) {
       next(delta)
       return
     }

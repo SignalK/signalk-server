@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import type {
+  Alert,
   Context,
   Delta,
   DeltaInputHandler,
@@ -13,7 +14,10 @@ import {
   MAX_SUPPRESSED_REPORTS,
   type AlertDeltasApplication
 } from '../../../src/api/alerts/deltas'
-import { AlertsApiRegistry } from '../../../src/api/alerts/registry'
+import {
+  ALERTS_API_SOURCE,
+  AlertsApiRegistry
+} from '../../../src/api/alerts/registry'
 import {
   alertFixture,
   fakeProvider,
@@ -121,6 +125,99 @@ describe('alerts deltas', () => {
     await deltas.settled()
     return passed
   }
+
+  /** The alert values published so far, with their delta context. */
+  function publishedAlerts(): Array<{
+    id: string
+    context: string
+    path: string
+    $source: string
+    alert: Alert
+  }> {
+    return hub.published.flatMap(({ id, delta }) =>
+      delta.updates.flatMap((update) =>
+        'values' in update
+          ? update.values.map((value) => ({
+              id,
+              context: delta.context as string,
+              path: value.path as string,
+              $source: update.$source as string,
+              alert: value.value as unknown as Alert
+            }))
+          : []
+      )
+    )
+  }
+
+  describe('egress', () => {
+    it('publishes every provider update at the alert path under its context', () => {
+      const alert = alertFixture({ context: AIS_CONTEXT })
+
+      registry.providerUpdate(PROVIDER_PLUGIN, alert)
+
+      expect(publishedAlerts()).to.deep.equal([
+        {
+          id: ALERTS_API_SOURCE,
+          context: AIS_CONTEXT,
+          path: 'alerts.propulsion.port.oilPressureLow',
+          $source: ALERTS_API_SOURCE,
+          alert
+        }
+      ])
+    })
+
+    it('publishes an alert without a context on the self vessel', () => {
+      registry.providerUpdate(PROVIDER_PLUGIN, alertFixture())
+
+      expect(publishedAlerts()[0].context).to.equal(SELF_CONTEXT)
+    })
+
+    it('publishes the active set of a provider as it registers', () => {
+      registry.unregister(PROVIDER_PLUGIN)
+      const next = fakeProvider()
+
+      registry.register(PROVIDER_PLUGIN, next)
+
+      expect(next.callsTo('list')).to.have.lengthOf(1)
+      expect(publishedAlerts().map((p) => p.alert.id)).to.deep.equal([
+        'alert-1'
+      ])
+    })
+
+    it('passes its own egress through the chain untouched', async () => {
+      registry.providerUpdate(PROVIDER_PLUGIN, alertFixture())
+      const own = hub.published[0].delta
+
+      const passed = await ingest(own)
+
+      expect(passed).to.have.lengthOf(1)
+      expect(passed[0]).to.equal(own)
+      expect(provider.calls).to.have.lengthOf(0)
+    })
+
+    it('treats a delta claiming the alerts API as its source as ingress', async () => {
+      const spoofed = deltaWith(
+        'alerts.engine.overheat',
+        { priority: 'alarm', message: 'Hot' },
+        ALERTS_API_SOURCE as SourceRef
+      )
+
+      const passed = await ingest(spoofed)
+
+      expect(passed).to.have.lengthOf(0)
+      expect(provider.callsTo('raise')).to.have.lengthOf(1)
+    })
+
+    it('stops publishing once stopped', async () => {
+      await deltas.stop()
+
+      registry.providerUpdate(PROVIDER_PLUGIN, alertFixture())
+      registry.unregister(PROVIDER_PLUGIN)
+      registry.register(PROVIDER_PLUGIN, fakeProvider())
+
+      expect(hub.published).to.have.lengthOf(0)
+    })
+  })
 
   describe('ingress', () => {
     it('raises an alert from a device delta, acting as its $source', async () => {
