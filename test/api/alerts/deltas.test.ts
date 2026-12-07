@@ -173,6 +173,38 @@ describe('alerts deltas', () => {
       expect(provider.callsTo('raise')).to.have.lengthOf(0)
     })
 
+    it('clears for a normal value that ended on its condition', async () => {
+      await ingest(deltaWith('alerts.engine.overheat', { state: 'normal' }))
+      await ingest(
+        deltaWith('alerts.engine.fire', {
+          state: 'normal',
+          clearReason: 'condition'
+        })
+      )
+
+      expect(provider.callsTo('clearCondition')).to.have.lengthOf(2)
+    })
+
+    // A forwarded alert that another server displaced from a full active
+    // set, or that an operator acknowledged away, says nothing about whether
+    // its condition ended. Treating it as recovery would end an alarm whose
+    // cause is still present.
+    for (const clearReason of ['displaced', 'acknowledged']) {
+      it(`does not clear for a normal value with clearReason ${clearReason}`, async () => {
+        await ingest(
+          deltaWith('alerts.engine.overheat', {
+            state: 'normal',
+            clearReason,
+            priority: 'alarm',
+            message: 'Hot'
+          })
+        )
+
+        expect(provider.callsTo('clearCondition')).to.have.lengthOf(0)
+        expect(provider.callsTo('raise')).to.have.lengthOf(0)
+      })
+    }
+
     it('takes only the descriptive fields of a value', async () => {
       await ingest(
         deltaWith('alerts.engine.overheat', {

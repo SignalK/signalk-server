@@ -231,6 +231,9 @@ export class AlertDeltas {
       await clear(provider, alertPath, value.context, actor)
       return
     }
+    if (isResolved(value.value)) {
+      return
+    }
 
     const request = lenientRaiseRequest(alertPath, value.value, value.context)
     if (!RaiseRequestCheck.Check(request)) {
@@ -284,9 +287,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** A null value and a terminal state both mean the condition is over. */
+/** A resolved alert's terminal value, whatever resolved it. */
+function isResolved(value: unknown): boolean {
+  return isRecord(value) && value.state === 'normal'
+}
+
+/**
+ * Whether the value says the condition is over: null, or a terminal value
+ * that ended on its condition. An alert displaced from a full active set or
+ * acknowledged away may still have its condition present, so its terminal
+ * value is no recovery.
+ */
 function isClear(value: unknown): boolean {
-  return value === null || (isRecord(value) && value.state === 'normal')
+  if (value === null) {
+    return true
+  }
+  if (!isRecord(value) || value.state !== 'normal') {
+    return false
+  }
+  return value.clearReason === undefined || value.clearReason === 'condition'
 }
 
 /**
