@@ -76,7 +76,7 @@ When no provider is registered:
 
 - every REST endpoint except `GET /status` answers 503;
 - every `app.alerts` call whose arguments are valid throws or rejects with `AlertsProviderUnavailableError`, so a plugin can tell "no provider" from "no alerts"; invalid arguments still fail validation first, while REST answers 503 before validating;
-- the server emits the `ALERTSPROVIDER` server event, `{ provider: id | null }`, on every registration and unregistration;
+- the server emits the `ALERTSPROVIDER` server event, `{ provider: id | null }`, on every unregistration, and on a registration once it has published the new provider's active set;
 - the last alert value arriving in deltas on each path is held, for a bounded number of paths, and handed to the next provider before it publishes its active set, so a clear sent once during a provider restart still ends its alert; a value for a path beyond that bound is dropped and counted;
 - after a short grace period the server raises the notification `notifications.server.alerts.provider`, and returns it to `normal` once a provider registers.
 
