@@ -639,11 +639,14 @@ function readSettingsFile(app: ConfigApp) {
   if (!app.argv.s && !fs.existsSync(settings)) {
     console.log('Settings file does not exist, using empty settings')
     app.config.settings = {
-      // No settings file means a fresh installation: enforce staleness
-      // from the start. Installations that predate the enforcer have a
-      // settings file without the key and stay opt-in.
-      enforceDataTimeouts: true,
       pipedProviders: []
+    }
+    // No settings file at the default location means a fresh installation:
+    // enforce staleness from the start. Installations that predate the
+    // enforcer have a settings file without the key and stay opt-in, and a
+    // path named in SIGNALK_NODE_SETTINGS is treated like one given with -s.
+    if (!process.env.SIGNALK_NODE_SETTINGS) {
+      app.config.settings.enforceDataTimeouts = true
     }
   } else {
     debug('Using settings file: ' + settings)

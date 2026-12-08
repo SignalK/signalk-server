@@ -70,7 +70,7 @@ Timeout enforcement and notifications complement each other: when a sensor path 
 
 ## Configuration
 
-New installations start with `enforceDataTimeouts` enabled. An existing settings file keeps its stored choice; when the key is absent, enforcement is off. The master switch is exposed in the Admin UI under **Server → Settings → Enforce Data Timeouts** — turn it off there if a source's data is being marked stale unexpectedly while troubleshooting, or on to have sources' data marked stale when they fall silent. The following settings keys control it:
+New installations start with `enforceDataTimeouts` enabled. An existing settings file keeps its stored choice; when the key is absent, enforcement is off. The master switch is exposed in the Admin UI under **Server → Settings → Enforce Data Timeouts** — turn it off there if a source's data is being marked stale unexpectedly while troubleshooting, or on to have sources' data marked stale when they fall silent. A change takes effect when the server restarts. The following settings keys control it:
 
 | Setting                    | Default | Purpose                                                              |
 | -------------------------- | ------- | -------------------------------------------------------------------- |
