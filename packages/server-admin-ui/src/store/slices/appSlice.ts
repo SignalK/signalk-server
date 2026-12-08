@@ -130,6 +130,12 @@ export interface AppSliceState {
    */
   historyProviders: HistoryProvidersState | null
   /**
+   * The WebSocket client list as the server pushes it to admins in
+   * WEBSOCKET_CLIENTS serverAdminEvents, unchecked: the view that shows it
+   * validates it like the list it fetches. null until the first event.
+   */
+  websocketClients: unknown
+  /**
    * App Store list view filter (All/Installed/Updates/Installing) and search
    * text. Held in the store rather than component state so they survive the
    * unmount/remount when the user opens a plugin detail page and returns via
@@ -279,6 +285,7 @@ const initialAppState: AppSliceState = {
   sourceStatus: {},
   sourceStatusLoaded: false,
   historyProviders: null,
+  websocketClients: null,
   appstoreView: 'All',
   appstoreSearch: '',
   appstoreCategory: 'All'

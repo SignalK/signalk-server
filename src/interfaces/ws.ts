@@ -264,6 +264,8 @@ interface WsApp {
   }
   on: (event: string, handler: (data: unknown) => void) => void
   removeListener: (event: string, handler: (data: unknown) => void) => void
+  emit: (event: string, data: unknown) => boolean
+  listenerCount: (event: string) => number
   handleMessage: (source: string, msg: WsMessage) => void
   setProviderError: (provider: string, message: string) => void
   get: (setting: 'trust proxy fn') => TrustProxyFn
@@ -301,6 +303,10 @@ export interface WebSocketClient {
 }
 
 const DEFAULT_MAX_WS_CONNECTIONS_PER_IP = 30
+
+// Folds a burst of connects and disconnects, such as a page reload or a
+// client reconnecting in a loop, into one client list for the admin UIs.
+const CLIENTS_EVENT_DELAY_MS = 500
 
 // With read-only access allowed, tokensecurity gives a client without a
 // token a principal too, but marks it unauthenticated: it names no user or
@@ -374,6 +380,19 @@ function wsInterface(app: WsApp): WsApi {
   let stopping = false
   const pathSources: PathSources = new Map()
   const ipConnectionCounts = new Map<string, number>()
+  let clientsEventTimer: ReturnType<typeof setTimeout> | undefined
+
+  const announceClients = () => {
+    if (clientsEventTimer || stopping) return
+    clientsEventTimer = setTimeout(() => {
+      clientsEventTimer = undefined
+      if (app.listenerCount('serverAdminEvent') === 0) return
+      app.emit('serverAdminEvent', {
+        type: 'WEBSOCKET_CLIENTS',
+        data: api.getClients()
+      })
+    }, CLIENTS_EVENT_DELAY_MS)
+  }
 
   const api: WsApi = {
     mdns: {
@@ -770,12 +789,14 @@ function wsInterface(app: WsApp): WsApi {
           } else {
             handleRealtimeConnection(app, spark, onChange)
           }
+          announceClients()
         })
 
         primus.on('disconnection', function (primusSpark: unknown) {
           const spark = primusSpark as Spark
           spark.onDisconnects.forEach((f) => f())
           debug(spark.id + ' disconnected')
+          announceClients()
         })
 
         return primus
@@ -785,6 +806,7 @@ function wsInterface(app: WsApp): WsApi {
     stop: function () {
       debug('Destroying primuses...')
       stopping = true
+      clearTimeout(clientsEventTimer)
       primuses.forEach((primus) => {
         primus.forEach((primusSpark: unknown) => {
           const spark = primusSpark as Spark

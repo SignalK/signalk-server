@@ -159,6 +159,10 @@ export function useServerStats() {
   return useStore((s) => s.serverStatistics)
 }
 
+export function useWebsocketClients() {
+  return useStore((s) => s.websocketClients)
+}
+
 export function useLogEntries() {
   return useStore((s) => s.log)
 }

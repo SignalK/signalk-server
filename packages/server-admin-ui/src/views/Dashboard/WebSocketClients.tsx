@@ -8,7 +8,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faChevronUp } from '@fortawesome/free-solid-svg-icons/faChevronUp'
 import { faChevronDown } from '@fortawesome/free-solid-svg-icons/faChevronDown'
 import { faRotateRight } from '@fortawesome/free-solid-svg-icons/faRotateRight'
-import { useLoginStatus } from '../../store'
+import { useLoginStatus, useWebsocketClients } from '../../store'
 import type { LoginStatus } from '../../store/types'
 
 interface WebSocketClient {
@@ -55,11 +55,9 @@ export function canListWebSocketClients(loginStatus: LoginStatus): boolean {
 }
 
 export default function WebSocketClients({
-  clientCount,
   open,
   onToggle
 }: {
-  clientCount: number
   open: boolean
   onToggle: () => void
 }) {
@@ -72,7 +70,9 @@ export default function WebSocketClients({
     clients: WebSocketClient[] | null
   } | null>(null)
   const loadRef = useRef<(() => void) | null>(null)
-  const lastClientCount = useRef(clientCount)
+  const receiveRef = useRef<((data: unknown) => void) | null>(null)
+  const pushed = useWebsocketClients()
+  const lastPushed = useRef(pushed)
   const allowed = canListWebSocketClients(loginStatus)
 
   useEffect(() => {
@@ -80,9 +80,12 @@ export default function WebSocketClients({
     let stopped = false
     let request: AbortController | null = null
     // One request at a time: a reload asked for while one is pending runs
-    // once it has answered, so a count that changes faster than the server
-    // answers cannot keep the list loading.
+    // once it has answered, so refreshes faster than the server answers
+    // cannot pile up requests.
     let reloadWanted = false
+    // The server pushes the list on every connect and disconnect; an answer
+    // to a request sent before the last push may be older than it.
+    let pushedSinceRequest = false
     const load = () => {
       if (request) {
         reloadWanted = true
@@ -95,7 +98,8 @@ export default function WebSocketClients({
         clearTimeout(timeout)
         if (stopped) return
         request = null
-        setLoaded({ identity, clients })
+        if (!pushedSinceRequest) setLoaded({ identity, clients })
+        pushedSinceRequest = false
         if (reloadWanted) {
           reloadWanted = false
           load()
@@ -110,21 +114,24 @@ export default function WebSocketClients({
         .catch(() => done(null))
     }
     loadRef.current = load
+    receiveRef.current = (data: unknown) => {
+      if (request) pushedSinceRequest = true
+      setLoaded({ identity, clients: toClients(data) })
+    }
     load()
     return () => {
       stopped = true
       request?.abort()
       loadRef.current = null
+      receiveRef.current = null
     }
   }, [open, allowed, identity])
 
-  // The count arrives with every server statistics update, and a change
-  // means a client came or went.
   useEffect(() => {
-    if (lastClientCount.current === clientCount) return
-    lastClientCount.current = clientCount
-    loadRef.current?.()
-  }, [clientCount])
+    if (lastPushed.current === pushed) return
+    lastPushed.current = pushed
+    receiveRef.current?.(pushed)
+  }, [pushed])
 
   if (!allowed) return null
 

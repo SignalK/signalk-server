@@ -13,8 +13,11 @@ const login = vi.hoisted(() => ({
   current: {} as Record<string, unknown>
 }))
 
+const pushed = vi.hoisted(() => ({ current: null as unknown }))
+
 vi.mock('../../store', () => ({
-  useLoginStatus: () => login.current
+  useLoginStatus: () => login.current,
+  useWebsocketClients: () => pushed.current
 }))
 
 const spark = {
@@ -35,24 +38,31 @@ function mockFetch(response: Partial<Response>) {
   return fetchMock
 }
 
-function renderClients(props: { clientCount?: number; open?: boolean } = {}) {
+function renderClients(props: { open?: boolean } = {}) {
   const element = (p: typeof props) => (
-    <WebSocketClients
-      clientCount={p.clientCount ?? 1}
-      open={p.open ?? true}
-      onToggle={() => {}}
-    />
+    <WebSocketClients open={p.open ?? true} onToggle={() => {}} />
   )
   const result = render(element(props))
   return {
     ...result,
-    rerender: (next: typeof props) => result.rerender(element(next))
+    rerender: (next: typeof props) => result.rerender(element(next)),
+    push: (data: unknown, next: typeof props = props) => {
+      pushed.current = data
+      result.rerender(element(next))
+    }
   }
+}
+
+function refresh() {
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Refresh WebSocket Clients' })
+  )
 }
 
 describe('WebSocketClients', () => {
   beforeEach(() => {
     login.current = { ...adminLogin }
+    pushed.current = null
   })
 
   afterEach(() => {
@@ -61,8 +71,8 @@ describe('WebSocketClients', () => {
 
   it('asks the server nothing while collapsed', () => {
     const fetchMock = mockFetch(listResponse([spark]))
-    const { rerender } = renderClients({ open: false })
-    rerender({ open: false, clientCount: 2 })
+    const { push } = renderClients({ open: false })
+    push([spark])
 
     expect(screen.getByText('WebSocket Clients')).toBeDefined()
     expect(fetchMock).not.toHaveBeenCalled()
@@ -71,7 +81,7 @@ describe('WebSocketClients', () => {
   it('toggles from its own button, apart from the refresh button', () => {
     mockFetch(listResponse([spark]))
     const onToggle = vi.fn()
-    render(<WebSocketClients clientCount={1} open={true} onToggle={onToggle} />)
+    render(<WebSocketClients open={true} onToggle={onToggle} />)
     const toggle = screen.getByRole('button', {
       name: 'Hide WebSocket Clients'
     })
@@ -105,18 +115,57 @@ describe('WebSocketClients', () => {
     )
   })
 
-  it('reloads the list when the client count changes', async () => {
-    mockFetch(listResponse([spark]))
-    const { rerender } = renderClients()
+  it('shows the list the server pushes without asking again', async () => {
+    const fetchMock = mockFetch(listResponse([spark]))
+    const { push } = renderClients()
     await screen.findByText('ESP32 Websocket Client')
 
-    const reloadMock = mockFetch(
-      listResponse([{ ...spark, id: 'spark-2', userAgent: 'KIP' }])
-    )
-    rerender({ clientCount: 2 })
+    push([{ ...spark, id: 'spark-2', userAgent: 'KIP' }])
 
-    expect(await screen.findByText('KIP')).toBeDefined()
-    expect(reloadMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('KIP')).toBeDefined()
+    expect(screen.queryByText('ESP32 Websocket Client')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a list pushed before it opened', async () => {
+    mockFetch(listResponse([spark]))
+    const { push, rerender } = renderClients({ open: false })
+    push([{ ...spark, userAgent: 'KIP' }], { open: false })
+
+    rerender({ open: true })
+
+    expect(await screen.findByText('ESP32 Websocket Client')).toBeDefined()
+    expect(screen.queryByText('KIP')).toBeNull()
+  })
+
+  it('treats a pushed list with malformed entries as unavailable', async () => {
+    mockFetch(listResponse([spark]))
+    const { push } = renderClients()
+    await screen.findByText('ESP32 Websocket Client')
+
+    push([spark, null])
+
+    expect(screen.getByText('The client list is not available.')).toBeDefined()
+  })
+
+  it('keeps a pushed list over the answer to an earlier request', async () => {
+    const requests: ((response: Partial<Response>) => void)[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Partial<Response>>((resolve) => {
+            requests.push(resolve)
+          })
+      )
+    )
+    const { push } = renderClients()
+    push([{ ...spark, userAgent: 'KIP' }])
+
+    await act(async () => requests[0](listResponse([spark])))
+
+    expect(screen.getByText('KIP')).toBeDefined()
+    expect(screen.queryByText('ESP32 Websocket Client')).toBeNull()
   })
 
   it('reloads the list from the refresh button', async () => {
@@ -124,9 +173,7 @@ describe('WebSocketClients', () => {
     renderClients()
     await screen.findByText('ESP32 Websocket Client')
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Refresh WebSocket Clients' })
-    )
+    refresh()
 
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
   })
@@ -148,9 +195,9 @@ describe('WebSocketClients', () => {
           })
       )
     )
-    const { rerender } = renderClients()
-    rerender({ clientCount: 2 })
-    rerender({ clientCount: 3 })
+    renderClients()
+    refresh()
+    refresh()
 
     expect(requests).toHaveLength(1)
     expect(requests[0].signal.aborted).toBe(false)
@@ -179,8 +226,8 @@ describe('WebSocketClients', () => {
         )
         .mockResolvedValue(listResponse([spark]))
       vi.stubGlobal('fetch', fetchMock)
-      const { rerender } = renderClients()
-      rerender({ clientCount: 2 })
+      renderClients()
+      refresh()
 
       await act(() => vi.advanceTimersByTimeAsync(59000))
       expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -194,11 +241,11 @@ describe('WebSocketClients', () => {
 
   it('says so when the server refuses the list', async () => {
     mockFetch(listResponse([spark]))
-    const { rerender } = renderClients()
+    renderClients()
     await screen.findByText('ESP32 Websocket Client')
 
     mockFetch({ ok: false })
-    rerender({ clientCount: 2 })
+    refresh()
 
     expect(
       await screen.findByText('The client list is not available.')
@@ -217,21 +264,21 @@ describe('WebSocketClients', () => {
 
   it('treats a list with malformed entries as unavailable', async () => {
     mockFetch(listResponse([spark]))
-    const { rerender } = renderClients()
+    renderClients()
     await screen.findByText('ESP32 Websocket Client')
 
     mockFetch(listResponse([spark, null as unknown as object]))
-    rerender({ clientCount: 2 })
+    refresh()
     expect(
       await screen.findByText('The client list is not available.')
     ).toBeDefined()
 
     mockFetch(listResponse([spark]))
-    rerender({ clientCount: 3 })
+    refresh()
     await screen.findByText('ESP32 Websocket Client')
 
     mockFetch(listResponse([{ ...spark, userAgent: { name: 'x' } }]))
-    rerender({ clientCount: 4 })
+    refresh()
     expect(
       await screen.findByText('The client list is not available.')
     ).toBeDefined()
