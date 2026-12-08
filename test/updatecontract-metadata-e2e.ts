@@ -153,6 +153,112 @@ describe('update contracts in path metadata', function () {
     expect(savedMeta('zzzUnregistered.second')).to.equal(undefined)
   })
 
+  describe('metadata sent back with a whole-object PUT', function () {
+    const sendMeta = async (path: string, value: Record<string, unknown>) => {
+      await sendDelta(
+        { context: 'vessels.self', updates: [{ meta: [{ path, value }] }] },
+        `http://localhost:${port}/signalk/v1/api/_test/delta`
+      )
+      await delay(SETTLE_MS)
+    }
+
+    it('does not save a timeout a plugin supplied', async function () {
+      this.timeout(TEST_TIMEOUT_MS)
+      const path = 'zzzEcho.plugin.timeout'
+      await sendMeta(path, { timeout: 300 })
+      const shown = getMetadata('vessels.self.' + path) as Record<
+        string,
+        unknown
+      >
+      expect(shown.timeout).to.equal(300)
+
+      await putMeta(path, { ...shown, displayName: 'Echo' })
+      expect(savedMeta(path)).to.deep.equal({ displayName: 'Echo' })
+
+      // Nothing stored outranks the plugin's next timeout.
+      await sendMeta(path, { timeout: 600 })
+      expect(savedMeta(path)).to.deep.equal({ displayName: 'Echo' })
+    })
+
+    it('saves a timeout of auto a plugin supplied, which takes effect only once stored', async function () {
+      this.timeout(TEST_TIMEOUT_MS)
+      const path = 'zzzEcho.plugin.auto'
+      await sendMeta(path, { timeout: 'auto' })
+
+      await putMeta(path, { timeout: 'auto', displayName: 'Auto' })
+      expect(savedMeta(path)).to.deep.equal({
+        timeout: 'auto',
+        displayName: 'Auto'
+      })
+    })
+
+    it('does not save specification fields', async function () {
+      this.timeout(TEST_TIMEOUT_MS)
+      const path = 'environment.outside.pressure'
+      const spec = getMetadata('vessels.self.' + path) as Record<
+        string,
+        unknown
+      >
+      expect(spec.units).to.equal('Pa')
+
+      await putMeta(path, { units: spec.units, displayName: 'Barometer' })
+      expect(savedMeta(path)).to.deep.equal({ displayName: 'Barometer' })
+    })
+
+    it('does not save empty zones a plugin supplied', async function () {
+      this.timeout(TEST_TIMEOUT_MS)
+      const path = 'zzzEcho.plugin.zones'
+      await sendMeta(path, { zones: [] })
+
+      await putMeta(path, { zones: [], displayName: 'Zones' })
+      expect(savedMeta(path)).to.deep.equal({ displayName: 'Zones' })
+    })
+
+    it('stores nothing when everything sent back is inherited', async function () {
+      this.timeout(TEST_TIMEOUT_MS)
+      const path = 'zzzEcho.plugin.unchanged'
+      await sendMeta(path, { timeout: 300 })
+      const shown = getMetadata('vessels.self.' + path) as Record<
+        string,
+        unknown
+      >
+
+      await putMeta(path, { ...shown })
+      expect(savedMeta(path)).to.equal(undefined)
+    })
+
+    it('saves a field that differs from the inherited one, or that the user saved before', async function () {
+      this.timeout(TEST_TIMEOUT_MS)
+      const path = 'zzzEcho.user.timeout'
+      await sendMeta(path, { timeout: 300 })
+
+      await putMeta(path, { timeout: 120 })
+      expect(savedMeta(path)).to.deep.equal({ timeout: 120 })
+
+      await putMeta(path, { timeout: 120, displayName: 'Mine' })
+      expect(savedMeta(path)).to.deep.equal({
+        timeout: 120,
+        displayName: 'Mine'
+      })
+    })
+
+    it('keeps a field set on its own even when it matches the inherited one', async function () {
+      this.timeout(TEST_TIMEOUT_MS)
+      const path = 'zzzEcho.single.timeout'
+      await sendMeta(path, { timeout: 300 })
+      const url =
+        `http://localhost:${port}/signalk/v1/api/vessels/self/` +
+        `${path.split('.').join('/')}/meta/timeout`
+      const res = await fetch(url, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ value: 300 })
+      })
+      await awaitPutSuccess(port, res)
+      expect(savedMeta(path)).to.deep.equal({ timeout: 300 })
+    })
+  })
+
   it('rejects a contract other than periodic or event', async function () {
     this.timeout(TEST_TIMEOUT_MS)
     const base =
