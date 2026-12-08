@@ -323,10 +323,10 @@ export function start(app: PutApp): void {
         stored && narrowToListedCategory(metaPath, stored)
     }
 
-    if (Object.keys(metaValue).length > 0) {
+    // Everything sent back was inherited and nothing is stored yet, so there
+    // is nothing of the user's own to store.
+    if (Object.keys(metaValue).length > 0 || previousMeta) {
       app.config.baseDeltaEditor.setMeta(context, metaPath, metaValue)
-    } else {
-      app.config.baseDeltaEditor.removeMeta(context, metaPath)
     }
 
     // Remove fields that were deleted from the in-memory metadata registry
