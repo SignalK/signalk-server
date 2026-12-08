@@ -6,6 +6,7 @@ children:
   - n2k-device-management.md
   - source-priority.md
   - staleness.md
+  - zones.md
   - execute.md
 ---
 
