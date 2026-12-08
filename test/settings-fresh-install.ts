@@ -60,6 +60,15 @@ describe('settings defaults on fresh install', () => {
     expect(fs.existsSync(path.join(dir, 'settings.json'))).to.equal(false)
   })
 
+  it('does not seed enforceDataTimeouts for a missing file named in SIGNALK_NODE_SETTINGS', () => {
+    process.env.SIGNALK_NODE_SETTINGS = path.join(dir, 'named-settings.json')
+    const app = makeApp(dir)
+
+    load(app)
+
+    expect(app.config.settings.enforceDataTimeouts).to.equal(undefined)
+  })
+
   it('leaves enforceDataTimeouts unset when a settings file predates it', () => {
     fs.writeFileSync(
       path.join(dir, 'settings.json'),
