@@ -153,7 +153,7 @@ describe('Course Api', () => {
       stop
     } = await startServer()
     const vesselPosition = { latitude: -35.45, longitude: 138.0 }
-    sendDelta('navigation.position', vesselPosition)
+    await sendDelta('navigation.position', vesselPosition)
 
     const destination = {
       feature: {
@@ -279,7 +279,7 @@ describe('Course Api', () => {
     const { createWsPromiser, post, selfGetJson, selfPut, sendDelta, stop } =
       await startServer()
     const vesselPosition = { latitude: -35.45, longitude: 138.0 }
-    sendDelta('navigation.position', vesselPosition)
+    await sendDelta('navigation.position', vesselPosition)
 
     const points = {
       feature: {
@@ -455,7 +455,7 @@ describe('Course Api', () => {
       (response) => response.status.should.equal(200)
     )
     const vesselPosition = { latitude: -35.45, longitude: 138.0 }
-    sendDelta('navigation.position', vesselPosition)
+    await sendDelta('navigation.position', vesselPosition)
 
     const points = {
       feature: {
@@ -835,7 +835,10 @@ describe('Course Api', () => {
     )
     expect(await nextAutoAdvance()).to.equal('off')
 
-    sendDelta('navigation.position', { latitude: -35.45, longitude: 138.0 })
+    await sendDelta('navigation.position', {
+      latitude: -35.45,
+      longitude: 138.0
+    })
     await selfPut('navigation/course/destination', {
       position: { latitude: -35.5, longitude: 138.7 }
     }).then((response) => response.status.should.equal(200))
@@ -1503,7 +1506,6 @@ describe('Course Api concurrent requests', () => {
     holdA.release()
     ;(await first).status.should.equal(200)
     holdB.release()
-
     ;(await second).status.should.equal(200)
     expect((await course(started)).activeRoute?.href).to.equal(
       `/resources/routes/${b}`
@@ -1560,7 +1562,6 @@ describe('Course Api concurrent requests', () => {
       })
       .then((response) => response.status.should.equal(200))
     hold.release()
-
     ;(await next).status.should.equal(400)
     const now = await course(started)
     expect(now.activeRoute?.href).to.equal(`/resources/routes/${b}`)
