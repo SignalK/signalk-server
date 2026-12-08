@@ -8,6 +8,12 @@ This document lists breaking changes and deprecations in Signal K Server.
 
 ---
 
+## Node.js: Minimum Version 22.12
+
+Signal K Server requires **Node.js 22.12 or later**. Its mDNS library, `@signalk/mdns`, is an ES module, and Node.js loads ES modules with `require()` without a flag from 22.12 on. Node.js 22 installs older than 22.12 need an update; Node.js 24 is still recommended.
+
+---
+
 ## Node.js: Default Version Updated to 24
 
 Signal K Server now defaults to **Node.js 24** and requires **Node.js 22 or later**.
