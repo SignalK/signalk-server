@@ -259,6 +259,41 @@ describe('update contracts in path metadata', function () {
     })
   })
 
+  it('deletes metadata a loaded file keeps in a later update', async function () {
+    this.timeout(TEST_TIMEOUT_MS)
+    const editor = (
+      runningServer().app as unknown as {
+        config: { baseDeltaEditor: { deltas: unknown[] } }
+      }
+    ).config.baseDeltaEditor
+    editor.deltas.push({
+      context: 'vessels.self',
+      updates: [
+        { meta: [{ path: 'zzzLater.first', value: { timeout: 5 } }] },
+        {
+          meta: [
+            {
+              path: 'zzzLater.second',
+              value: { timeout: 120, description: 'y' }
+            }
+          ]
+        }
+      ]
+    })
+    const base = `http://localhost:${port}/signalk/v1/api/vessels/self/zzzLater`
+
+    const field = await fetch(`${base}/second/meta/timeout`, {
+      method: 'DELETE'
+    })
+    await awaitPutSuccess(port, field)
+    expect(savedMeta('zzzLater.second')).to.deep.equal({ description: 'y' })
+
+    const whole = await fetch(`${base}/second/meta`, { method: 'DELETE' })
+    await awaitPutSuccess(port, whole)
+    expect(savedMeta('zzzLater.second')).to.equal(undefined)
+    expect(savedMeta('zzzLater.first')).to.deep.equal({ timeout: 5 })
+  })
+
   it('rejects a contract other than periodic or event', async function () {
     this.timeout(TEST_TIMEOUT_MS)
     const base =
