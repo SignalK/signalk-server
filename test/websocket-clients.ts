@@ -56,6 +56,25 @@ function nextClientsEvent(
   })
 }
 
+// The server answers on a socket in order, so once the answer to a query
+// arrives, every frame written to that socket before it has arrived too.
+function roundTrip(ws: WebSocket) {
+  const requestId = `round-trip-${Date.now()}`
+  return new Promise<void>((resolve) => {
+    const onMessage = (raw: WebSocket.RawData) => {
+      if (
+        (JSON.parse(raw.toString()) as { requestId?: string }).requestId ===
+        requestId
+      ) {
+        ws.off('message', onMessage)
+        resolve()
+      }
+    }
+    ws.on('message', onMessage)
+    ws.send(JSON.stringify({ requestId, query: true }))
+  })
+}
+
 function listsAgent(userAgent: string) {
   return (clients: WebSocketClient[]) =>
     clients.some((c) => c.userAgent === userAgent)
@@ -203,6 +222,7 @@ describe('WebSocket clients', function () {
         })
         await pushed
         ws.close()
+        await roundTrip(reader)
         expect(readerEvents).to.not.include('WEBSOCKET_CLIENTS')
       } finally {
         reader.close()
