@@ -67,6 +67,22 @@ function openWs(port: number): Promise<WebSocket> {
 
 const LOGIN_MAX = 100
 const API_MAX = 1000
+// macOS listens with a backlog of 128 connections and resets the rest, so
+// a burst of API_MAX simultaneous requests is sent in smaller batches.
+const BURST_BATCH = 50
+
+async function sendBurst(
+  count: number,
+  send: (i: number) => Promise<Response>
+): Promise<void> {
+  for (let start = 0; start < count; start += BURST_BATCH) {
+    const batch = []
+    for (let i = start; i < Math.min(start + BURST_BATCH, count); i++) {
+      batch.push(send(i))
+    }
+    await Promise.all(batch)
+  }
+}
 
 const securityConfig = {
   allowNewUserRegistration: true,
@@ -229,21 +245,16 @@ describe('HTTP API rate limiting', () => {
   })
 
   it('should limit access requests', async function () {
-    const requests = []
-    for (let i = 0; i < API_MAX; i++) {
-      requests.push(
-        fetch(`${url}/signalk/v1/access/requests`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            clientId: `device-${i}`,
-            description: `Device ${i}`
-          })
+    await sendBurst(API_MAX, (i) =>
+      fetch(`${url}/signalk/v1/access/requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientId: `device-${i}`,
+          description: `Device ${i}`
         })
-      )
-    }
-
-    await Promise.all(requests)
+      })
+    )
 
     const res = await fetch(`${url}/signalk/v1/access/requests`, {
       method: 'POST',
@@ -258,24 +269,14 @@ describe('HTTP API rate limiting', () => {
   })
 
   it('should limit request status checks', async function () {
-    const requests = []
-    for (let i = 0; i < API_MAX; i++) {
-      requests.push(fetch(`${url}/signalk/v1/requests/123`))
-    }
-
-    await Promise.all(requests)
+    await sendBurst(API_MAX, () => fetch(`${url}/signalk/v1/requests/123`))
 
     const res = await fetch(`${url}/signalk/v1/requests/123`)
     res.status.should.equal(429)
   })
 
   it('should limit login status checks', async function () {
-    const requests = []
-    for (let i = 0; i < API_MAX; i++) {
-      requests.push(fetch(`${url}/loginStatus`))
-    }
-
-    await Promise.all(requests)
+    await sendBurst(API_MAX, () => fetch(`${url}/loginStatus`))
 
     const res = await fetch(`${url}/loginStatus`)
     res.status.should.equal(429)
@@ -337,17 +338,13 @@ describe('Rate limiting with trustProxy enabled', () => {
   })
 
   it('should use X-Forwarded-For for per-IP rate limit buckets', async function () {
-    const requests = []
-    for (let i = 0; i < API_MAX; i++) {
-      requests.push(
-        fetch(`${url}/loginStatus`, {
-          headers: {
-            'X-Forwarded-For': '192.168.1.200'
-          }
-        })
-      )
-    }
-    await Promise.all(requests)
+    await sendBurst(API_MAX, () =>
+      fetch(`${url}/loginStatus`, {
+        headers: {
+          'X-Forwarded-For': '192.168.1.200'
+        }
+      })
+    )
 
     const blocked = await fetch(`${url}/loginStatus`, {
       headers: {
