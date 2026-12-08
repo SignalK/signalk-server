@@ -109,8 +109,8 @@ class DeltaEditor {
   }
 
   getMeta(context: string, path: string) {
-    const deltaInfo = getDelta(this.deltas, context, path, META)
-    return deltaInfo && deltaInfo.kp && deltaInfo.kp.value
+    const entry = findEntry(this.deltas, context, path, META)
+    return entry ? entry.value : entry
   }
 
   removeValue(context: string, path: string) {
@@ -203,6 +203,30 @@ function setDelta(
     deltas.push(delta)
     return delta
   }
+}
+
+// Searches every update of every delta for the context. getDelta stops at the
+// first update that carries the type at all, which hides a path whose entry a
+// loaded file keeps in a later update.
+function findEntry(
+  deltas: any[],
+  context: string,
+  path: string,
+  type: string
+): any {
+  // null when no update carries the type at all, undefined when one does but
+  // not for this path: what getDelta's callers have always been given.
+  let found = null
+  for (const delta of deltas) {
+    if (!delta.updates || delta.context !== context) continue
+    for (const update of delta.updates) {
+      if (!update[type]) continue
+      found = undefined
+      const entry = update[type].find((kp: any) => kp.path === path)
+      if (entry) return entry
+    }
+  }
+  return found
 }
 
 function getDelta(
