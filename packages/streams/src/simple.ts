@@ -424,6 +424,27 @@ function nmea2000input(
     // PLAIN/FAST CSV on stdout, which the downstream N2kAnalyzer decodes.
     // Where toChildProcess is set, the same CSV format is accepted on stdin
     // for outbound PGNs (encoded by canboatjs in execute.ts).
+    //
+    // Every provider-config value is validated before it becomes an
+    // argument: hosts/devices/interfaces against the character set their
+    // legitimate values need, numbers as finite. Anything else fails the
+    // provider loudly instead of reaching the bridge tool.
+    const safeArg = (value: unknown, what: string): string => {
+      const s = String(value ?? '')
+      if (!/^[A-Za-z0-9_.:/-]+$/.test(s)) {
+        throw new Error(`invalid ${what} for NMEA 2000 connection: '${s}'`)
+      }
+      return s
+    }
+    const safeNum = (value: unknown, what: string): string => {
+      const n = Number(value)
+      if (!Number.isFinite(n)) {
+        throw new Error(
+          `invalid ${what} for NMEA 2000 connection: '${String(value)}'`
+        )
+      }
+      return String(n)
+    }
     let command: string
     let args: string[]
     let toChildProcess: string | undefined
@@ -431,8 +452,8 @@ function nmea2000input(
       command = 'actisense-serial'
       args = [
         '-s',
-        String(subOptions.baudrate ?? 115200),
-        String(subOptions.device)
+        safeNum(subOptions.baudrate ?? 115200, 'baud rate'),
+        safeArg(subOptions.device, 'device')
       ]
       toChildProcess = 'nmea2000out'
     } else if (subOptions.type === 'canbus') {
@@ -444,20 +465,20 @@ function nmea2000input(
       command = 'socketcan-serial'
       args = [
         ...(subOptions.uniqueNumber
-          ? ['-u', String(Number(subOptions.uniqueNumber))]
+          ? ['-u', safeNum(subOptions.uniqueNumber, 'unique number')]
           : []),
         ...(subOptions.mfgCode
-          ? ['-m', String(Number(subOptions.mfgCode))]
+          ? ['-m', safeNum(subOptions.mfgCode, 'manufacturer code')]
           : []),
-        String(subOptions.interface)
+        safeArg(subOptions.interface, 'interface')
       ]
       toChildProcess = 'nmea2000out'
     } else if (subOptions.type === 'ikonvert') {
       command = 'ikonvert-serial'
       args = [
         '-s',
-        String(subOptions.baudrate ?? 230400),
-        String(subOptions.device)
+        safeNum(subOptions.baudrate ?? 230400, 'baud rate'),
+        safeArg(subOptions.device, 'device')
       ]
       toChildProcess = 'nmea2000out'
     } else if (subOptions.type === 'maretron-ipg') {
@@ -465,7 +486,7 @@ function nmea2000input(
       command = 'maretron-ipg'
       args = [
         ...(password ? [`--password=${password}`] : []),
-        `tcp://${subOptions.host}:${subOptions.port ?? 6543}`
+        `tcp://${safeArg(subOptions.host, 'host')}:${safeNum(subOptions.port ?? 6543, 'port')}`
       ]
       toChildProcess = 'nmea2000out'
     } else if (subOptions.type === 'ydwg02') {
@@ -474,22 +495,26 @@ function nmea2000input(
         'interface',
         '--kind',
         'ydwg',
-        `tcp://${subOptions.host}:${subOptions.port ?? 1457}`
+        `tcp://${safeArg(subOptions.host, 'host')}:${safeNum(subOptions.port ?? 1457, 'port')}`
       ]
       toChildProcess = 'nmea2000out'
     } else if (subOptions.type === 'ydwg02-udp') {
-      // The YDWG-02's UDP mode is receive-only; the bridge drops
-      // outbound frames with a warning.
+      // The YDWG-02's UDP mode is receive-only — no stdin wiring, so
+      // the admin UI never reports transmit activity for it.
       command = 'canboat'
-      args = ['interface', '--kind', 'ydwg', `udp://${subOptions.port ?? 1457}`]
-      toChildProcess = 'nmea2000out'
+      args = [
+        'interface',
+        '--kind',
+        'ydwg',
+        `udp://${safeNum(subOptions.port ?? 1457, 'port')}`
+      ]
     } else if (subOptions.type === 'navlink2') {
       command = 'canboat'
       args = [
         'interface',
         '--kind',
         'ikonvert',
-        `tcp://${subOptions.host}:${subOptions.port ?? 6001}`
+        `tcp://${safeArg(subOptions.host, 'host')}:${safeNum(subOptions.port ?? 6001, 'port')}`
       ]
       toChildProcess = 'nmea2000out'
     } else if (subOptions.type === 'w2k-1-ascii') {
@@ -498,7 +523,7 @@ function nmea2000input(
         'interface',
         '--kind',
         'w2k-ascii',
-        `tcp://${subOptions.host}:${subOptions.port ?? 60002}`
+        `tcp://${safeArg(subOptions.host, 'host')}:${safeNum(subOptions.port ?? 60002, 'port')}`
       ]
       toChildProcess = 'nmea2000out'
     } else {
