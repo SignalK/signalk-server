@@ -380,7 +380,7 @@ The same method is how a plugin tells [Stale Data Detection](../../setup/stalene
 
 ```javascript
 plugin.start = async (options) => {
-  // Read from the tank sender every 10 minutes, so the 60s default would
+  // Read from the tank sender every 10 minutes, so the global default would
   // flag it as stale.
   await app.setDefaultMetadata('tanks.freshWater.0.currentLevel', {
     timeout: 900

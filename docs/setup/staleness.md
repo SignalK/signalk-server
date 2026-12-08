@@ -56,7 +56,7 @@ For a `periodic` path, the effective timeout is resolved in this order:
 1. **Explicit `meta.timeout`** (seconds) set for the path. `0` means the path is never considered stale.
 2. **`meta.timeout: "auto"`** — the server derives the timeout from the observed update rate of each path+source, applying a safety margin above the typical interval between updates, bounded so chatty sources stay responsive and slow ones are not flagged prematurely. Until enough updates have been observed, the global default acts as the ceiling; sampling depth and warm-up are tunable via the settings under Configuration below. A GPS updating every second ends up with a far tighter timeout than a tank level updating twice a minute.
 3. **Signal K specification defaults** for the path, where the specification defines a timeout.
-4. **Global default timeout** (`defaultTimeout`) when _Use default timeouts_ is enabled.
+4. **Global default timeout** (`defaultTimeout`) when _Use default timeouts_ is enabled. Its default sits above a minute on purpose: many sources send once a minute, and a one-minute timeout would flag them stale whenever an update arrives a moment late.
 
 If none of these produce a timeout, the path is not monitored.
 
@@ -76,7 +76,7 @@ Enforcement is off by default for now, but the plan is to activate it in a futur
 | -------------------------- | ------- | -------------------------------------------------------------------- |
 | `enforceDataTimeouts`      | `false` | Master switch for the enforcer                                       |
 | `useDefaultTimeouts`       | `true`  | Apply the global default to periodic paths without their own timeout |
-| `defaultTimeout`           | `60`    | Global fallback timeout in seconds                                   |
+| `defaultTimeout`           | `75`    | Global fallback timeout in seconds                                   |
 | `staleCheckIntervalMs`     | `1000`  | How often the enforcer checks, in milliseconds                       |
 | `autoTimeoutSamples`       | `10`    | Update intervals sampled for `timeout: "auto"`                       |
 | `autoTimeoutWarmupSeconds` | `30`    | Warm-up before a learned `auto` timeout takes effect                 |

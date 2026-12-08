@@ -19,7 +19,10 @@ export const STALENESS_PLUGIN_ID = 'staleness'
 
 const NOTIFICATIONS_PREFIX = 'notifications.'
 const NOTIFICATIONS_ROOT = 'notifications'
-const DEFAULT_TIMEOUT_SECONDS = 60
+// Above 60 s on purpose: many sources send once a minute (slow sensors,
+// NMEA 2000 PGNs at 60 s, plugins that poll every minute), and a one-minute
+// timeout flags them stale whenever an update arrives a moment late.
+const DEFAULT_TIMEOUT_SECONDS = 75
 const DEFAULT_CHECK_INTERVAL_MS = 1000
 const NEVER_TIMEOUT = 0
 // `timeout: 'auto'` derives the effective timeout from observed delta
