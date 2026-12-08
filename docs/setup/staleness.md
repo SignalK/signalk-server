@@ -72,13 +72,13 @@ Timeout enforcement and notifications complement each other: when a sensor path 
 
 New installations start with `enforceDataTimeouts` enabled. An existing settings file keeps its stored choice; when the key is absent, enforcement is off. The master switch is exposed in the Admin UI under **Server → Settings → Enforce Data Timeouts** — turn it off there if a source's data is being marked stale unexpectedly while troubleshooting, or on to have sources' data marked stale when they fall silent. The following settings keys control it:
 
-| Setting                    | Default                                   | Purpose                                                              |
-| -------------------------- | ----------------------------------------- | -------------------------------------------------------------------- |
-| `enforceDataTimeouts`      | `true` on new installations, else `false` | Master switch for the enforcer                                       |
-| `useDefaultTimeouts`       | `true`                                    | Apply the global default to periodic paths without their own timeout |
-| `defaultTimeout`           | `60`                                      | Global fallback timeout in seconds                                   |
-| `staleCheckIntervalMs`     | `1000`                                    | How often the enforcer checks, in milliseconds                       |
-| `autoTimeoutSamples`       | `10`                                      | Update intervals sampled for `timeout: "auto"`                       |
-| `autoTimeoutWarmupSeconds` | `30`                                      | Warm-up before a learned `auto` timeout takes effect                 |
+| Setting                    | Default | Purpose                                                              |
+| -------------------------- | ------- | -------------------------------------------------------------------- |
+| `enforceDataTimeouts`      | `false` | Master switch for the enforcer                                       |
+| `useDefaultTimeouts`       | `true`  | Apply the global default to periodic paths without their own timeout |
+| `defaultTimeout`           | `60`    | Global fallback timeout in seconds                                   |
+| `staleCheckIntervalMs`     | `1000`  | How often the enforcer checks, in milliseconds                       |
+| `autoTimeoutSamples`       | `10`    | Update intervals sampled for `timeout: "auto"`                       |
+| `autoTimeoutWarmupSeconds` | `30`    | Warm-up before a learned `auto` timeout takes effect                 |
 
 Per-path control is available to every user via the path's metadata: a numeric `timeout` to tighten or relax detection, `0` to exempt the path, `"auto"` to let the server learn, or `updateContract: "event"` to declare the path event-driven.
