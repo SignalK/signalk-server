@@ -920,7 +920,7 @@ class Server {
       })
 
       this.app.stalenessEnforcer?.stop()
-      ;(this.app as { courseApi?: CourseApi }).courseApi?.stop()
+      await (this.app as { courseApi?: CourseApi }).courseApi?.stop()
 
       // Cancel a pending history-provider grace timer; reload() creates
       // a fresh registry, so a timer left running here would emit a

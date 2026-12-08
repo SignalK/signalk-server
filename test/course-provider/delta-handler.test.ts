@@ -1,4 +1,7 @@
 import { expect } from 'chai'
+import { Context, Delta } from '@signalk/server-api'
+import { StreamBundle } from '../../src/streambundle'
+import SubscriptionManager from '../../src/subscriptionmanager'
 import { mockModule, resetModuleCache, spy, type Spy } from './helpers'
 import type {
   CourseData,
@@ -43,6 +46,14 @@ interface StartOptions {
    * `{}` is what a server passes before the settings were ever saved.
    */
   startArgs?: Record<string, unknown>
+  /** The server's Course API activateRoute(). */
+  activateRoute?: (dest: unknown) => Promise<void>
+  /** The server's resourcesApi.getResource(). */
+  getResource?: (type: string, id: string) => Promise<unknown>
+  /** What the server's getCourse() answers. */
+  course?: () => unknown
+  /** A real subscription manager, in place of one capturing the callback. */
+  subscriptionmanager?: unknown
 }
 
 // Stub `calcs`/`parseSKPaths` so the dispatcher can run inline without
@@ -55,6 +66,8 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
   calcsSpy: CalcsSpy
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   server: any
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  plugin: any
 } {
   const fixed: CourseData = opts.calcsReturn ?? {
     gc: {},
@@ -95,9 +108,10 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
     setPluginError: spy(),
     handleMessage: spy(),
     getSelfPath: spy(() => null),
-    getCourse: spy(() => Promise.resolve(null)),
+    getCourse: spy(() => Promise.resolve(opts.course?.() ?? null)),
+    activateRoute: spy(opts.activateRoute ?? (() => Promise.resolve())),
     get: spy(),
-    subscriptionmanager: {
+    subscriptionmanager: opts.subscriptionmanager ?? {
       subscribe: spy(
         (
           _sub: unknown,
@@ -111,7 +125,7 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
       )
     },
     resourcesApi: {
-      getResource: spy(() => Promise.resolve(null))
+      getResource: spy(opts.getResource ?? (() => Promise.resolve(null)))
     }
   }
 
@@ -122,12 +136,13 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
   const plugin = factory(server)
   plugin.start(startArgs)
 
-  if (!capturedDeltaCallback) {
+  if (!capturedDeltaCallback && !opts.subscriptionmanager) {
     throw new Error('subscriptionmanager.subscribe was not called')
   }
 
   return {
     stop: () => plugin.stop(),
+    plugin,
     // Stop and re-start the SAME plugin closure, returning the delta
     // callback captured by the fresh subscription. Used to assert that
     // doStartup resets the in-process latches (metaSent/activeDest).
@@ -136,7 +151,7 @@ function startPluginCapturingDelta(opts: StartOptions = {}): {
       plugin.start(startArgs)
       return capturedDeltaCallback as DeltaCallback
     },
-    deltaCallback: capturedDeltaCallback as DeltaCallback,
+    deltaCallback: capturedDeltaCallback as unknown as DeltaCallback,
     calcsSpy,
     server
   }
@@ -553,5 +568,566 @@ describe('notification settings', () => {
         calculations: { method: 'GreatCircle' }
       })
     ).to.deep.equal([PERPENDICULAR])
+  })
+})
+
+describe('route advance', () => {
+  const ARRIVAL = 'notifications.navigation.course.arrivalCircleEntered'
+  const PERPENDICULAR = 'notifications.navigation.course.perpendicularPassed'
+  const HREF = '/resources/routes/r1'
+  const HREF2 = '/resources/routes/r2'
+
+  const raisedNotifications = (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    server: any
+  ): string[] =>
+    server.handleMessage.calls
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .flatMap((call: any[]) => call[1]?.updates ?? [])
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .flatMap((u: any) => u.values ?? [])
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .filter((v: any) => v.path?.startsWith('notifications.') && v.value)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((v: any) => v.path)
+
+  const clearedNotifications = (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    server: any
+  ): string[] =>
+    server.handleMessage.calls
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .flatMap((call: any[]) => call[1]?.updates ?? [])
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .flatMap((u: any) => u.values ?? [])
+      .filter(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (v: any) => v.path?.startsWith('notifications.') && v.value === null
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((v: any) => v.path)
+
+  const ROUTES: Record<string, number[][]> = {
+    r1: [
+      [3, 60],
+      [3, 60.1],
+      [3, 60.2]
+    ],
+    r2: [
+      [4, 61],
+      [4, 61.1],
+      [4, 61.2]
+    ],
+    // Starts at r1's first point.
+    r3: [
+      [3, 60],
+      [5, 62],
+      [5, 62.1]
+    ],
+    // Ends with two points at the same position.
+    r4: [
+      [6, 63],
+      [6, 63.1],
+      [6, 63.1]
+    ],
+    // Starts with two points at the same position.
+    r5: [
+      [7, 64],
+      [7, 64],
+      [7, 64.1]
+    ]
+  }
+
+  // The course as the server publishes it when following a route: the
+  // active route and its point at pointIndex as the next point.
+  const courseDelta = (id: string | null, pointIndex = 0) => ({
+    updates: [
+      {
+        values: [
+          {
+            path: 'navigation.course.activeRoute',
+            value: id
+              ? {
+                  href: `/resources/routes/${id}`,
+                  pointIndex,
+                  pointTotal: 3,
+                  reverse: false
+                }
+              : null
+          },
+          {
+            path: 'navigation.course.nextPoint',
+            value: id
+              ? {
+                  type: 'RoutePoint',
+                  position: {
+                    longitude: ROUTES[id]![pointIndex]![0],
+                    latitude: ROUTES[id]![pointIndex]![1]
+                  }
+                }
+              : null
+          }
+        ]
+      }
+    ]
+  })
+
+  const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+  // Follows route r1 (or opts.route) at pointIndex, then reports positions
+  // that are `distance` metres from the next point inside a 50 m arrival
+  // circle.
+  const follow = async (
+    pointIndex: number,
+    opts: {
+      startArgs?: Record<string, unknown>
+      distance?: number
+      passedPerpendicular?: boolean
+      activateRoute?: (dest: unknown) => Promise<void>
+      route?: string
+      autoAdvance?: string
+    } = {}
+  ) => {
+    const autoAdvance = opts.autoAdvance
+    let selected: ReturnType<typeof courseDelta>['updates'][number] | undefined
+    let held = false
+    const calcs = {
+      gc: { distance: opts.distance ?? 20 },
+      rl: {},
+      passedPerpendicular: opts.passedPerpendicular ?? true
+    } as CourseData
+    const started = startPluginCapturingDelta({
+      startArgs: opts.startArgs ?? {},
+      activateRoute: opts.activateRoute,
+      getResource: (_type, id) =>
+        held
+          ? new Promise(() => undefined)
+          : Promise.resolve({
+              feature: { geometry: { coordinates: ROUTES[id] } }
+            }),
+      calcsReturn: calcs,
+      // The course as the Course API serves it when the answer arrives,
+      // after the route below is selected; none on a server with no course.
+      course: () =>
+        Promise.resolve().then(() =>
+          autoAdvance
+            ? {
+                autoAdvance,
+                activeRoute: selected?.values[0]?.value ?? null,
+                nextPoint: selected?.values[1]?.value ?? null,
+                previousPoint: null
+              }
+            : null
+        )
+    })
+    started.deltaCallback({
+      updates: [
+        { values: [{ path: 'navigation.course.arrivalCircle', value: 50 }] }
+      ]
+    })
+    const select = async (id: string | null, index = 0) => {
+      const delta = courseDelta(id, index)
+      selected = delta.updates[0]
+      started.deltaCallback(delta)
+      await settle()
+    }
+    await select(opts.route ?? 'r1', pointIndex)
+    // Moves to `distance` metres from the next point, if given.
+    const position = (distance?: number) => {
+      if (distance !== undefined) {
+        calcs.gc.distance = distance
+      }
+      started.deltaCallback(positionDelta(10, 20))
+      return settle()
+    }
+    // Waypoints fetched from now on never arrive.
+    const hold = () => {
+      held = true
+    }
+    // Sets the mode through the Course API, which sends it as a delta.
+    const setAutoAdvance = (mode: string) => {
+      started.deltaCallback({
+        updates: [
+          { values: [{ path: 'navigation.course.autoAdvance', value: mode }] }
+        ]
+      })
+    }
+    return { ...started, position, select, hold, setAutoAdvance }
+  }
+
+  it('moves on from an intermediate point once, without notifications', async () => {
+    const { server, position, stop } = await follow(0)
+    await position()
+    await position()
+
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: HREF, pointIndex: 1, reverse: false }]
+    ])
+    expect(raisedNotifications(server)).to.deep.equal([])
+    stop()
+  })
+
+  it('stays at the last point and notifies the arrival', async () => {
+    const { server, position, stop } = await follow(2)
+    await position()
+
+    expect(server.activateRoute.called).to.equal(false)
+    expect(raisedNotifications(server)).to.have.members([
+      ARRIVAL,
+      PERPENDICULAR
+    ])
+    stop()
+  })
+
+  it('leaves the route alone and notifies when switched off', async () => {
+    const { server, position, stop } = await follow(0, {
+      autoAdvance: 'off'
+    })
+    await position()
+
+    expect(server.activateRoute.called).to.equal(false)
+    expect(raisedNotifications(server)).to.have.members([
+      ARRIVAL,
+      PERPENDICULAR
+    ])
+    stop()
+  })
+
+  it('waits for the arrival circle in arrivalCircle mode', async () => {
+    const { server, position, stop } = await follow(0, {
+      autoAdvance: 'arrivalCircle',
+      distance: 80
+    })
+    await position()
+
+    expect(server.activateRoute.called).to.equal(false)
+    stop()
+  })
+
+  it('moves on when the perpendicular is passed outside the circle', async () => {
+    const { server, position, stop } = await follow(0, { distance: 80 })
+    await position()
+
+    expect(server.activateRoute.calls.length).to.equal(1)
+    stop()
+  })
+
+  it('tries again on the next position after a failed advance', async () => {
+    let attempts = 0
+    const { server, position, stop } = await follow(0, {
+      activateRoute: () =>
+        ++attempts === 1
+          ? Promise.reject(new Error('route not found'))
+          : Promise.resolve()
+    })
+    await position()
+    await position()
+
+    expect(server.activateRoute.calls.length).to.equal(2)
+    stop()
+  })
+
+  it('moves on along a newly selected route before its waypoints load', async () => {
+    const { server, position, select, hold, stop } = await follow(0, {
+      distance: 80,
+      passedPerpendicular: false
+    })
+    hold()
+    await select('r2', 0)
+    await position(20)
+
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: HREF2, pointIndex: 1, reverse: false }]
+    ])
+    expect(raisedNotifications(server)).to.deep.equal([])
+    stop()
+  })
+
+  it('moves on along a new route that starts at the same point, without notifications', async () => {
+    const { server, position, select, hold, stop } = await follow(0, {
+      distance: 51,
+      passedPerpendicular: false
+    })
+    await position()
+    hold()
+    await select('r3', 0)
+    await position(49)
+
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: '/resources/routes/r3', pointIndex: 1, reverse: false }]
+    ])
+    expect(raisedNotifications(server)).to.deep.equal([])
+    stop()
+  })
+
+  it('notifies the arrival at the last point when its circle overlaps the previous one', async () => {
+    const { server, position, select, stop } = await follow(1, {
+      passedPerpendicular: false
+    })
+    await position()
+    await select('r1', 2)
+    await position()
+
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: HREF, pointIndex: 2, reverse: false }]
+    ])
+    expect(raisedNotifications(server)).to.deep.equal([ARRIVAL])
+    stop()
+  })
+
+  it('notifies the arrival at the last point when it repeats the previous one', async () => {
+    const { server, position, select, stop } = await follow(1, {
+      route: 'r4',
+      passedPerpendicular: false
+    })
+    await position()
+    await select('r4', 2)
+    await position()
+
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: '/resources/routes/r4', pointIndex: 2, reverse: false }]
+    ])
+    expect(raisedNotifications(server)).to.deep.equal([ARRIVAL])
+    stop()
+  })
+
+  it('moves on from an intermediate point repeating the previous one, without notifications', async () => {
+    const { server, position, select, hold, stop } = await follow(0, {
+      route: 'r5',
+      passedPerpendicular: false
+    })
+    await position()
+    hold()
+    await select('r5', 1)
+    await position()
+
+    expect(
+      server.activateRoute.calls.map(
+        (call: [{ pointIndex: number }]) => call[0].pointIndex
+      )
+    ).to.deep.equal([1, 2])
+    expect(raisedNotifications(server)).to.deep.equal([])
+    stop()
+  })
+
+  it('notifies the arrival at a waypoint chosen inside its circle after a route', async () => {
+    const { server, position, deltaCallback, stop } = await follow(2, {
+      passedPerpendicular: false
+    })
+    await position()
+    deltaCallback({
+      updates: [
+        {
+          values: [
+            { path: 'navigation.course.activeRoute', value: null },
+            {
+              path: 'navigation.course.nextPoint',
+              value: {
+                type: 'Location',
+                position: { longitude: 8, latitude: 65 }
+              }
+            }
+          ]
+        }
+      ]
+    })
+    await position()
+
+    expect(raisedNotifications(server)).to.deep.equal([ARRIVAL, ARRIVAL])
+    stop()
+  })
+
+  it('clears the arrival when the destination is cleared', async () => {
+    const { server, position, select, stop } = await follow(2, {
+      passedPerpendicular: false
+    })
+    await position()
+    await select(null)
+    await position()
+
+    expect(clearedNotifications(server)).to.include(ARRIVAL)
+    stop()
+  })
+
+  it('advances again from a point reached a second time', async () => {
+    const { server, position, select, stop } = await follow(0)
+    await position()
+    await select('r1', 1)
+    await select(null)
+    await select('r1', 0)
+    await position()
+
+    expect(server.activateRoute.calls.length).to.equal(2)
+    stop()
+  })
+
+  it('keeps a newer advance guarded when an older one fails late', async () => {
+    let failFirst: (error: Error) => void = () => undefined
+    const { server, position, select, stop } = await follow(0, {
+      activateRoute: (dest) =>
+        (dest as { href: string }).href === HREF
+          ? new Promise((_resolve, reject) => {
+              failFirst = reject
+            })
+          : new Promise(() => undefined)
+    })
+    await position()
+    await select('r2', 0)
+    await position()
+    failFirst(new Error('route not found'))
+    await settle()
+    await position()
+
+    expect(
+      server.activateRoute.calls.map((call: [{ href: string }]) => call[0].href)
+    ).to.deep.equal([HREF, HREF2])
+    stop()
+  })
+
+  it('follows the mode set through the Course API', async () => {
+    const { server, position, setAutoAdvance, stop } = await follow(0, {
+      autoAdvance: 'off'
+    })
+    await position(60)
+    setAutoAdvance('either')
+    await position(60)
+    await position()
+
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: HREF, pointIndex: 1, reverse: false }]
+    ])
+    stop()
+  })
+
+  it('reads the mode once at start, not with each position', async () => {
+    const { server, position, stop } = await follow(0, {
+      autoAdvance: 'off'
+    })
+    const reads = server.getCourse.calls.length
+    await position(60)
+    await position(60)
+
+    expect(server.getCourse.calls.length).to.equal(reads)
+    expect(server.activateRoute.called).to.equal(false)
+    stop()
+  })
+
+  it('keeps the route and its next point together through the subscription', async function () {
+    this.timeout(20000)
+    const SELF_ID = 'self-uuid'
+    const bundle = new StreamBundle(SELF_ID)
+    const manager = new SubscriptionManager({
+      streambundle: bundle,
+      selfContext: `vessels.${SELF_ID}`,
+      deltaCache: {
+        getMatchingContexts: () => [],
+        getCachedDeltasForContexts: () => []
+      },
+      signalk: { root: {} }
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)
+    const push = (delta: ReturnType<typeof courseDelta>) =>
+      bundle.pushDelta({
+        context: `vessels.${SELF_ID}` as Context,
+        updates: delta.updates.map((u) => ({
+          $source: 'test.1',
+          timestamp: new Date().toISOString(),
+          ...u
+        }))
+      } as Delta)
+    const wait = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms))
+    const r2Start = ROUTES['r2']![0]!
+    const { server, stop } = startPluginCapturingDelta({
+      subscriptionmanager: manager,
+      getResource: (_type, id) =>
+        Promise.resolve({
+          feature: { geometry: { coordinates: ROUTES[id] } }
+        }),
+      // The vessel is at r2's first point, far from r1's.
+      calcsImpl: (src) => {
+        const next = (
+          src['navigation.course.nextPoint'] as {
+            position: { longitude: number }
+          } | null
+        )?.position
+        const atR2 = next?.longitude === r2Start[0]
+        return {
+          gc: { distance: atR2 ? 20 : 5000 },
+          rl: {},
+          passedPerpendicular: false
+        } as CourseData
+      }
+    })
+    // With a period, each path has a 500 ms buffer of its own, flushed 500 ms
+    // after the value that found it idle. A next point sent alone at 1500 ms
+    // (as a course update sends it) starts the next point's buffer, so the
+    // route switch at 1700 ms reaches the plugin as r2's next point at
+    // 2000 ms and as r2 only at 2200 ms; the position sent at 1600 ms is
+    // delivered in between, at 2100 ms.
+    const t0 = Date.now()
+    const at = (ms: number) => wait(Math.max(0, t0 + ms - Date.now()))
+    push({
+      updates: [
+        { values: [{ path: 'navigation.course.arrivalCircle', value: 50 }] }
+      ]
+    } as unknown as ReturnType<typeof courseDelta>)
+    push(courseDelta('r1', 0))
+    await at(1500)
+    push({
+      updates: [{ values: [courseDelta('r1', 0).updates[0]!.values[1]!] }]
+    })
+    await at(1600)
+    push(positionDelta(10, 20) as unknown as ReturnType<typeof courseDelta>)
+    await at(1700)
+    push(courseDelta('r2', 0))
+    await at(2700)
+    push(positionDelta(10, 20) as unknown as ReturnType<typeof courseDelta>)
+    await at(3400)
+
+    expect(server.activateRoute.calls).to.deep.equal([
+      [{ href: HREF2, pointIndex: 1, reverse: false }]
+    ])
+    stop()
+  })
+
+  it('keeps a mode sent while the start read is pending', async () => {
+    const answers: Array<(course: unknown) => void> = []
+    const { server, deltaCallback, stop } = startPluginCapturingDelta({
+      getResource: () =>
+        Promise.resolve({
+          feature: { geometry: { coordinates: ROUTES['r1'] } }
+        }),
+      calcsReturn: {
+        gc: { distance: 20 },
+        rl: {},
+        passedPerpendicular: true
+      } as CourseData,
+      course: () =>
+        new Promise((resolve) => {
+          answers.push(resolve)
+        })
+    })
+    deltaCallback({
+      updates: [
+        { values: [{ path: 'navigation.course.autoAdvance', value: 'off' }] }
+      ]
+    })
+    for (const answer of answers) {
+      answer({ autoAdvance: 'either', activeRoute: null, nextPoint: null })
+    }
+    await settle()
+    deltaCallback({
+      updates: [
+        { values: [{ path: 'navigation.course.arrivalCircle', value: 50 }] }
+      ]
+    })
+    deltaCallback(courseDelta('r1', 0))
+    await settle()
+    deltaCallback(positionDelta(10, 20))
+    await settle()
+
+    expect(server.activateRoute.called).to.equal(false)
+    stop()
   })
 })

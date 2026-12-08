@@ -12,7 +12,8 @@ import {
   ALARM_STATE,
   ALARM_METHOD,
   PathValue,
-  ActiveRoute
+  ActiveRoute,
+  AutoAdvance
 } from '@signalk/server-api'
 import { Application, Request, Response } from 'express'
 import { NotificationMgr, Watcher, WatchEvent } from './alarms'
@@ -33,6 +34,15 @@ interface CourseAppConfig {
     method: CalcMethodType
   }
 }
+
+const AUTO_ADVANCE_MODES: ReadonlySet<unknown> = new Set<AutoAdvance>([
+  'off',
+  'arrivalCircle',
+  'perpendicular',
+  'either'
+])
+// The Course API's default, used until it has been read.
+const DEFAULT_AUTO_ADVANCE: AutoAdvance = 'either'
 
 type CalcMethodType = 'GreatCircle' | 'Rhumbline'
 
@@ -128,11 +138,14 @@ const SRC_PATHS = [
   'navigation.course.nextPoint',
   'navigation.course.previousPoint',
   'navigation.course.activeRoute',
+  'navigation.course.autoAdvance',
   'resources.routes.*'
 ]
 
 const PATH_POSITION = 'navigation.position'
 const PATH_ACTIVE_ROUTE = 'navigation.course.activeRoute'
+const PATH_AUTO_ADVANCE = 'navigation.course.autoAdvance'
+const COURSE_PATH_PREFIX = 'navigation.course.'
 const PATH_RESOURCES_ROUTE_PREFIX = 'resources.route'
 
 module.exports = (server: CourseComputerApp): Plugin => {
@@ -163,6 +176,23 @@ module.exports = (server: CourseComputerApp): Plugin => {
   let activeDest = false
 
   let metaSent = false
+
+  // The route point last advanced from, so the ticks before the course
+  // catches up with the advance do not advance again. Each attempt has its
+  // own identity, so a late failure clears only the guard it set.
+  let advancedFrom: { from: string; attempt: symbol } | undefined
+
+  // The active route as the course announced it. The Course API publishes
+  // it in the same delta as the next point, so the two always agree; the
+  // stored route lags them while its waypoints are fetched.
+  let courseRoute: ActiveRoute | null = null
+
+  // The destination the arrival watchers last measured against.
+  let watchedDestination: string | undefined
+
+  // When the route moves on, as set through the Course API.
+  let autoAdvance: AutoAdvance = DEFAULT_AUTO_ADVANCE
+  let autoAdvanceDeltas = 0
 
   // ******** REQUIRED PLUGIN DEFINITION *******
   const plugin: Plugin = {
@@ -211,8 +241,13 @@ module.exports = (server: CourseComputerApp): Plugin => {
       // previous run's latched state or a stale cached calculation.
       activeDest = false
       metaSent = false
+      advancedFrom = undefined
+      courseRoute = null
+      watchedDestination = undefined
+      autoAdvance = DEFAULT_AUTO_ADVANCE
       resetCaches()
 
+      readAutoAdvance()
       initSubscriptions(SRC_PATHS)
       // setup routes
       initEndpoints()
@@ -245,12 +280,17 @@ module.exports = (server: CourseComputerApp): Plugin => {
     server.debug('Initialising Stream Subscriptions....')
     getPaths(skPaths)
 
+    // The course paths arrive unbuffered: a period buffers each path on
+    // its own timer, which would let a position be measured against one
+    // route's next point while the active route still names another. The
+    // Course API sends them together, so they are delivered together.
     const subscription: SubscribeMessage = {
       context: 'vessels.self' as Context,
-      subscribe: skPaths.map((p) => ({
-        path: p,
-        period: 500
-      })) as SubscriptionOptions[]
+      subscribe: skPaths.map((p) =>
+        p.startsWith(COURSE_PATH_PREFIX)
+          ? { path: p }
+          : { path: p, period: 500 }
+      ) as SubscriptionOptions[]
     }
 
     watchArrival.register((event: WatchEvent) => {
@@ -291,6 +331,8 @@ module.exports = (server: CourseComputerApp): Plugin => {
               }
               srcPaths[p] = v.value
               calc()
+            } else if (p === PATH_AUTO_ADVANCE) {
+              setAutoAdvance(v.value)
             } else if (p === PATH_ACTIVE_ROUTE) {
               handleActiveRoute(v.value ? { ...v.value } : null).catch(() => {
                 if (server.debug.enabled) {
@@ -354,6 +396,7 @@ module.exports = (server: CourseComputerApp): Plugin => {
         srcPaths['navigation.course.nextPoint'] = ci.nextPoint
         srcPaths['navigation.course.previousPoint'] = ci.previousPoint
         srcPaths['activeRoute'] = ci.activeRoute
+        courseRoute = ci.activeRoute ? { ...ci.activeRoute } : null
         if (ci.activeRoute) {
           // split('/').slice(-1)[0] is structurally always defined on a
           // non-empty string, but `noUncheckedIndexedAccess` types it as
@@ -414,6 +457,13 @@ module.exports = (server: CourseComputerApp): Plugin => {
   const handleActiveRoute = async (value: any) => {
     if (server.debug.enabled) {
       server.debug(`*** handleActiveRoute *** ${JSON.stringify(value)}`)
+    }
+
+    // Once the course has moved on (or was cleared), the point advanced from
+    // may be reached again later, e.g. when the route is restarted.
+    courseRoute = value
+    if (advancedFrom && advancedFrom.from !== routePointKey(courseRoute)) {
+      advancedFrom = undefined
     }
 
     if (!value || typeof value?.href !== 'string') {
@@ -496,8 +546,10 @@ module.exports = (server: CourseComputerApp): Plugin => {
         ? -1
         : arrivalCircleRange
 
+    rearmOnNewDestination()
     watchArrival.value = result.gc?.distance ?? -1
     watchPassedDest.value = result.passedPerpendicular ? 1 : 0
+    advanceOnArrival(result)
     courseCalcs = result
     server.handleMessage(
       plugin.id,
@@ -663,7 +715,7 @@ module.exports = (server: CourseComputerApp): Plugin => {
       : [ALARM_METHOD.visual]
 
     if (event.type === 'enter') {
-      if (srcPaths['navigation.position']) {
+      if (srcPaths['navigation.position'] && !advancesFromNextPoint()) {
         emitNotification(
           new NotificationMgr(
             'navigation.course.arrivalCircleEntered',
@@ -697,7 +749,7 @@ module.exports = (server: CourseComputerApp): Plugin => {
       ? [ALARM_METHOD.sound, ALARM_METHOD.visual]
       : [ALARM_METHOD.visual]
     if (event.type === 'enter') {
-      if (srcPaths['navigation.position']) {
+      if (srcPaths['navigation.position'] && !advancesFromNextPoint()) {
         emitNotification(
           new NotificationMgr(
             'navigation.course.perpendicularPassed',
@@ -715,6 +767,125 @@ module.exports = (server: CourseComputerApp): Plugin => {
         new NotificationMgr('navigation.course.perpendicularPassed', null)
       )
     }
+  }
+
+  // A new destination starts outside its arrival zones, so a vessel already
+  // inside the next point's circle when it becomes the destination is told.
+  // The route point is part of the destination, as a route may hold
+  // consecutive points at the same position.
+  const rearmOnNewDestination = () => {
+    const next = (
+      srcPaths['navigation.course.nextPoint'] as
+        | { position?: { latitude: number; longitude: number } }
+        | null
+        | undefined
+    )?.position
+    const destination = next
+      ? `${routePointKey(courseRoute) ?? ''}|${next.longitude},${next.latitude}`
+      : undefined
+    if (destination !== watchedDestination) {
+      watchedDestination = destination
+      watchArrival.reset()
+      watchPassedDest.reset()
+    }
+  }
+
+  // ********* Route advance *****************
+
+  const setAutoAdvance = (mode: unknown) => {
+    autoAdvanceDeltas++
+    if (AUTO_ADVANCE_MODES.has(mode)) {
+      autoAdvance = mode as AutoAdvance
+    }
+  }
+
+  // The Course API sends the setting as a delta only when it changes, so
+  // the current one is read at start. A delta that arrives while the read
+  // is pending is newer and stands.
+  const readAutoAdvance = () => {
+    const deltasBefore = autoAdvanceDeltas
+    server
+      .getCourse()
+      .then((course) => {
+        const mode: unknown = course?.autoAdvance
+        if (
+          deltasBefore === autoAdvanceDeltas &&
+          AUTO_ADVANCE_MODES.has(mode)
+        ) {
+          autoAdvance = mode as AutoAdvance
+        }
+      })
+      .catch((error: Error) => {
+        server.debug(`Reading autoAdvance failed: ${error.message}`)
+      })
+  }
+
+  const routePointKey = (
+    route: ActiveRoute | null | undefined
+  ): string | undefined =>
+    route ? `${route.href}|${route.reverse}|${route.pointIndex}` : undefined
+
+  const followedRoute = (): ActiveRoute | undefined =>
+    typeof courseRoute?.href === 'string' &&
+    typeof courseRoute.pointIndex === 'number' &&
+    typeof courseRoute.pointTotal === 'number'
+      ? courseRoute
+      : undefined
+
+  const advancesFromNextPoint = (): boolean => {
+    const route = followedRoute()
+    const mode = autoAdvance
+    return (
+      route !== undefined &&
+      route.pointIndex + 1 < route.pointTotal &&
+      mode !== 'off' &&
+      !(mode === 'arrivalCircle' && watchArrival.rangeMax <= 0)
+    )
+  }
+
+  const hasArrived = (result: CourseData): boolean => {
+    const distance = result.gc?.distance
+    const inCircle =
+      typeof distance === 'number' &&
+      distance >= 0 &&
+      watchArrival.rangeMax > 0 &&
+      distance <= watchArrival.rangeMax
+    switch (autoAdvance) {
+      case 'arrivalCircle':
+        return inCircle
+      case 'perpendicular':
+        return result.passedPerpendicular
+      case 'either':
+        return inCircle || result.passedPerpendicular
+      default:
+        return false
+    }
+  }
+
+  const advanceOnArrival = (result: CourseData) => {
+    const route = followedRoute()
+    if (!route || !advancesFromNextPoint() || !hasArrived(result)) {
+      return
+    }
+    const from = routePointKey(route) as string
+    if (advancedFrom?.from === from) {
+      return
+    }
+    const attempt = Symbol(from)
+    advancedFrom = { from, attempt }
+    server
+      .activateRoute({
+        href: route.href,
+        pointIndex: route.pointIndex + 1,
+        reverse: route.reverse
+      })
+      .catch((error: Error) => {
+        // Cleared so the next position update tries again.
+        if (advancedFrom?.attempt === attempt) {
+          advancedFrom = undefined
+        }
+        server.debug(`Route advance failed: ${error.message}`)
+      })
   }
 
   // send notification delta message
