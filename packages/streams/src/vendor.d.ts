@@ -18,20 +18,6 @@ declare module 'reconnect-core' {
   export = reconnect
 }
 
-declare module 'file-timestamp-stream' {
-  import { Writable } from 'stream'
-  interface FileTimestampStreamOptions {
-    path: string
-    flags?: string
-  }
-  class FileTimestampStream extends Writable {
-    constructor(options: FileTimestampStreamOptions)
-    currentFilename: string
-    newFilename(): string
-  }
-  export = FileTimestampStream
-}
-
 declare module 'any-shell-escape' {
   function shellescape(args: string | string[]): string
   export = shellescape

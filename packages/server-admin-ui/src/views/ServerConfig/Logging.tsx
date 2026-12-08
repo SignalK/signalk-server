@@ -39,15 +39,17 @@ const Logging: React.FC = () => {
 
   const logfilesToRows = useCallback((logfiles: string[]) => {
     // skserver-raw_2017-03-04T14.log
+    // skserver-raw_2017-03-04T14.log.gz
     // 012345678901234567890123456789012
     const datesWithHours = logfiles.reduce<Record<string, string[]>>(
       (acc, logfile) => {
         const date = logfile.substr(13, 10)
-        const hour = logfile.substr(24, 2)
         if (!acc[date]) {
           acc[date] = []
         }
-        acc[date].push(hour)
+        // The server hands out the names it holds: a rotated log is an
+        // archive with a .gz suffix, and it keeps the name it was given.
+        acc[date].push(logfile)
         return acc
       },
       {}
@@ -57,12 +59,14 @@ const Logging: React.FC = () => {
       return (
         <ListGroup.Item key={date}>
           {date}
-          {datesWithHours[date].map((hour) => (
-            <span key={`${date}-${hour}`}>
+          {datesWithHours[date].map((logfile) => (
+            <span key={logfile}>
               <a
-                href={`${window.serverRoutesPrefix}/logfiles/skserver-raw_${date}T${hour}.log`}
+                href={`${window.serverRoutesPrefix}/logfiles/${encodeURIComponent(
+                  logfile
+                )}`}
               >
-                <Button className="m-2">{hour}</Button>
+                <Button className="m-2">{logfile.substr(24, 2)}</Button>
               </a>
             </span>
           ))}
