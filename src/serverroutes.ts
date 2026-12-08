@@ -86,6 +86,7 @@ import { Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import {
   HullTypeSchema,
+  MmsiSchema,
   SignalKUuidSchema,
   type HullType
 } from '@signalk/server-api/typebox'
@@ -1475,9 +1476,7 @@ module.exports = function (
       !isUndefined(vessel.mmsi) &&
       vessel.mmsi !== null &&
       vessel.mmsi !== '' &&
-      (typeof vessel.mmsi !== 'string' ||
-        vessel.mmsi.length !== 9 ||
-        !/^[0-9]{9}$/.test(vessel.mmsi))
+      (typeof vessel.mmsi !== 'string' || !Value.Check(MmsiSchema, vessel.mmsi))
     ) {
       res.status(400).type('text/plain').send('MMSI must be nine digits')
       return
