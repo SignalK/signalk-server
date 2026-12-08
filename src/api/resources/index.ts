@@ -7,6 +7,7 @@ import {
   isSignalKResourceType,
   Path,
   ResourceProvider,
+  ResourceProviderError,
   ResourceProviderMethods,
   SignalKResourceType,
   SKVersion
@@ -33,6 +34,27 @@ const sendInvalidId = (res: Response, resId: string) =>
     statusCode: 400,
     message: `Invalid resource id provided (${resId})`
   })
+
+/** Answers a write the provider refused, reading the error as a
+ * {@link ResourceProviderError} whatever the provider threw: its message tells
+ * the client why, and a 4xx/5xx `statusCode` picks the response status. */
+const sendWriteRejected = (res: Response, err: unknown, failure: string) => {
+  const { message, statusCode } = (err ?? {}) as Partial<ResourceProviderError>
+  const status =
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 400 &&
+    statusCode < 600
+      ? statusCode
+      : 400
+  const reason =
+    typeof message === 'string' ? message : typeof err === 'string' ? err : ''
+  res.status(status).json({
+    state: 'FAILED',
+    statusCode: status,
+    message: reason ? `${failure}: ${reason}` : `${failure}!`
+  })
+}
 
 /** Providers signal an absent resource by rejecting getResource with an
  * error whose code is 'ENOENT' (Node's not-found convention); anything else
@@ -909,12 +931,12 @@ export class ResourcesApi {
             statusCode: 201,
             id
           })
-        } catch (_err) {
-          res.status(400).json({
-            state: 'FAILED',
-            statusCode: 400,
-            message: `Error saving ${req.params.resourceType} resource (${id})!`
-          })
+        } catch (err) {
+          sendWriteRejected(
+            res,
+            err,
+            `Error saving ${req.params.resourceType} resource (${id})`
+          )
         }
       }
     )
@@ -1017,12 +1039,12 @@ export class ResourcesApi {
             statusCode: 200,
             message: req.params.resourceId
           })
-        } catch (_err) {
-          res.status(404).json({
-            state: 'FAILED',
-            statusCode: 404,
-            message: `Error saving ${req.params.resourceType} resource (${req.params.resourceId})!`
-          })
+        } catch (err) {
+          sendWriteRejected(
+            res,
+            err,
+            `Error saving ${req.params.resourceType} resource (${req.params.resourceId})`
+          )
         }
       }
     )
@@ -1085,12 +1107,12 @@ export class ResourcesApi {
             statusCode: 200,
             message: req.params.resourceId
           })
-        } catch (_err) {
-          res.status(400).json({
-            state: 'FAILED',
-            statusCode: 400,
-            message: `Error deleting resource (${req.params.resourceId})!`
-          })
+        } catch (err) {
+          sendWriteRejected(
+            res,
+            err,
+            `Error deleting resource (${req.params.resourceId})`
+          )
         }
       }
     )

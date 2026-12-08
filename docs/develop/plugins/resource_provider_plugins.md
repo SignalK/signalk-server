@@ -129,6 +129,24 @@ A Resource Provider plugin must implement ALL methods in {@link @signalk/server-
 
 Each method should return a **Promise** on success and `throw` on error, if a request is not serviced or is not implemented.
 
+To refuse a write, `setResource` and `deleteResource` throw a {@link @signalk/server-api!ResourceProviderError | `ResourceProviderError`}. Its `message` is returned to the client, so say why the request was refused. The response status is the error's `statusCode` when it is a whole number from `400` to `599`, otherwise `400`.
+
+```javascript
+const { ResourceProviderError } = require('@signalk/server-api')
+
+setResource: (id, value) => {
+  if (!value.name) {
+    throw new ResourceProviderError('name is required')
+  }
+  if (isLocked(id)) {
+    throw new ResourceProviderError(`${id} is locked`, 409)
+  }
+  // ...
+}
+```
+
+Constructing a `ResourceProviderError` needs `@signalk/server-api` as a runtime dependency of the plugin. Any other error is read the same way: its `message` is returned, and its `statusCode` is used under the same rule.
+
 _Example:_
 
 ```javascript
