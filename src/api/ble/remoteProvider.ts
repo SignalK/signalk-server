@@ -223,7 +223,7 @@ interface GatewaySnapshot {
 // RemoteGATTSession — one per connected ESP32
 // ---------------------------------------------------------------------------
 
-class RemoteGATTSession {
+export class RemoteGATTSession {
   readonly gatewayId: string
   readonly ws: WebSocket
   ipAddress: string | null = null
@@ -301,6 +301,10 @@ class RemoteGATTSession {
         const session = this.sessions.get(sessionId)
         if (!session) return
         session.connected = false
+        // Released before the callbacks run, so a handle.close() from one
+        // finds the session gone and does not release the slot again
+        this.sessions.delete(sessionId)
+        this.activeSlots = Math.max(0, this.activeSlots - 1)
         for (const cb of session.disconnectCallbacks) {
           try {
             cb()
@@ -308,8 +312,6 @@ class RemoteGATTSession {
             /* ignore */
           }
         }
-        this.sessions.delete(sessionId)
-        this.activeSlots = Math.max(0, this.activeSlots - 1)
         debug.enabled &&
           debug(
             `[${this.gatewayId}] session ${sessionId} disconnected: ${msg.reason}`
@@ -320,6 +322,8 @@ class RemoteGATTSession {
         const session = this.sessions.get(sessionId)
         if (!session) return
         session.connected = false
+        this.sessions.delete(sessionId)
+        this.activeSlots = Math.max(0, this.activeSlots - 1)
         for (const cb of session.disconnectCallbacks) {
           try {
             cb()
@@ -327,8 +331,6 @@ class RemoteGATTSession {
             /* ignore */
           }
         }
-        this.sessions.delete(sessionId)
-        this.activeSlots = Math.max(0, this.activeSlots - 1)
         debug.enabled &&
           debug(`[${this.gatewayId}] session ${sessionId} error: ${msg.error}`)
         break

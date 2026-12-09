@@ -6,6 +6,7 @@ import {
 } from '@signalk/server-api'
 import { BLEApi } from '../src/api/ble'
 import { GATTFailoverSubscription } from '../src/api/ble/gattFailover'
+import { RemoteGATTSession } from '../src/api/ble/remoteProvider'
 
 /**
  * A GATT subscription stays with its device when the provider holding it
@@ -14,6 +15,7 @@ import { GATTFailoverSubscription } from '../src/api/ble/gattFailover'
  */
 
 const MAC = 'AA:BB:CC:DD:EE:FF'
+const OTHER_MAC = '11:22:33:44:55:66'
 const PLUGIN_ID = 'consumer-plugin'
 const GATEWAY_ID = 'ble:gateway:test'
 const LOCAL_ID = '_localBLE:hci0'
@@ -309,6 +311,7 @@ describe('GATTFailoverSubscription', () => {
   const makeSubscription = (failover = true) => {
     const opened: { providerId: string; session: FakeSession }[] = []
     let available = [...providers]
+    let closeDone: Promise<void> | undefined
     const subscription = new GATTFailoverSubscription({
       mac: MAC,
       failover,
@@ -316,7 +319,7 @@ describe('GATTFailoverSubscription', () => {
       open: async (excluding) => {
         const providerId = available.find((p) => p !== excluding)
         if (!providerId) return undefined
-        const session = fakeSession()
+        const session = fakeSession(true, closeDone)
         opened.push({ providerId, session })
         return { providerId, session: session.handle }
       },
@@ -332,6 +335,9 @@ describe('GATTFailoverSubscription', () => {
       opened,
       setAvailable: (list: string[]) => {
         available = list
+      },
+      setCloseDone: (done: Promise<void>) => {
+        closeDone = done
       }
     }
   }
@@ -378,6 +384,30 @@ describe('GATTFailoverSubscription', () => {
     await subscription.close()
   })
 
+  it('waits for the lost session to close across retries', async () => {
+    const { subscription, opened, setAvailable, setCloseDone } =
+      makeSubscription()
+    let closed: () => void = () => undefined
+    setCloseDone(
+      new Promise((resolve) => {
+        closed = resolve
+      })
+    )
+    await subscription.start()
+    setAvailable([])
+
+    subscription.providerLost(true)
+    await tick(SHORT_MS * 2)
+    setAvailable(['far'])
+    await tick(SHORT_MS * 3)
+    expect(opened).to.have.length(1)
+
+    closed()
+    await tick(SHORT_MS * 3)
+    expect(subscription.providerId).to.equal('far')
+    await subscription.close()
+  })
+
   it('does not move when failover is disabled', async () => {
     const { subscription, opened } = makeSubscription(false)
     await subscription.start()
@@ -388,5 +418,37 @@ describe('GATTFailoverSubscription', () => {
     expect(opened).to.have.length(1)
     expect(subscription.providerId).to.equal('near')
     await subscription.close()
+  })
+})
+
+describe('Remote gateway GATT slots', () => {
+  const OPEN = 1
+
+  it('releases a slot once when a disconnect callback closes the handle', async () => {
+    const ws = { readyState: OPEN, send: () => undefined }
+    const gateway = new RemoteGATTSession(
+      'test',
+      ws as unknown as ConstructorParameters<typeof RemoteGATTSession>[1]
+    )
+    const first = await gateway.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    await gateway.subscribeGATT(
+      { mac: OTHER_MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    first.onDisconnect(() => {
+      void first.close()
+    })
+
+    gateway.handleMessage({
+      type: 'gatt_disconnected',
+      session_id: 's1',
+      reason: 'link lost'
+    } as Parameters<typeof gateway.handleMessage>[0])
+    await tick()
+
+    expect(gateway.activeSlots).to.equal(1)
   })
 })

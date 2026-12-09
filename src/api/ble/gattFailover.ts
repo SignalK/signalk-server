@@ -63,6 +63,9 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
   private nextSessionId = 1
   private closed = false
   private moving = false
+  // A lost provider's session that is still closing; every attempt to move
+  // waits for it, as the device may take one connection at a time
+  private closingLostSession: Promise<void> | undefined
   private failoverTimer: ReturnType<typeof setTimeout> | undefined
   private readonly connectCallbacks: (() => void)[] = []
   private readonly disconnectCallbacks: (() => void)[] = []
@@ -124,11 +127,18 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     const lostProviderId = this.currentProviderId
     this.session = undefined
     this.currentSessionId = 0
-    let closing: Promise<void> | undefined
     if (session) {
       const wasConnected = session.connected
       session._fireDisconnect?.()
-      if (closeSession) closing = session.close().catch(() => undefined)
+      if (closeSession) {
+        const closing = session.close().catch(() => undefined)
+        this.closingLostSession = closing
+        void closing.then(() => {
+          if (this.closingLostSession === closing) {
+            this.closingLostSession = undefined
+          }
+        })
+      }
       if (wasConnected) this.fire(this.disconnectCallbacks)
     }
     if (!this.options.failover) {
@@ -138,7 +148,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     this.clearFailoverTimer()
     // A provider may still report free slots while it is being torn down,
     // so the first attempt leaves it out; later retries may take it again
-    void this.moveToAnotherProvider(lostProviderId, closing)
+    void this.moveToAnotherProvider(lostProviderId)
   }
 
   private requireSession(): ProviderGATTSession {
@@ -208,10 +218,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     }
   }
 
-  private async moveToAnotherProvider(
-    lostProviderId?: string,
-    closingLostSession?: Promise<void>
-  ): Promise<void> {
+  private async moveToAnotherProvider(lostProviderId?: string): Promise<void> {
     if (this.closed || this.moving) return
     if (this.session?.connected) return
     const retryMs = this.options.retryMs ?? FAILOVER_RETRY_MS
@@ -232,7 +239,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
         this.currentSessionId = 0
         await old.close().catch(() => undefined)
       }
-      await closingLostSession
+      await this.closingLostSession
       if (this.closed) return
       const opened = await this.openSession(excluding)
       if (this.closed) {
