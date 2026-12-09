@@ -308,7 +308,6 @@ export default function Dashboard() {
 
           <div ref={clientsRef}>
             <WebSocketClients
-              clientCount={wsClients}
               open={clientsOpen}
               onToggle={() => setClientsOpen((isOpen) => !isOpen)}
             />

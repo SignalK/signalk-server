@@ -35,6 +35,51 @@ function openStream(
   })
 }
 
+interface ClientsEvent {
+  type: string
+  data: WebSocketClient[]
+}
+
+function nextClientsEvent(
+  ws: WebSocket,
+  matches: (clients: WebSocketClient[]) => boolean
+) {
+  return new Promise<WebSocketClient[]>((resolve) => {
+    const onMessage = (raw: WebSocket.RawData) => {
+      const msg = JSON.parse(raw.toString()) as ClientsEvent
+      if (msg.type === 'WEBSOCKET_CLIENTS' && matches(msg.data)) {
+        ws.off('message', onMessage)
+        resolve(msg.data)
+      }
+    }
+    ws.on('message', onMessage)
+  })
+}
+
+// The server answers on a socket in order, so once the answer to a query
+// arrives, every frame written to that socket before it has arrived too.
+function roundTrip(ws: WebSocket) {
+  const requestId = `round-trip-${Date.now()}`
+  return new Promise<void>((resolve) => {
+    const onMessage = (raw: WebSocket.RawData) => {
+      if (
+        (JSON.parse(raw.toString()) as { requestId?: string }).requestId ===
+        requestId
+      ) {
+        ws.off('message', onMessage)
+        resolve()
+      }
+    }
+    ws.on('message', onMessage)
+    ws.send(JSON.stringify({ requestId, query: true }))
+  })
+}
+
+function listsAgent(userAgent: string) {
+  return (clients: WebSocketClient[]) =>
+    clients.some((c) => c.userAgent === userAgent)
+}
+
 describe('WebSocket clients', function () {
   describe('without security', function () {
     let url: string
@@ -87,6 +132,34 @@ describe('WebSocket clients', function () {
         ws.close()
       }
     })
+
+    it('pushes the list to server event clients on connect and disconnect', async function () {
+      const adminUi = await openStream(
+        url,
+        { 'User-Agent': 'Watching admin UI' },
+        'serverevents=all&subscribe=none'
+      )
+      try {
+        const connected = nextClientsEvent(
+          adminUi,
+          listsAgent('Comes and goes')
+        )
+        const ws = await openStream(url, { 'User-Agent': 'Comes and goes' })
+        const clients = await connected
+        expect(
+          clients.find((c) => c.userAgent === 'Watching admin UI')?.serverEvents
+        ).to.equal(true)
+
+        const gone = nextClientsEvent(
+          adminUi,
+          (list) => !listsAgent('Comes and goes')(list)
+        )
+        ws.close()
+        await gone
+      } finally {
+        adminUi.close()
+      }
+    })
   })
 
   describe('with security', function () {
@@ -123,6 +196,37 @@ describe('WebSocket clients', function () {
         expect(client?.principal).to.be.a('string')
       } finally {
         ws.close()
+      }
+    })
+
+    it('pushes the list to admins only', async function () {
+      const reader = await openStream(
+        url,
+        { Cookie: `JAUTHENTICATION=${readToken}` },
+        'serverevents=all&subscribe=none'
+      )
+      const admin = await openStream(
+        url,
+        { Cookie: `JAUTHENTICATION=${adminToken}` },
+        'serverevents=all&subscribe=none'
+      )
+      const readerEvents: string[] = []
+      reader.on('message', (raw) => {
+        readerEvents.push((JSON.parse(raw.toString()) as ClientsEvent).type)
+      })
+      try {
+        const pushed = nextClientsEvent(admin, listsAgent('Seen by admins'))
+        const ws = await openStream(url, {
+          Cookie: `JAUTHENTICATION=${readToken}`,
+          'User-Agent': 'Seen by admins'
+        })
+        await pushed
+        ws.close()
+        await roundTrip(reader)
+        expect(readerEvents).to.not.include('WEBSOCKET_CLIENTS')
+      } finally {
+        reader.close()
+        admin.close()
       }
     })
 
