@@ -316,6 +316,7 @@ describe('GATTFailoverSubscription', () => {
       mac: MAC,
       failover,
       hasProvider: (excluding) => available.some((p) => p !== excluding),
+      canReopenOn: (providerId) => available.includes(providerId),
       open: async (excluding) => {
         const providerId = available.find((p) => p !== excluding)
         if (!providerId) return undefined
@@ -381,6 +382,59 @@ describe('GATTFailoverSubscription', () => {
     expect(opened.length).to.be.greaterThan(1)
     expect(subscription.providerId).to.equal('near')
     expect(subscription.connected).to.equal(true)
+    await subscription.close()
+  })
+
+  it('opens a session again on its own provider while that one has no free slot', async () => {
+    const sessions: FakeSession[] = []
+    // One slot, taken by the open session
+    const full = () => sessions.some((s) => s.handle.connected || !s.closes())
+    const subscription = new GATTFailoverSubscription({
+      mac: MAC,
+      failover: true,
+      hasProvider: (excluding) => excluding !== 'only' && !full(),
+      canReopenOn: (providerId) => providerId === 'only',
+      open: async () => {
+        if (full()) return undefined
+        const session = fakeSession()
+        sessions.push(session)
+        return { providerId: 'only', session: session.handle }
+      },
+      accepts: () => true,
+      callback: () => undefined,
+      onProviderChange: () => undefined,
+      onClose: () => undefined,
+      failoverAfterMs: SHORT_MS,
+      retryMs: SHORT_MS
+    })
+    await subscription.start()
+
+    sessions[0].linkDown()
+    await tick(SHORT_MS * 3)
+
+    expect(sessions[0].closes()).to.equal(1)
+    expect(sessions.length).to.be.greaterThan(1)
+    expect(subscription.connected).to.equal(true)
+    await subscription.close()
+  })
+
+  it('rejects a read or write while it has no session', async () => {
+    const { subscription, opened, setAvailable } = makeSubscription()
+    await subscription.start()
+    setAvailable([])
+    subscription.providerLost(false)
+
+    const read = subscription.read(CHAR_UUID).then(
+      () => undefined,
+      (e: Error) => e
+    )
+    const write = subscription.write(CHAR_UUID, Buffer.from([1])).then(
+      () => undefined,
+      (e: Error) => e
+    )
+    expect((await read)?.message).to.match(/has no session/)
+    expect((await write)?.message).to.match(/has no session/)
+    expect(opened).to.have.length(1)
     await subscription.close()
   })
 

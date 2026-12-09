@@ -101,8 +101,8 @@ interface LocalGATTSession {
   removeDisconnectListener?: () => void
   // The connect step of the lifecycle while it runs
   connecting?: Promise<unknown>
-  // The disconnect that tears down a failed reconnect while it runs
-  cleaningUp?: Promise<unknown>
+  // A reconnect attempt while it runs, the cleanup after a failure included
+  reconnecting?: Promise<void>
 }
 
 // ---------------------------------------------------------------------------
@@ -648,7 +648,11 @@ export class LocalBLEProvider {
         const disconnecting = this.closeSession(session)
         this.sessions.delete(mac)
         await settleWithin(
-          Promise.all([disconnecting, session.connecting, session.cleaningUp]),
+          Promise.allSettled([
+            disconnecting,
+            session.connecting,
+            session.reconnecting
+          ]),
           CLOSE_SETTLE_TIMEOUT_MS
         )
       },
@@ -862,44 +866,49 @@ export class LocalBLEProvider {
         if (session.reconnectTimer) {
           clearTimeout(session.reconnectTimer)
         }
-        session.reconnectTimer = setTimeout(async () => {
+        session.reconnectTimer = setTimeout(() => {
           if (session.closed) return
-          debug.enabled &&
-            debug(`GATT reconnecting to ${mac} (attempt ${attempt})`)
-          try {
-            // executeGATTLifecycle fires connectCallbacks itself on success
-            await this.executeGATTLifecycle(session)
-          } catch (e: any) {
-            debug.enabled &&
-              debug(`GATT reconnect failed for ${mac}: ${e.message}`)
-            // A failed attempt may leave a partial connection behind
-            // (connected flag set, poll timers armed); tear it down so
-            // state does not accumulate across retries
-            session.connected = false
-            this.clearSessionTimers(session)
-            // Disconnecting a link that is still up is not a link loss to
-            // report, nor a reason for a second reconnect chain
-            session.removeDisconnectListener?.()
-            session.removeDisconnectListener = undefined
-            const cleaningUp = Promise.resolve()
-              .then(() => session.device?.disconnect?.())
-              .catch(() => undefined)
-            session.cleaningUp = cleaningUp
-            await cleaningUp
-            if (session.cleaningUp === cleaningUp) {
-              session.cleaningUp = undefined
+          const reconnecting = reconnect(attempt)
+          session.reconnecting = reconnecting
+          void reconnecting.finally(() => {
+            if (session.reconnecting === reconnecting) {
+              session.reconnecting = undefined
             }
-            if (!session.closed) {
-              const nextDelay = Math.min(
-                RECONNECT_BACKOFF_BASE_MS * Math.pow(2, attempt),
-                RECONNECT_BACKOFF_MAX_MS
-              )
-              debug.enabled &&
-                debug(`GATT retry ${mac} in ${nextDelay / 1000}s`)
-              attemptReconnect(attempt + 1)
-            }
-          }
+          })
         }, delay)
+      }
+      const reconnect = async (attempt: number): Promise<void> => {
+        debug.enabled &&
+          debug(`GATT reconnecting to ${mac} (attempt ${attempt})`)
+        try {
+          // executeGATTLifecycle fires connectCallbacks itself on success
+          await this.executeGATTLifecycle(session)
+        } catch (e: any) {
+          debug.enabled &&
+            debug(`GATT reconnect failed for ${mac}: ${e.message}`)
+          // A failed attempt may leave a partial connection behind
+          // (connected flag set, poll timers armed); tear it down so
+          // state does not accumulate across retries
+          session.connected = false
+          this.clearSessionTimers(session)
+          // Disconnecting a link that is still up is not a link loss to
+          // report, nor a reason for a second reconnect chain
+          session.removeDisconnectListener?.()
+          session.removeDisconnectListener = undefined
+          try {
+            await session.device?.disconnect?.()
+          } catch (_e) {
+            // ignore cleanup errors
+          }
+          if (!session.closed) {
+            const nextDelay = Math.min(
+              RECONNECT_BACKOFF_BASE_MS * Math.pow(2, attempt),
+              RECONNECT_BACKOFF_MAX_MS
+            )
+            debug.enabled && debug(`GATT retry ${mac} in ${nextDelay / 1000}s`)
+            attemptReconnect(attempt + 1)
+          }
+        }
       }
       attemptReconnect(1)
     }

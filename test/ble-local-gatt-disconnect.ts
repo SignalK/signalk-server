@@ -83,6 +83,8 @@ class FakeBus extends EventEmitter {
   servicesResolved = true
   // Leaves Disconnect calls unanswered, as a wedged bluetoothd would
   hangDisconnect = false
+  // Fails Connect calls once they are let through
+  failConnect = false
   // Leaves reads of a GATT service's UUID unanswered, for a bluetoothd that
   // wedges while node-ble enumerates the resolved services
   hangServiceRead = false
@@ -111,6 +113,7 @@ class FakeBus extends EventEmitter {
                 this.onConnect?.()
                 this.connectStarted?.()
                 await this.connectGate
+                if (this.failConnect) throw new Error('Connection refused')
               },
               // As BlueZ does, signals the change before replying to the call
               Disconnect: async () => {
@@ -555,6 +558,33 @@ describe('Local BLE provider GATT link loss', () => {
     const closing = handle.close().then(() => {
       closed = true
     })
+    await new Promise((resolve) => setTimeout(resolve, CLEANUP_POLL_MS))
+    expect(closed).to.equal(false)
+
+    release()
+    await closing
+  })
+
+  it('closes a session only once a reconnect whose Connect fails has cleaned up', async function () {
+    this.timeout(RECONNECT_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    const held = bus.holdConnect()
+    bus.loseLink()
+    await held.connecting
+
+    let closed = false
+    const closing = handle.close().then(() => {
+      closed = true
+    })
+    const release = bus.holdDisconnect()
+    bus.failConnect = true
+    held.release()
     await new Promise((resolve) => setTimeout(resolve, CLEANUP_POLL_MS))
     expect(closed).to.equal(false)
 

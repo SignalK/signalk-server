@@ -570,6 +570,11 @@ export class BLEApi implements IBLEApi {
         failover: descriptor.failover?.enabled !== false,
         hasProvider: (excluding) =>
           this.selectGATTProvider(mac, 'subscribe', excluding) !== undefined,
+        canReopenOn: (providerId) =>
+          this.bleProviders.get(providerId)?.methods.supportsGATT() === true &&
+          this.deviceTable
+            .get(mac)
+            ?.seenBy.some((s) => s.providerId === providerId) === true,
         open: async (excluding, onData) => {
           const providerId = this.selectGATTProvider(
             mac,

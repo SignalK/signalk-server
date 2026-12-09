@@ -30,6 +30,11 @@ export interface GATTFailoverOptions {
   /** Whether a provider other than `excluding` could take the device now */
   hasProvider: (excluding: string | undefined) => boolean
   /**
+   * Whether the session's own provider could take the device again once
+   * the session has given back its slot
+   */
+  canReopenOn: (providerId: string) => boolean
+  /**
    * Open a session on the best provider other than `excluding`, or resolve
    * undefined when none can take the device
    */
@@ -87,11 +92,15 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     return true
   }
 
-  read(charUuid: string): Promise<Buffer> {
+  async read(charUuid: string): Promise<Buffer> {
     return this.requireSession().read(charUuid)
   }
 
-  write(charUuid: string, data: Buffer, withResponse?: boolean): Promise<void> {
+  async write(
+    charUuid: string,
+    data: Buffer,
+    withResponse?: boolean
+  ): Promise<void> {
     return this.requireSession().write(charUuid, data, withResponse)
   }
 
@@ -227,7 +236,11 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     // session it reported disconnected
     let excluding = this.session ? this.currentProviderId : lostProviderId
     if (!this.options.hasProvider(excluding)) {
-      if (!this.session || !this.options.hasProvider(undefined)) {
+      if (
+        !this.session ||
+        !this.currentProviderId ||
+        !this.options.canReopenOn(this.currentProviderId)
+      ) {
         this.scheduleFailover(retryMs)
         return
       }
