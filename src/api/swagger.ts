@@ -70,8 +70,11 @@ export function mountSwaggerUi(app: IRouter & PluginManager, path: string) {
 
   // Swagger UI's package loads its whole browser bundle into the server
   // process, so it is loaded when the docs are first opened, not at startup.
-  const loadSwaggerUi = async (): Promise<RequestHandler> => {
-    const { default: swaggerUi } = await import('swagger-ui-express')
+  // require() rather than import(): a failed import() stays cached, so a load
+  // that failed, say on a transient EMFILE, could never be tried again.
+  const loadSwaggerUi = (): RequestHandler => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const swaggerUi: typeof import('swagger-ui-express') = require('swagger-ui-express')
     const router = express.Router()
     // Plugins add their APIs after startup, so the API list is set up again
     // on every request.
@@ -101,15 +104,16 @@ export function mountSwaggerUi(app: IRouter & PluginManager, path: string) {
     )
     return router
   }
-  let swaggerUiHandler: Promise<RequestHandler> | undefined
+  let swaggerUiHandler: RequestHandler | undefined
   app.use(path, (req: Request, res: Response, next: NextFunction) => {
-    // A load that failed, say on a transient EMFILE, is tried again on
-    // the next request rather than failing the docs until a restart.
-    swaggerUiHandler ??= loadSwaggerUi().catch((err) => {
-      swaggerUiHandler = undefined
-      throw err
-    })
-    swaggerUiHandler.then((handler) => handler(req, res, next), next)
+    try {
+      swaggerUiHandler ??= loadSwaggerUi()
+    } catch (err) {
+      // Nothing is cached, so the next request loads it again.
+      next(err)
+      return
+    }
+    swaggerUiHandler(req, res, next)
   })
 
   const apiDefinitionHandler = (req: Request, res: Response) => {
