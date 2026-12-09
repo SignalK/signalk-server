@@ -25,7 +25,7 @@ const SHORT_MS = 10
 
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
 
-const fakeSession = (connected = true) => {
+const fakeSession = (connected = true, closeDone?: Promise<void>) => {
   let closes = 0
   let isConnected = connected
   const connectCallbacks: (() => void)[] = []
@@ -36,6 +36,7 @@ const fakeSession = (connected = true) => {
     close: async () => {
       closes++
       isConnected = false
+      await closeDone
     },
     get connected() {
       return isConnected
@@ -65,6 +66,8 @@ type FakeSession = ReturnType<typeof fakeSession>
 
 const fakeProvider = (name: string) => {
   const sessions: FakeSession[] = []
+  let closeDone: Promise<void> | undefined
+  let opening: Promise<void> | undefined
   const notify: ((charUuid: string, data: Buffer) => void)[] = []
   let slots = 3
   let advertise: (adv: BLEAdvertisement) => void = () => undefined
@@ -82,7 +85,8 @@ const fakeProvider = (name: string) => {
       availableGATTSlots: () => slots,
       subscribeGATT: async (_descriptor, callback) => {
         notify.push(callback)
-        const session = fakeSession()
+        await opening
+        const session = fakeSession(true, closeDone)
         sessions.push(session)
         return session.handle
       }
@@ -94,6 +98,12 @@ const fakeProvider = (name: string) => {
     notify,
     setSlots: (n: number) => {
       slots = n
+    },
+    setCloseDone: (done: Promise<void>) => {
+      closeDone = done
+    },
+    setOpening: (done: Promise<void>) => {
+      opening = done
     },
     advertise: (providerId: string, rssi: number) =>
       advertise({
@@ -149,6 +159,94 @@ describe('BLE GATT subscription failover', () => {
     local.notify[0](CHAR_UUID, Buffer.from([3]))
     expect(received).to.deep.equal([1, 3])
     expect(await handle.read(CHAR_UUID)).to.deep.equal(Buffer.from([7]))
+  })
+
+  it('leaves out a gateway that still reports free slots while going offline', async () => {
+    const { api, gateway, local } = startApi()
+    await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      () => undefined
+    )
+
+    api.releaseGATTClaimsForProvider(GATEWAY_ID)
+    await tick()
+
+    expect(gateway.sessions).to.have.length(1)
+    expect(local.sessions).to.have.length(1)
+  })
+
+  it('opens the replacement only once the unregistered provider has closed its session', async () => {
+    const { api, gateway, local } = startApi()
+    let closed: () => void = () => undefined
+    gateway.setCloseDone(
+      new Promise((resolve) => {
+        closed = resolve
+      })
+    )
+    await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      () => undefined
+    )
+
+    api.unRegister(GATEWAY_ID)
+    await tick()
+    expect(local.sessions).to.have.length(0)
+
+    closed()
+    await tick()
+    expect(local.sessions).to.have.length(1)
+  })
+
+  it('opens no replacement when the plugin closes while the old session closes', async () => {
+    const { api, gateway, local } = startApi()
+    let closed: () => void = () => undefined
+    gateway.setCloseDone(
+      new Promise((resolve) => {
+        closed = resolve
+      })
+    )
+    const handle = await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      () => undefined
+    )
+
+    api.unRegister(GATEWAY_ID)
+    await handle.close()
+    closed()
+    await tick()
+
+    expect(local.sessions).to.have.length(0)
+    expect(api.getGATTClaims().size).to.equal(0)
+  })
+
+  it('drops a session whose provider unregisters while it opens', async () => {
+    const { api, gateway, local } = startApi()
+    const handle = await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      () => undefined
+    )
+    let opened: () => void = () => undefined
+    local.setOpening(
+      new Promise((resolve) => {
+        opened = resolve
+      })
+    )
+
+    gateway.setSlots(0)
+    api.releaseGATTClaimsForProvider(GATEWAY_ID)
+    await tick()
+    api.unRegister(LOCAL_ID)
+    opened()
+    await tick()
+
+    expect(local.sessions).to.have.length(1)
+    expect(local.sessions[0].closes()).to.equal(1)
+    expect(handle.connected).to.equal(false)
+    await handle.close()
   })
 
   it('moves to another provider when its provider unregisters', async () => {

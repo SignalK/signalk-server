@@ -577,9 +577,18 @@ export class BLEApi implements IBLEApi {
             excluding
           )
           if (!providerId) return undefined
-          const session = await this.bleProviders
-            .get(providerId)!
-            .methods.subscribeGATT(descriptor, onData)
+          const provider = this.bleProviders.get(providerId)!
+          const session = await provider.methods.subscribeGATT(
+            descriptor,
+            onData
+          )
+          // Its subscriptions were moved on while this one was opening
+          if (this.bleProviders.get(providerId) !== provider) {
+            await session.close().catch(() => undefined)
+            throw new Error(
+              `BLE provider ${providerId} unregistered while subscribing to ${mac}`
+            )
+          }
           return { providerId, session }
         },
         // Notifications can arrive while the session is still being set up or

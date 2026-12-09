@@ -121,12 +121,14 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
   providerLost(closeSession: boolean): void {
     if (this.closed) return
     const session = this.session
+    const lostProviderId = this.currentProviderId
     this.session = undefined
     this.currentSessionId = 0
+    let closing: Promise<void> | undefined
     if (session) {
       const wasConnected = session.connected
       session._fireDisconnect?.()
-      if (closeSession) session.close().catch(() => undefined)
+      if (closeSession) closing = session.close().catch(() => undefined)
       if (wasConnected) this.fire(this.disconnectCallbacks)
     }
     if (!this.options.failover) {
@@ -134,7 +136,9 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
       return
     }
     this.clearFailoverTimer()
-    void this.moveToAnotherProvider()
+    // A provider may still report free slots while it is being torn down,
+    // so the first attempt leaves it out; later retries may take it again
+    void this.moveToAnotherProvider(lostProviderId, closing)
   }
 
   private requireSession(): ProviderGATTSession {
@@ -204,13 +208,16 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     }
   }
 
-  private async moveToAnotherProvider(): Promise<void> {
+  private async moveToAnotherProvider(
+    lostProviderId?: string,
+    closingLostSession?: Promise<void>
+  ): Promise<void> {
     if (this.closed || this.moving) return
     if (this.session?.connected) return
     const retryMs = this.options.retryMs ?? FAILOVER_RETRY_MS
     // A provider that is still there keeps reconnecting by itself, so it is
     // replaced only by another one
-    const excluding = this.session ? this.currentProviderId : undefined
+    const excluding = this.session ? this.currentProviderId : lostProviderId
     if (!this.options.hasProvider(excluding)) {
       this.scheduleFailover(retryMs)
       return
@@ -225,6 +232,8 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
         this.currentSessionId = 0
         await old.close().catch(() => undefined)
       }
+      await closingLostSession
+      if (this.closed) return
       const opened = await this.openSession(excluding)
       if (this.closed) {
         await opened?.result.session.close()

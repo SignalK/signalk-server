@@ -439,8 +439,10 @@ class RemoteGATTSession {
         // The handle's connected getter reads the session — report
         // false after close, matching LocalBLEProvider
         session.connected = false
-        this.sessions.delete(sessionId)
-        this.activeSlots = Math.max(0, this.activeSlots - 1)
+        // A session the gateway reported disconnected has given back its slot
+        if (this.sessions.delete(sessionId)) {
+          this.activeSlots = Math.max(0, this.activeSlots - 1)
+        }
       },
       get connected() {
         return session.connected
