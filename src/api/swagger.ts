@@ -1,8 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import nodePath from 'path'
 import { marked } from 'marked'
-import { IRouter, NextFunction, Request, Response } from 'express'
-import swaggerUi from 'swagger-ui-express'
+import express, {
+  IRouter,
+  NextFunction,
+  Request,
+  RequestHandler,
+  Response
+} from 'express'
 import { SERVERROUTESPREFIX } from '../constants'
 import { courseApiRecord } from './course/openApi'
 import { notificationsApiRecord } from './notifications/openApi'
@@ -63,34 +68,49 @@ export function mountSwaggerUi(app: IRouter & PluginManager, path: string) {
       app.getPluginOpenApiRecords().map(({ name }) => name)
     )
 
-  // custom middleware to re-setup swaggerUI, because plugins have
-  // not been loaded when this is called early in server startup sequence
+  // Swagger UI's package loads its whole browser bundle into the server
+  // process, so it is loaded when the docs are first opened, not at startup.
+  const loadSwaggerUi = async (): Promise<RequestHandler> => {
+    const { default: swaggerUi } = await import('swagger-ui-express')
+    const router = express.Router()
+    // Plugins add their APIs after startup, so the API list is set up again
+    // on every request.
+    router.use((req: Request, res: Response, next: NextFunction) => {
+      swaggerUi.setup(undefined, {
+        explorer: true,
+        swaggerOptions: {
+          urls: allApiNames().map((name) => ({
+            name,
+            url: `${SERVERROUTESPREFIX}/openapi/${name}`
+          }))
+        }
+      })
+      next()
+    })
+    router.use(
+      swaggerUi.serve,
+      swaggerUi.setup(undefined, {
+        explorer: true,
+        swaggerOptions: {
+          urls: Object.keys(apiDocs).map((name) => ({
+            name,
+            url: `${SERVERROUTESPREFIX}/openapi/${name}`
+          }))
+        }
+      })
+    )
+    return router
+  }
+  let swaggerUiHandler: Promise<RequestHandler> | undefined
   app.use(path, (req: Request, res: Response, next: NextFunction) => {
-    swaggerUi.setup(undefined, {
-      explorer: true,
-      swaggerOptions: {
-        urls: allApiNames().map((name) => ({
-          name,
-          url: `${SERVERROUTESPREFIX}/openapi/${name}`
-        }))
-      }
+    // A load that failed, say on a transient EMFILE, is tried again on
+    // the next request rather than failing the docs until a restart.
+    swaggerUiHandler ??= loadSwaggerUi().catch((err) => {
+      swaggerUiHandler = undefined
+      throw err
     })
-    next()
+    swaggerUiHandler.then((handler) => handler(req, res, next), next)
   })
-
-  app.use(
-    path,
-    swaggerUi.serve,
-    swaggerUi.setup(undefined, {
-      explorer: true,
-      swaggerOptions: {
-        urls: Object.keys(apiDocs).map((name) => ({
-          name,
-          url: `${SERVERROUTESPREFIX}/openapi/${name}`
-        }))
-      }
-    })
-  )
 
   const apiDefinitionHandler = (req: Request, res: Response) => {
     let apiRecord
