@@ -780,6 +780,13 @@ export function deRegisterActionHandler(
   }
 }
 
+/** Whether a handler serves PUT requests for the path in any context. */
+export function hasActionHandler(path: string): boolean {
+  return Object.values(actionHandlers).some(
+    (paths) => Object.keys(paths[path] ?? {}).length > 0
+  )
+}
+
 /** Writes `resources.<type>.<id>` through the Resources API provider, so v1
  * api path and websocket PUTs get the same validation, delta emission and
  * provider routing as the v2 resources REST route. */
