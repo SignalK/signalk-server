@@ -305,6 +305,18 @@ export const MetaValueSchema = Type.Object(
         description: 'Whether this path supports PUT operations'
       })
     ),
+    enum: Type.Optional(
+      Type.Array(
+        Type.Union([
+          Type.String(),
+          Type.Object({ id: Type.Number(), name: Type.String() })
+        ]),
+        {
+          description:
+            'The values the path takes; an { id, name } entry stands for the value id, shown as name'
+        }
+      )
+    ),
     displayUnits: Type.Optional(
       Type.Union([DisplayUnitsMetadataSchema, EnhancedDisplayUnitsSchema], {
         description:

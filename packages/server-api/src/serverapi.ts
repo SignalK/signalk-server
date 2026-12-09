@@ -488,6 +488,8 @@ export interface ServerAPI
   /**
    * Register a handler to action [`PUT`](http://signalk.org/specification/1.3.0/doc/put.html) requests for a specific path.
    *
+   * Registering a handler marks the path with `supportsPut: true` in its metadata, and clients such as the Data Browser then offer to set its value. When the path's metadata has an `enum`, those values are offered as the choices.
+   *
    * The action handler can handle the request synchronously or asynchronously.
    *
    * The `callback` parameter should be a function which accepts the following arguments:
