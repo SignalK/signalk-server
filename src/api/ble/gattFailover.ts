@@ -222,12 +222,16 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     if (this.closed || this.moving) return
     if (this.session?.connected) return
     const retryMs = this.options.retryMs ?? FAILOVER_RETRY_MS
-    // A provider that is still there keeps reconnecting by itself, so it is
-    // replaced only by another one
-    const excluding = this.session ? this.currentProviderId : lostProviderId
+    // Another provider is preferred. Without one, a session that stays down
+    // is opened again on its own provider: a gateway does not reconnect a
+    // session it reported disconnected
+    let excluding = this.session ? this.currentProviderId : lostProviderId
     if (!this.options.hasProvider(excluding)) {
-      this.scheduleFailover(retryMs)
-      return
+      if (!this.session || !this.options.hasProvider(undefined)) {
+        this.scheduleFailover(retryMs)
+        return
+      }
+      excluding = undefined
     }
     this.moving = true
     try {

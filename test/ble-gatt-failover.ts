@@ -369,16 +369,31 @@ describe('GATTFailoverSubscription', () => {
     await subscription.close()
   })
 
-  it('keeps trying while no other provider sees the device', async () => {
+  it('opens a session that stays down again on its own provider when no other sees the device', async () => {
     const { subscription, opened, setAvailable } = makeSubscription()
     await subscription.start()
     setAvailable(['near'])
 
     opened[0].session.linkDown()
     await tick(SHORT_MS * 3)
+
+    expect(opened[0].session.closes()).to.equal(1)
+    expect(opened.length).to.be.greaterThan(1)
+    expect(subscription.providerId).to.equal('near')
+    expect(subscription.connected).to.equal(true)
+    await subscription.close()
+  })
+
+  it('keeps trying while no provider sees the device', async () => {
+    const { subscription, opened, setAvailable } = makeSubscription()
+    await subscription.start()
+    setAvailable([])
+
+    opened[0].session.linkDown()
+    await tick(SHORT_MS * 3)
     expect(opened).to.have.length(1)
 
-    setAvailable(['near', 'far'])
+    setAvailable(['far'])
     await tick(SHORT_MS * 3)
     expect(subscription.providerId).to.equal('far')
     await subscription.close()
