@@ -1,0 +1,294 @@
+import { expect } from 'chai'
+import {
+  BLEAdvertisement,
+  BLEProvider,
+  GATTSubscriptionHandle
+} from '@signalk/server-api'
+import { BLEApi } from '../src/api/ble'
+import { GATTFailoverSubscription } from '../src/api/ble/gattFailover'
+
+/**
+ * A GATT subscription stays with its device when the provider holding it
+ * goes away or stays disconnected: it moves to another provider that sees
+ * the device, behind the same handle.
+ */
+
+const MAC = 'AA:BB:CC:DD:EE:FF'
+const PLUGIN_ID = 'consumer-plugin'
+const GATEWAY_ID = 'ble:gateway:test'
+const LOCAL_ID = '_localBLE:hci0'
+const SERVICE_UUID = '0000180f-0000-1000-8000-00805f9b34fb'
+const CHAR_UUID = '00002a19-0000-1000-8000-00805f9b34fb'
+const STRONG_RSSI = -50
+const WEAK_RSSI = -80
+const SHORT_MS = 10
+
+const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const fakeSession = (connected = true) => {
+  let closes = 0
+  let isConnected = connected
+  const connectCallbacks: (() => void)[] = []
+  const disconnectCallbacks: (() => void)[] = []
+  const handle: GATTSubscriptionHandle = {
+    read: async () => Buffer.from([7]),
+    write: async () => undefined,
+    close: async () => {
+      closes++
+      isConnected = false
+    },
+    get connected() {
+      return isConnected
+    },
+    onDisconnect: (callback) => {
+      disconnectCallbacks.push(callback)
+    },
+    onConnect: (callback) => {
+      connectCallbacks.push(callback)
+    }
+  }
+  return {
+    handle,
+    closes: () => closes,
+    linkDown: () => {
+      isConnected = false
+      disconnectCallbacks.forEach((callback) => callback())
+    },
+    linkUp: () => {
+      isConnected = true
+      connectCallbacks.forEach((callback) => callback())
+    }
+  }
+}
+
+type FakeSession = ReturnType<typeof fakeSession>
+
+const fakeProvider = (name: string) => {
+  const sessions: FakeSession[] = []
+  const notify: ((charUuid: string, data: Buffer) => void)[] = []
+  let slots = 3
+  let advertise: (adv: BLEAdvertisement) => void = () => undefined
+  const provider: BLEProvider = {
+    name,
+    methods: {
+      startDiscovery: async () => undefined,
+      stopDiscovery: async () => undefined,
+      getDevices: async () => [MAC],
+      onAdvertisement: (callback) => {
+        advertise = callback
+        return () => undefined
+      },
+      supportsGATT: () => true,
+      availableGATTSlots: () => slots,
+      subscribeGATT: async (_descriptor, callback) => {
+        notify.push(callback)
+        const session = fakeSession()
+        sessions.push(session)
+        return session.handle
+      }
+    }
+  }
+  return {
+    provider,
+    sessions,
+    notify,
+    setSlots: (n: number) => {
+      slots = n
+    },
+    advertise: (providerId: string, rssi: number) =>
+      advertise({
+        mac: MAC,
+        rssi,
+        providerId,
+        timestamp: Date.now(),
+        connectable: true
+      })
+  }
+}
+
+const startApi = () => {
+  const api = new BLEApi({
+    config: { settings: {} }
+  } as unknown as ConstructorParameters<typeof BLEApi>[0])
+  const gateway = fakeProvider('Gateway')
+  const local = fakeProvider('Local adapter')
+  api.register(GATEWAY_ID, gateway.provider)
+  api.register(LOCAL_ID, local.provider)
+  gateway.advertise(GATEWAY_ID, STRONG_RSSI)
+  local.advertise(LOCAL_ID, WEAK_RSSI)
+  return { api, gateway, local }
+}
+
+describe('BLE GATT subscription failover', () => {
+  it('moves to another provider when its gateway goes offline', async () => {
+    const { api, gateway, local } = startApi()
+    const received: number[] = []
+    let disconnects = 0
+    let connects = 0
+    const handle = await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      (_charUuid, data) => received.push(data[0])
+    )
+    handle.onDisconnect(() => disconnects++)
+    handle.onConnect(() => connects++)
+    gateway.notify[0](CHAR_UUID, Buffer.from([1]))
+
+    // The gateway's socket closes: it stays registered with no slots
+    gateway.setSlots(0)
+    api.releaseGATTClaimsForProvider(GATEWAY_ID)
+    await tick()
+
+    expect(local.sessions).to.have.length(1)
+    expect(disconnects).to.equal(1)
+    expect(connects).to.equal(1)
+    expect(handle.connected).to.equal(true)
+    expect(api.getGATTClaims().get(MAC)).to.equal(PLUGIN_ID)
+
+    gateway.notify[0](CHAR_UUID, Buffer.from([2]))
+    local.notify[0](CHAR_UUID, Buffer.from([3]))
+    expect(received).to.deep.equal([1, 3])
+    expect(await handle.read(CHAR_UUID)).to.deep.equal(Buffer.from([7]))
+  })
+
+  it('moves to another provider when its provider unregisters', async () => {
+    const { api, gateway, local } = startApi()
+    await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      () => undefined
+    )
+
+    api.unRegister(GATEWAY_ID)
+    await tick()
+
+    expect(gateway.sessions[0].closes()).to.equal(1)
+    expect(local.sessions).to.have.length(1)
+    expect(api.getGATTClaims().get(MAC)).to.equal(PLUGIN_ID)
+  })
+
+  it('releases the device instead when failover is disabled', async () => {
+    const { api, gateway, local } = startApi()
+    let disconnects = 0
+    const handle = await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID, failover: { enabled: false } },
+      PLUGIN_ID,
+      () => undefined
+    )
+    handle.onDisconnect(() => disconnects++)
+
+    gateway.setSlots(0)
+    api.releaseGATTClaimsForProvider(GATEWAY_ID)
+    await tick()
+
+    expect(local.sessions).to.have.length(0)
+    expect(disconnects).to.equal(1)
+    expect(api.getGATTClaims().size).to.equal(0)
+  })
+
+  it('stops a pending move when the plugin closes the subscription', async () => {
+    const { api, gateway, local } = startApi()
+    const handle = await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      () => undefined
+    )
+    local.setSlots(0)
+    gateway.setSlots(0)
+    api.releaseGATTClaimsForProvider(GATEWAY_ID)
+    await handle.close()
+    local.setSlots(3)
+    await tick()
+
+    expect(local.sessions).to.have.length(0)
+    expect(api.getGATTClaims().size).to.equal(0)
+  })
+})
+
+describe('GATTFailoverSubscription', () => {
+  const providers = ['near', 'far']
+
+  const makeSubscription = (failover = true) => {
+    const opened: { providerId: string; session: FakeSession }[] = []
+    let available = [...providers]
+    const subscription = new GATTFailoverSubscription({
+      mac: MAC,
+      failover,
+      hasProvider: (excluding) => available.some((p) => p !== excluding),
+      open: async (excluding) => {
+        const providerId = available.find((p) => p !== excluding)
+        if (!providerId) return undefined
+        const session = fakeSession()
+        opened.push({ providerId, session })
+        return { providerId, session: session.handle }
+      },
+      accepts: () => true,
+      callback: () => undefined,
+      onProviderChange: () => undefined,
+      onClose: () => undefined,
+      failoverAfterMs: SHORT_MS,
+      retryMs: SHORT_MS
+    })
+    return {
+      subscription,
+      opened,
+      setAvailable: (list: string[]) => {
+        available = list
+      }
+    }
+  }
+
+  it('moves to another provider once the device stays disconnected', async () => {
+    const { subscription, opened } = makeSubscription()
+    await subscription.start()
+    expect(subscription.providerId).to.equal('near')
+
+    opened[0].session.linkDown()
+    await tick(SHORT_MS * 3)
+
+    expect(opened[0].session.closes()).to.equal(1)
+    expect(subscription.providerId).to.equal('far')
+    expect(subscription.connected).to.equal(true)
+    await subscription.close()
+  })
+
+  it('stays with its provider when the device reconnects in time', async () => {
+    const { subscription, opened } = makeSubscription()
+    await subscription.start()
+
+    opened[0].session.linkDown()
+    opened[0].session.linkUp()
+    await tick(SHORT_MS * 3)
+
+    expect(opened).to.have.length(1)
+    expect(subscription.providerId).to.equal('near')
+    await subscription.close()
+  })
+
+  it('keeps trying while no other provider sees the device', async () => {
+    const { subscription, opened, setAvailable } = makeSubscription()
+    await subscription.start()
+    setAvailable(['near'])
+
+    opened[0].session.linkDown()
+    await tick(SHORT_MS * 3)
+    expect(opened).to.have.length(1)
+
+    setAvailable(['near', 'far'])
+    await tick(SHORT_MS * 3)
+    expect(subscription.providerId).to.equal('far')
+    await subscription.close()
+  })
+
+  it('does not move when failover is disabled', async () => {
+    const { subscription, opened } = makeSubscription(false)
+    await subscription.start()
+
+    opened[0].session.linkDown()
+    await tick(SHORT_MS * 3)
+
+    expect(opened).to.have.length(1)
+    expect(subscription.providerId).to.equal('near')
+    await subscription.close()
+  })
+})
