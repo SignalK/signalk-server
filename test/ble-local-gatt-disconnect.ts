@@ -531,6 +531,37 @@ describe('Local BLE provider GATT link loss', () => {
     expect(started.bus.disconnectCalls).to.equal(1)
   })
 
+  it('closes a session only once the cleanup of a failed reconnect has settled', async function () {
+    this.timeout(RECONNECT_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID, notify: [NOTIFY_UUID] },
+      () => undefined
+    )
+    bus.loseLink()
+    bus.onStartNotify = () => {
+      throw new Error('ATT error 0x0e')
+    }
+    const release = bus.holdDisconnect()
+    const deadline = Date.now() + RECONNECT_TEST_TIMEOUT_MS - CLEANUP_MARGIN_MS
+    while (bus.disconnectCalls < 1 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, CLEANUP_POLL_MS))
+    }
+    expect(bus.disconnectCalls).to.equal(1)
+
+    let closed = false
+    const closing = handle.close().then(() => {
+      closed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, CLEANUP_POLL_MS))
+    expect(closed).to.equal(false)
+
+    release()
+    await closing
+  })
+
   it('fails a connectGATT() whose link goes before services resolve', async function () {
     this.timeout(SETUP_TEST_TIMEOUT_MS)
     const started = await startProvider()

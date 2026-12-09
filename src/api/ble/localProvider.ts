@@ -101,6 +101,8 @@ interface LocalGATTSession {
   removeDisconnectListener?: () => void
   // The connect step of the lifecycle while it runs
   connecting?: Promise<unknown>
+  // The disconnect that tears down a failed reconnect while it runs
+  cleaningUp?: Promise<unknown>
 }
 
 // ---------------------------------------------------------------------------
@@ -646,7 +648,7 @@ export class LocalBLEProvider {
         const disconnecting = this.closeSession(session)
         this.sessions.delete(mac)
         await settleWithin(
-          Promise.all([disconnecting, session.connecting]),
+          Promise.all([disconnecting, session.connecting, session.cleaningUp]),
           CLOSE_SETTLE_TIMEOUT_MS
         )
       },
@@ -879,10 +881,13 @@ export class LocalBLEProvider {
             // report, nor a reason for a second reconnect chain
             session.removeDisconnectListener?.()
             session.removeDisconnectListener = undefined
-            try {
-              await session.device?.disconnect?.()
-            } catch (_e) {
-              // ignore cleanup errors
+            const cleaningUp = Promise.resolve()
+              .then(() => session.device?.disconnect?.())
+              .catch(() => undefined)
+            session.cleaningUp = cleaningUp
+            await cleaningUp
+            if (session.cleaningUp === cleaningUp) {
+              session.cleaningUp = undefined
             }
             if (!session.closed) {
               const nextDelay = Math.min(
