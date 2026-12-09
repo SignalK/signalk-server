@@ -16,7 +16,7 @@ Every source that sends `navigation.position` is listed. For each antenna, enter
 - **From Bow** — distance in metres from the bow, measured along the centerline.
 - **From Center** — distance in metres from the centerline, and to which side.
 
-For an administrator, a badge next to _Preferences_ in the menu counts the position sources that have no antenna position yet.
+For an administrator, a badge next to _Preferences_ in the menu counts the position sources that have not been set up in this card yet. A source counts as set up once any of its fields has been edited, even if its position is still incomplete.
 
 ## Correction modes
 
@@ -38,14 +38,14 @@ To move the position from the antenna to the CCRP, the server must know which wa
 
 A heading, course or speed counts only when it was received within the last few seconds, or within the path's [Source Priority](./source-priority.md) failover timeout when that is longer. A value that has timed out or been set to `null` is not used.
 
-Course over ground is the direction the boat moves, not the direction the bow points, so it is used only while the boat makes way. Below 3 knots the two can differ widely: going astern while docking, course over ground is opposite to the heading, and drifting it follows the current. A position corrected with such a course would be off by up to twice the antenna offset, worse than no correction at all. Above 3 knots leeway and current rarely move course over ground more than about 10° off the heading, which moves the corrected position of an antenna 6 m from the CCRP by about 1 m, within the accuracy of GNSS.
+Course over ground is the direction the boat moves, not the direction the bow points, so it is used only while the boat makes way. Below 3 knots the two can differ widely: going astern while docking, course over ground is opposite to the heading, and drifting it follows the current. A position corrected with such a course would be off by up to twice the antenna offset, worse than no correction at all. Above 3 knots leeway and current rarely move course over ground more than about 10° off the heading, which moves the corrected position of an antenna 6 m from the CCRP by about 1 m, within the accuracy of GNSS. The server checks only the speed, not the direction of travel: a boat going astern at 3 knots or more is still corrected with its course over ground, which then points opposite to the bow. On a boat that does this, a heading sensor avoids the error.
 
 ### When nothing is available
 
-When none of the three is available, correction stops and positions are passed on uncorrected, in both correcting modes. The server then:
+When none of the three is available, positions from configured antennas are passed on uncorrected, in both correcting modes. The server checks this with each position from a configured antenna, so the following changes come with the first such position after a heading is lost or comes back:
 
-- raises a warning notification at `notifications.navigation.gnss.headingUnavailable`, which returns to `normal` as soon as a heading, or a course over ground at speed, is available again,
-- shows in the _GNSS Antenna Positions_ card that correction is enabled but inactive.
+- A warning notification is raised at `notifications.navigation.gnss.headingUnavailable`. It returns to `normal` with the first corrected position once a heading, or a course over ground at speed, is available again.
+- The _GNSS Antenna Positions_ card shows that correction is enabled but inactive. The card reads this status when the page is opened; reload the page to see a later change.
 
 Correction resumes by itself; nothing needs to be restarted.
 
