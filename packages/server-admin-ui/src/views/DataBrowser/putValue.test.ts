@@ -41,6 +41,41 @@ describe('putValue', () => {
     )
   })
 
+  it('names the handler it is given', async () => {
+    const fetchMock = vi.fn(async () =>
+      reply(200, { state: 'COMPLETED', statusCode: 200 })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await putValue('a.b', 1, 'plugin-b')
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/signalk/v1/api/vessels/self/a/b',
+      expect.objectContaining({
+        body: JSON.stringify({ value: 1, source: 'plugin-b' })
+      })
+    )
+  })
+
+  it('passes on the handlers of a path that several serve', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        reply(400, {
+          state: 'COMPLETED',
+          statusCode: 400,
+          message: 'there are multiple sources',
+          sources: ['plugin-a', 'plugin-b']
+        })
+      )
+    )
+    expect(await putValue('a.b', 1)).toEqual({
+      result: 'failed',
+      statusCode: 400,
+      message: 'there are multiple sources',
+      sources: ['plugin-a', 'plugin-b']
+    })
+  })
+
   it('follows a pending request until it completes', async () => {
     vi.useFakeTimers()
     const fetchMock = vi

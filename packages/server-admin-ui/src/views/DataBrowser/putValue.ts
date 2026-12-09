@@ -2,7 +2,13 @@ import { pathToUrlSegments } from './pathUtils'
 
 export type PutOutcome =
   | { result: 'completed' }
-  | { result: 'failed'; statusCode?: number; message?: string }
+  | {
+      result: 'failed'
+      statusCode?: number
+      message?: string
+      /** Set when several handlers serve the path and none was named. */
+      sources?: string[]
+    }
   | { result: 'unanswered' }
 
 interface Reply {
@@ -10,6 +16,7 @@ interface Reply {
   statusCode: number
   message?: string
   href?: string
+  sources?: unknown
 }
 
 // A handler that answers PENDING reports the outcome later through the
@@ -59,17 +66,25 @@ async function exchange(url: string, init: RequestInit): Promise<Reply> {
 
 function outcomeOf(reply: Reply): PutOutcome {
   if (reply.state === 'PENDING') return { result: 'unanswered' }
-  const { statusCode, message } = reply
+  const { statusCode, message, sources } = reply
   if (statusCode >= HTTP_SUCCESS_MIN && statusCode <= HTTP_SUCCESS_MAX) {
     return { result: 'completed' }
   }
-  return { result: 'failed', statusCode, message }
+  return Array.isArray(sources) &&
+    sources.length > 0 &&
+    sources.every((s) => typeof s === 'string')
+    ? { result: 'failed', statusCode, message, sources }
+    : { result: 'failed', statusCode, message }
 }
 
-/** Sends a PUT for a path of the own vessel and waits for its outcome. */
+/**
+ * Sends a PUT for a path of the own vessel and waits for its outcome.
+ * `source` names the handler, for a path that several handlers serve.
+ */
 export async function putValue(
   path: string,
-  value: unknown
+  value: unknown,
+  source?: string
 ): Promise<PutOutcome> {
   try {
     let reply = await exchange(
@@ -78,7 +93,9 @@ export async function putValue(
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value })
+        body: JSON.stringify(
+          source === undefined ? { value } : { value, source }
+        )
       }
     )
     const href = reply.href

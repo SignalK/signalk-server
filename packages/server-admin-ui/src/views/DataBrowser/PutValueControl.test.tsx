@@ -473,6 +473,99 @@ describe('PutValueControl', () => {
     expect(getByLabelText(INPUT_LABEL)).toBeInTheDocument()
   })
 
+  it('lets the user choose the handler when several serve the path', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        respond(400, {
+          state: 'COMPLETED',
+          statusCode: 400,
+          message: 'there are multiple sources',
+          sources: ['plugin-a', 'plugin-b']
+        })
+      )
+      .mockResolvedValueOnce(
+        respond(200, { state: 'COMPLETED', statusCode: 200 })
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    const { getByRole, getByLabelText, findByRole, findByText } = render(
+      <PutValueControl
+        context="self"
+        path={PATH}
+        value="auto"
+        meta={{ supportsPut: true }}
+        units=""
+      />
+    )
+    fireEvent.click(getByRole('button', PENCIL))
+    fireEvent.click(getByRole('button', { name: 'Set' }))
+
+    expect((await findByRole('alert')).textContent).toBe(
+      'Several handlers serve this path: choose one'
+    )
+    expect(getByLabelText(`Handler for ${PATH}`)).toHaveFocus()
+    expect(getByRole('button', { name: 'Set' })).toBeDisabled()
+    fireEvent.change(getByLabelText(`Handler for ${PATH}`), {
+      target: { value: 'plugin-b' }
+    })
+    fireEvent.click(getByRole('button', { name: 'Set' }))
+
+    expect(await findByText(/Done/)).toBeInTheDocument()
+    const [, init] = fetchMock.mock.calls[1] as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({
+      value: 'auto',
+      source: 'plugin-b'
+    })
+  })
+
+  it('keeps the chosen handler when it fails, and forgets it on close', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        respond(400, {
+          state: 'COMPLETED',
+          statusCode: 400,
+          sources: ['plugin-a', 'plugin-b']
+        })
+      )
+      .mockResolvedValueOnce(
+        respond(502, { state: 'COMPLETED', statusCode: 502 })
+      )
+      .mockResolvedValueOnce(
+        respond(200, { state: 'COMPLETED', statusCode: 200 })
+      )
+    vi.stubGlobal('fetch', fetchMock)
+    const { getByRole, getByLabelText, queryByLabelText, findByText } = render(
+      <PutValueControl
+        context="self"
+        path={PATH}
+        value="auto"
+        meta={{ supportsPut: true }}
+        units=""
+      />
+    )
+    fireEvent.click(getByRole('button', PENCIL))
+    fireEvent.click(getByRole('button', { name: 'Set' }))
+    await findByText(/Several handlers/)
+    const handler = getByLabelText(`Handler for ${PATH}`)
+    fireEvent.change(handler, { target: { value: 'plugin-b' } })
+    fireEvent.click(getByRole('button', { name: 'Set' }))
+
+    expect(await findByText('Failed (502)')).toBeInTheDocument()
+    expect(
+      (getByLabelText(`Handler for ${PATH}`) as HTMLSelectElement).value
+    ).toBe('plugin-b')
+    expect(getByRole('button', { name: 'Set' })).toBeEnabled()
+
+    fireEvent.click(getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(getByRole('button', PENCIL))
+    expect(queryByLabelText(`Handler for ${PATH}`)).toBeNull()
+    fireEvent.click(getByRole('button', { name: 'Set' }))
+    expect(await findByText(/Done/)).toBeInTheDocument()
+    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit]
+    expect(JSON.parse(init.body as string)).toEqual({ value: 'auto' })
+  })
+
   it('says when the handler has not answered yet', async () => {
     vi.useFakeTimers()
     vi.stubGlobal(

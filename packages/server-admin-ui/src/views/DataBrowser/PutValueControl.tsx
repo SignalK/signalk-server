@@ -116,9 +116,15 @@ function OutcomeNote({ outcome }: { outcome: PutOutcome }) {
             fontSize: SMALL_FONT_SIZE
           }}
         >
-          Failed
-          {outcome.statusCode !== undefined && ` (${outcome.statusCode})`}
-          {outcome.message && `: ${outcome.message}`}
+          {outcome.sources ? (
+            'Several handlers serve this path: choose one'
+          ) : (
+            <>
+              Failed
+              {outcome.statusCode !== undefined && ` (${outcome.statusCode})`}
+              {outcome.message && `: ${outcome.message}`}
+            </>
+          )}
         </span>
       )
   }
@@ -143,8 +149,12 @@ const PutValueControl: React.FC<PutValueControlProps> = ({
   const [entryUnit, setEntryUnit] = useState<DisplayedNumber | undefined>()
   const [sending, setSending] = useState(false)
   const [outcome, setOutcome] = useState<PutOutcome | null>(null)
+  // Known only once the server refused a PUT that named no handler.
+  const [handlerSources, setHandlerSources] = useState<string[]>([])
+  const [handlerSource, setHandlerSource] = useState('')
   const rootRef = useRef<HTMLElement>(null)
   const inputRef = useRef<HTMLInputElement & HTMLSelectElement>(null)
+  const handlerRef = useRef<HTMLSelectElement>(null)
   const pencilRef = useRef<HTMLButtonElement>(null)
   const returnFocus = useRef(false)
   // A second Enter can arrive before the render that disables the editor.
@@ -179,7 +189,12 @@ const PutValueControl: React.FC<PutValueControlProps> = ({
       active === document.body ||
       rootRef.current?.contains(active) === true
     if (editing && !sending) {
-      if (focusIsFree) inputRef.current?.focus()
+      // A handler list that just appeared is what the user acts on next.
+      const handler = handlerRef.current
+      if (focusIsFree) {
+        if (handler && handler.value === '') handler.focus()
+        else inputRef.current?.focus()
+      }
     } else if (!editing && returnFocus.current) {
       returnFocus.current = false
       if (focusIsFree) pencilRef.current?.focus()
@@ -189,6 +204,9 @@ const PutValueControl: React.FC<PutValueControlProps> = ({
   if (!editor) return null
 
   const toSend = valueToSend(editor, draft, entryUnit)
+  const canSend =
+    toSend !== undefined &&
+    (handlerSources.length === 0 || handlerSource !== '')
 
   const close = () => {
     returnFocus.current = true
@@ -207,18 +225,24 @@ const PutValueControl: React.FC<PutValueControlProps> = ({
     setEntryUnit(unit)
     setDraft(initialDraft(editor, value, unit))
     setOutcome(null)
+    setHandlerSources([])
+    setHandlerSource('')
     setEditingKind(editor.kind)
   }
 
   const send = async () => {
-    if (toSend === undefined || inFlight.current) return
+    if (!canSend || inFlight.current) return
     inFlight.current = true
     setSending(true)
-    const result = await putValue(path, toSend)
+    const result = await putValue(path, toSend, handlerSource || undefined)
     inFlight.current = false
     setSending(false)
     setOutcome(result)
-    if (result.result !== 'failed') close()
+    if (result.result !== 'failed') {
+      close()
+    } else if (result.sources) {
+      setHandlerSources(result.sources)
+    }
   }
 
   const handleEnter = (e: React.KeyboardEvent) => {
@@ -357,10 +381,32 @@ const PutValueControl: React.FC<PutValueControlProps> = ({
           {unitLabel}
         </span>
       )}
+      {handlerSources.length > 0 && (
+        <Form.Select
+          ref={handlerRef}
+          size="sm"
+          aria-label={`Handler for ${path}`}
+          value={handlerSource}
+          disabled={sending}
+          onChange={(e) => setHandlerSource(e.target.value)}
+          style={{ width: 'auto' }}
+        >
+          {handlerSource === '' && (
+            <option value="" disabled>
+              Choose a handler
+            </option>
+          )}
+          {handlerSources.map((source) => (
+            <option key={source} value={source}>
+              {source}
+            </option>
+          ))}
+        </Form.Select>
+      )}
       <Button
         type="button"
         size="sm"
-        disabled={toSend === undefined || sending}
+        disabled={!canSend || sending}
         onClick={() => void send()}
       >
         {sending ? 'Sending…' : 'Set'}
