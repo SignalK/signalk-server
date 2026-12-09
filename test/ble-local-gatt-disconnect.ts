@@ -56,6 +56,8 @@ const DISCOVERY_PAUSE_MAX_MS = 60000
 const DISCOVERY_CALL_LATENCY_MS = 5
 // Enough event-loop turns for the provider's pending D-Bus work to run
 const SETTLE_TURNS = 20
+// The provider's limit on how long closing a session waits for its device
+const CLOSE_SETTLE_MS = 10000
 
 const PROPERTIES_IFACE = 'org.freedesktop.DBus.Properties'
 const DEVICE_IFACE = 'org.bluez.Device1'
@@ -91,6 +93,7 @@ class FakeBus extends EventEmitter {
   private readonly busDaemon = new EventEmitter()
   private readonly subscribers = new Map<string, Set<EventEmitter>>()
   private connectGate?: Promise<void>
+  private disconnectGate?: Promise<void>
   private connectStarted?: () => void
   private servicesResolvedGate?: Promise<void>
 
@@ -113,6 +116,7 @@ class FakeBus extends EventEmitter {
               Disconnect: async () => {
                 this.disconnectCalls++
                 if (this.hangDisconnect) return new Promise<void>(() => {})
+                await this.disconnectGate
                 this.loseLink()
               },
               StartNotify: async () => {
@@ -140,6 +144,15 @@ class FakeBus extends EventEmitter {
       this.connectStarted = resolve
     })
     return { connecting, release }
+  }
+
+  // Keeps Disconnect calls pending until the returned function is called
+  holdDisconnect() {
+    let release: () => void = () => undefined
+    this.disconnectGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return release
   }
 
   holdServicesResolvedRead() {
@@ -448,6 +461,73 @@ describe('Local BLE provider GATT link loss', () => {
     release()
     await subscribed
 
+    expect(started.bus.disconnectCalls).to.equal(1)
+  })
+
+  it('closes a subscribeGATT() session only once its device is let go', async () => {
+    const started = await startProvider()
+    provider = started.provider
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    const release = started.bus.holdDisconnect()
+
+    let closed = false
+    const closing = handle.close().then(() => {
+      closed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, CLEANUP_POLL_MS))
+    expect(started.bus.disconnectCalls).to.equal(1)
+    expect(closed).to.equal(false)
+
+    release()
+    await closing
+  })
+
+  it('stops waiting for a Disconnect BlueZ never answers when closing', async () => {
+    const started = await startProvider()
+    provider = started.provider
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    started.bus.hangDisconnect = true
+    mock.timers.enable({ apis: ['setTimeout'] })
+
+    let closed = false
+    const closing = handle.close().then(() => {
+      closed = true
+    })
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    expect(closed).to.equal(false)
+    mock.timers.tick(CLOSE_SETTLE_MS)
+    await closing
+    expect(closed).to.equal(true)
+  })
+
+  it('closes a reconnecting subscribeGATT() session once its Connect has settled', async function () {
+    this.timeout(RECONNECT_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    const held = started.bus.holdConnect()
+    started.bus.loseLink()
+    await held.connecting
+
+    let closed = false
+    const closing = handle.close().then(() => {
+      closed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, CLEANUP_POLL_MS))
+    expect(closed).to.equal(false)
+
+    held.release()
+    await closing
+    // The link the reconnect brought up is let go again
     expect(started.bus.disconnectCalls).to.equal(1)
   })
 
