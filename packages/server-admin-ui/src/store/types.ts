@@ -255,6 +255,7 @@ export interface PresetDetails {
 
 export interface UnitConversion {
   formula?: string
+  inverseFormula?: string
   symbol?: string
 }
 

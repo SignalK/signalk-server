@@ -5,6 +5,7 @@ import TimestampCell from './TimestampCell'
 import CopyToClipboardWithFade from './CopyToClipboardWithFade'
 import PathDisplayName from './PathDisplayName'
 import SourceLabel from './SourceLabel'
+import PutValueControl, { type DisplayedNumber } from './PutValueControl'
 import { getValueRenderer, DefaultValueRenderer } from './ValueRenderers'
 import {
   usePresetDetails,
@@ -12,7 +13,7 @@ import {
   useDefaultCategories
 } from '../../store'
 import type { PathData, MetaData } from '../../store'
-import { convertValue } from '../../utils/unitConversion'
+import { convertValue, convertValueToSI } from '../../utils/unitConversion'
 import type { DefaultCategories } from '../../store/slices/unitPreferencesSlice'
 import {
   canonicaliseSourceRef,
@@ -172,6 +173,7 @@ function DataRow({
       ? ((meta as Record<string, unknown>).displayUnits as {
           targetUnit?: string
           formula?: string
+          inverseFormula?: string
           symbol?: string
         })
       : undefined
@@ -198,6 +200,22 @@ function DataRow({
   const { value: convertedValue, unit: convertedUnit } = convertIfNumeric(
     data.value
   )
+  const displayedNumber: DisplayedNumber | undefined =
+    convertedValue !== null && convertedUnit !== null
+      ? {
+          value: convertedValue,
+          unit: convertedUnit,
+          toSI: (shown) =>
+            convertValueToSI(
+              shown,
+              units,
+              category,
+              presetDetails,
+              unitDefinitions,
+              displayUnits
+            )
+        }
+      : undefined
 
   // The last good value displayed under a timed-out row gets the same
   // unit conversion as the current value, so a user who reads SOG in
@@ -276,6 +294,16 @@ function DataRow({
               convertedUnit={lastConvertedUnit}
             />
           </div>
+        )}
+        {!raw && path && (
+          <PutValueControl
+            context={realContext}
+            path={path}
+            value={data.value}
+            meta={meta}
+            units={units}
+            displayed={displayedNumber}
+          />
         )}
       </div>
 
