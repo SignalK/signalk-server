@@ -1260,7 +1260,10 @@ function handleValuesMeta(
   const fullContextPathKey = getContextPathMetaKey(this.context, kp.path)
   if (kp.path && !this.spark.sentMetaData[fullContextPathKey]) {
     const split = kp.path.split('.')
-    for (let i = split.length; i > 1; i--) {
+    // The first segment of a nested path is a group with no meta of its own;
+    // a path with one segment is the leaf itself.
+    const shortest = Math.min(split.length, 2)
+    for (let i = split.length; i >= shortest; i--) {
       const path = split.slice(0, i).join('.')
       const partialContextPathKey = getContextPathMetaKey(this.context, path)
       if (this.spark.sentMetaData[partialContextPathKey]) {
