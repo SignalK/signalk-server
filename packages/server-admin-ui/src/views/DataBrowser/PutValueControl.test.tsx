@@ -206,6 +206,14 @@ describe('PutValueControl', () => {
 
     expect(queryByLabelText(INPUT_LABEL)).toBeNull()
     expect(getByRole('button', PENCIL)).toBeInTheDocument()
+
+    rerender(
+      <PutValueControl
+        {...props}
+        meta={{ supportsPut: true, enum: ['siren', 'chime'] }}
+      />
+    )
+    expect(queryByLabelText(INPUT_LABEL)).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 

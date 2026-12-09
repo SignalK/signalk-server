@@ -163,6 +163,11 @@ const PutValueControl: React.FC<PutValueControlProps> = ({
       ? putEditorFor(meta, value)
       : null
   const editing = editor !== null && editingKind === editor.kind
+  if (editingKind !== null && !editing) {
+    // The path no longer takes the draft, so the edit ends for good
+    // rather than reopening if the path changes back.
+    setEditingKind(null)
+  }
 
   // In the commit that changes the editor, so nothing sees focus between.
   useLayoutEffect(() => {

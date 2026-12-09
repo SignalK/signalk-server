@@ -16,6 +16,9 @@ interface Reply {
 // request it was given, which the server keeps for the client to read.
 const REQUEST_POLL_INTERVAL_MS = 1000
 const REQUEST_POLL_ATTEMPTS = 30
+// A handler whose answer never settles holds the PUT response back, so
+// each exchange gets a deadline. Giving up does not cancel the action.
+const EXCHANGE_TIMEOUT_MS = 30000
 
 const HTTP_SUCCESS_MIN = 200
 const HTTP_SUCCESS_MAX = 299
@@ -42,6 +45,18 @@ async function readReply(res: Response): Promise<Reply> {
   }
 }
 
+async function exchange(url: string, init: RequestInit): Promise<Reply> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), EXCHANGE_TIMEOUT_MS)
+  try {
+    return await readReply(
+      await fetch(url, { ...init, signal: controller.signal })
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 function outcomeOf(reply: Reply): PutOutcome {
   if (reply.state === 'PENDING') return { result: 'unanswered' }
   const { statusCode, message } = reply
@@ -57,7 +72,7 @@ export async function putValue(
   value: unknown
 ): Promise<PutOutcome> {
   try {
-    const res = await fetch(
+    let reply = await exchange(
       `/signalk/v1/api/vessels/self/${pathToUrlSegments(path)}`,
       {
         method: 'PUT',
@@ -66,7 +81,6 @@ export async function putValue(
         body: JSON.stringify({ value })
       }
     )
-    let reply = await readReply(res)
     const href = reply.href
     for (
       let attempt = 0;
@@ -76,10 +90,13 @@ export async function putValue(
       await new Promise((resolve) =>
         setTimeout(resolve, REQUEST_POLL_INTERVAL_MS)
       )
-      reply = await readReply(await fetch(href, { credentials: 'include' }))
+      reply = await exchange(href, { credentials: 'include' })
     }
     return outcomeOf(reply)
   } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      return { result: 'unanswered' }
+    }
     return {
       result: 'failed',
       message: err instanceof Error ? err.message : String(err)

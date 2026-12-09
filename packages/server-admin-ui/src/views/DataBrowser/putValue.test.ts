@@ -55,9 +55,10 @@ describe('putValue', () => {
     const outcome = putValue('electrical.switches.bank.1.state', true)
     await vi.runAllTimersAsync()
     expect(await outcome).toEqual({ result: 'completed' })
-    expect(fetchMock).toHaveBeenLastCalledWith(HREF, {
-      credentials: 'include'
-    })
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      HREF,
+      expect.objectContaining({ credentials: 'include' })
+    )
   })
 
   it('reports the status and message a handler fails with', async () => {
@@ -157,6 +158,25 @@ describe('putValue', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => pending(202))
+    )
+
+    const outcome = putValue('a.b', 1)
+    await vi.runAllTimersAsync()
+    expect(await outcome).toEqual({ result: 'unanswered' })
+  })
+
+  it('stops waiting for a PUT response that never comes', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError'))
+            )
+          })
+      )
     )
 
     const outcome = putValue('a.b', 1)
