@@ -99,7 +99,7 @@ import { HistoryApiHttpRegistry } from '../api/history'
 import { TrackProvider } from '@signalk/server-api/tracks'
 import { TrackApiHttpRegistry } from '../api/tracks'
 import { derivePluginId } from '../pluginid'
-import { atomicWriteFileSync } from '../atomicWrite'
+import { atomicWriteOwnerOnlyFileSync } from '../atomicWrite'
 import { writeBaseDeltasFile, ConfigApp } from '../config/config'
 import DeltaEditor from '../deltaeditor'
 import {
@@ -522,7 +522,7 @@ module.exports = (theApp: any) => {
     callback: (err: NodeJS.ErrnoException | null) => void
   ) {
     try {
-      atomicWriteFileSync(
+      atomicWriteOwnerOnlyFileSync(
         pathForPluginId(pluginId),
         JSON.stringify(data, null, 2)
       )
