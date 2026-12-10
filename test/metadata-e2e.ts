@@ -200,6 +200,42 @@ describe('Metadata end to end', function () {
     expect(meta3).to.have.property('description', 'A test path')
   })
 
+  it('sends the metadata of a top-level path to a stream that asks for metadata', async () => {
+    const rootPath = 'rootMetaTestPath'
+    const deltaUrl = `http://localhost:${port}/signalk/v1/api/_test/delta`
+    // Stored before the stream connects, so only the value can bring the
+    // metadata to it.
+    await sendDelta(
+      {
+        context: 'vessels.self',
+        updates: [
+          { meta: [{ path: rootPath, value: { updateContract: 'event' } }] }
+        ]
+      },
+      deltaUrl
+    )
+
+    const receiver = createMetaWsPromiser()
+    await receiver.nthMessage(1) // hello
+    await sendDelta(
+      {
+        context: 'vessels.self',
+        updates: [{ values: [{ path: rootPath, value: 'France' }] }]
+      },
+      deltaUrl
+    )
+
+    let metaValue: Record<string, unknown> | undefined
+    for (let n = 2; !metaValue; n++) {
+      const delta = JSON.parse(await receiver.nthMessage(n))
+      metaValue = delta.updates
+        ?.flatMap((u: { meta?: object[] }) => u.meta ?? [])
+        .find((m: { path: string }) => m.path === rootPath)?.value
+    }
+    receiver.close()
+    expect(metaValue).to.have.property('updateContract', 'event')
+  })
+
   it('deletes a metadata field and it does not reappear', async () => {
     const zones = [{ lower: 14.4, state: 'alarm', message: 'High voltage' }]
     const setupResult = await selfPutV1(`${TEST_PATH_SLASHES}/meta/zones`, {
