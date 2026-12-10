@@ -257,6 +257,17 @@ describe('StalenessEnforcer', () => {
     ])
   })
 
+  it('records no auto sampler for non-self contexts', () => {
+    const app = makeMockApp({ defaultTimeout: 60 })
+    const enforcer = makeEnforcer(app)
+    const aisContext = 'vessels.urn:mrn:imo:mmsi:200000000'
+    enforcer.onIncoming(aisContext, 'navigation.speedOverGround', 'ais.1')
+    enforcer.onIncoming(SELF_CONTEXT, 'navigation.speedOverGround', 'ais.1')
+    expect(samplerKeys(enforcer)).to.deep.equal([
+      SELF_CONTEXT + '\0navigation.speedOverGround\0ais.1'
+    ])
+  })
+
   it('skips paths classified updateContract=event via shipped defaults', () => {
     const app = makeMockApp({ defaultTimeout: 60 })
     seedLeaf(
