@@ -24,7 +24,7 @@ import { socketManager, tcpSocketManager } from './socket-manager'
 import { createBleBindings } from './ble'
 import * as fs from 'fs'
 import * as path from 'path'
-import { atomicWriteFileSync } from '../../atomicWrite'
+import { atomicWriteOwnerOnlyFileSync } from '../../atomicWrite'
 import { callBufferAbi, METADATA_BUFFER_BYTES } from '../utils/buffer-abi'
 
 const debug = Debug('signalk:wasm:bindings')
@@ -427,7 +427,10 @@ export function createEnvImports(
         // Update configuration while preserving other fields
         existingConfig.configuration = configuration
 
-        atomicWriteFileSync(configFile, JSON.stringify(existingConfig, null, 2))
+        atomicWriteOwnerOnlyFileSync(
+          configFile,
+          JSON.stringify(existingConfig, null, 2)
+        )
         debug(`[${pluginId}] Config saved to ${configFile}`)
 
         return 0
