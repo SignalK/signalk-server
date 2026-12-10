@@ -72,6 +72,9 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
   // waits for it, as the device may take one connection at a time
   private closingLostSession: Promise<void> | undefined
   private failoverTimer: ReturnType<typeof setTimeout> | undefined
+  // The move in progress, which close() waits for so that a session it is
+  // opening is closed before the device counts as released
+  private moveTask: Promise<void> | undefined
   private readonly connectCallbacks: (() => void)[] = []
   private readonly disconnectCallbacks: (() => void)[] = []
 
@@ -124,6 +127,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     this.session = undefined
     this.options.onClose()
     await session?.close()
+    await this.moveTask
   }
 
   /**
@@ -157,7 +161,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     this.clearFailoverTimer()
     // A provider may still report free slots while it is being torn down,
     // so the first attempt leaves it out; later retries may take it again
-    void this.moveToAnotherProvider(lostProviderId)
+    this.startMove(lostProviderId)
   }
 
   private requireSession(): ProviderGATTSession {
@@ -215,7 +219,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     this.clearFailoverTimer()
     this.failoverTimer = setTimeout(() => {
       this.failoverTimer = undefined
-      void this.moveToAnotherProvider()
+      this.startMove()
     }, delayMs)
     this.failoverTimer.unref?.()
   }
@@ -225,6 +229,15 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
       clearTimeout(this.failoverTimer)
       this.failoverTimer = undefined
     }
+  }
+
+  private startMove(lostProviderId?: string) {
+    if (this.moving) return
+    const move = this.moveToAnotherProvider(lostProviderId)
+    this.moveTask = move
+    void move.finally(() => {
+      if (this.moveTask === move) this.moveTask = undefined
+    })
   }
 
   private async moveToAnotherProvider(lostProviderId?: string): Promise<void> {

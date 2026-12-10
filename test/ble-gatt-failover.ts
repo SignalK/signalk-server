@@ -25,7 +25,15 @@ const STRONG_RSSI = -50
 const WEAK_RSSI = -80
 const SHORT_MS = 10
 
+const WAIT_POLL_MS = 2
+const WAIT_DEADLINE_MS = 1000
+
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
+
+const waitFor = async (done: () => boolean) => {
+  const deadline = Date.now() + WAIT_DEADLINE_MS
+  while (!done() && Date.now() < deadline) await tick(WAIT_POLL_MS)
+}
 
 const fakeSession = (connected = true, closeDone?: Promise<void>) => {
   let closes = 0
@@ -216,9 +224,9 @@ describe('BLE GATT subscription failover', () => {
     )
 
     api.unRegister(GATEWAY_ID)
-    await handle.close()
+    const closing = handle.close()
     closed()
-    await tick()
+    await closing
 
     expect(local.sessions).to.have.length(0)
     expect(api.getGATTClaims().size).to.equal(0)
@@ -249,6 +257,36 @@ describe('BLE GATT subscription failover', () => {
     expect(local.sessions[0].closes()).to.equal(1)
     expect(handle.connected).to.equal(false)
     await handle.close()
+  })
+
+  it('closes a session that is still opening when the plugin closes the subscription', async () => {
+    const { api, gateway, local } = startApi()
+    const handle = await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      () => undefined
+    )
+    let opened: () => void = () => undefined
+    local.setOpening(
+      new Promise((resolve) => {
+        opened = resolve
+      })
+    )
+    gateway.setSlots(0)
+    api.releaseGATTClaimsForProvider(GATEWAY_ID)
+    await tick()
+
+    let closed = false
+    const closing = handle.close().then(() => {
+      closed = true
+    })
+    await tick(SHORT_MS)
+    expect(closed).to.equal(false)
+
+    opened()
+    await closing
+    expect(local.sessions).to.have.length(1)
+    expect(local.sessions[0].closes()).to.equal(1)
   })
 
   it('moves to another provider when its provider unregisters', async () => {
@@ -410,7 +448,7 @@ describe('GATTFailoverSubscription', () => {
     await subscription.start()
 
     sessions[0].linkDown()
-    await tick(SHORT_MS * 3)
+    await waitFor(() => sessions.length > 1 && subscription.connected)
 
     expect(sessions[0].closes()).to.equal(1)
     expect(sessions.length).to.be.greaterThan(1)
