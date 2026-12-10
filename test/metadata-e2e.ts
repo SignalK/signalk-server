@@ -202,9 +202,9 @@ describe('Metadata end to end', function () {
 
   it('sends the metadata of a top-level path to a stream that asks for metadata', async () => {
     const rootPath = 'rootMetaTestPath'
-    const receiver = createMetaWsPromiser()
-    await receiver.nextMsg() // hello
-
+    const deltaUrl = `http://localhost:${port}/signalk/v1/api/_test/delta`
+    // Stored before the stream connects, so only the value can bring the
+    // metadata to it.
     await sendDelta(
       {
         context: 'vessels.self',
@@ -212,25 +212,27 @@ describe('Metadata end to end', function () {
           { meta: [{ path: rootPath, value: { updateContract: 'event' } }] }
         ]
       },
-      `http://localhost:${port}/signalk/v1/api/_test/delta`
+      deltaUrl
     )
+
+    const receiver = createMetaWsPromiser()
+    await receiver.nthMessage(1) // hello
     await sendDelta(
       {
         context: 'vessels.self',
         updates: [{ values: [{ path: rootPath, value: 'France' }] }]
       },
-      `http://localhost:${port}/signalk/v1/api/_test/delta`
+      deltaUrl
     )
 
     let metaValue: Record<string, unknown> | undefined
-    while (!metaValue) {
-      const msg = await receiver.nextMsg()
-      expect(msg).to.not.equal('timeout')
-      const delta = JSON.parse(msg)
+    for (let n = 2; !metaValue; n++) {
+      const delta = JSON.parse(await receiver.nthMessage(n))
       metaValue = delta.updates
         ?.flatMap((u: { meta?: object[] }) => u.meta ?? [])
         .find((m: { path: string }) => m.path === rootPath)?.value
     }
+    receiver.close()
     expect(metaValue).to.have.property('updateContract', 'event')
   })
 
