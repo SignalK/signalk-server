@@ -289,6 +289,33 @@ describe('BLE GATT subscription failover', () => {
     expect(local.sessions[0].closes()).to.equal(1)
   })
 
+  it('closes only once the lost session has closed when no provider can take over', async () => {
+    const { api, gateway, local } = startApi()
+    let lostClosed: () => void = () => undefined
+    gateway.setCloseDone(
+      new Promise((resolve) => {
+        lostClosed = resolve
+      })
+    )
+    const handle = await api.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      PLUGIN_ID,
+      () => undefined
+    )
+    local.setSlots(0)
+    api.unRegister(GATEWAY_ID)
+
+    let closed = false
+    const closing = handle.close().then(() => {
+      closed = true
+    })
+    await tick(SHORT_MS)
+    expect(closed).to.equal(false)
+
+    lostClosed()
+    await closing
+  })
+
   it('moves to another provider when its provider unregisters', async () => {
     const { api, gateway, local } = startApi()
     await api.subscribeGATT(

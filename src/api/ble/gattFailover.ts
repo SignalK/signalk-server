@@ -128,6 +128,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     this.options.onClose()
     await session?.close()
     await this.moveTask
+    await this.closingLostSession
   }
 
   /**
