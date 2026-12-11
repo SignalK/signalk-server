@@ -65,7 +65,10 @@ for (const legacy of [false, true]) {
     afterEach(async () => {
       await server?.stop()
       server = undefined
-      delete require.cache[path.join(dir, 'settings.json')]
+      const settingsFile = path.join(dir, 'settings.json')
+      if (fs.existsSync(settingsFile)) {
+        delete require.cache[require.resolve(settingsFile)]
+      }
       fs.rmSync(dir, { recursive: true, force: true })
       if (previousConfigDir === undefined)
         delete process.env.SIGNALK_NODE_CONFIG_DIR
@@ -130,7 +133,7 @@ for (const legacy of [false, true]) {
         const settingsFile = path.join(dir, 'settings.json')
         const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'))
         fs.writeFileSync(settingsFile, JSON.stringify({ ...settings, port }))
-        delete require.cache[settingsFile]
+        delete require.cache[require.resolve(settingsFile)]
         host = `http://127.0.0.1:${port}`
         server = await startServerFromConfigP(dir)
         expect(await info()).to.include({ uuid: UPDATED_UUID, mmsi: MMSI })
