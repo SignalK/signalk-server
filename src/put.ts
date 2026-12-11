@@ -5,7 +5,7 @@ import {
   SignalKResourceType,
   SourceRef
 } from '@signalk/server-api'
-import { get as _get, set as _set } from 'lodash'
+import { get as _get, isEqual, set as _set } from 'lodash'
 import { createDebug } from './debug'
 import {
   createRequest,
@@ -274,6 +274,32 @@ export function start(app: PutApp): void {
       }
     }
 
+    const previousMeta = app.config.baseDeltaEditor.getMeta(context, metaPath)
+
+    // A client that sends back the metadata it was shown includes what the
+    // path inherits: the specification's fields, the contract its subtree
+    // declares and what a plugin supplied in a meta delta. Stored, each would
+    // become an override that pins the path to today's value as if the user
+    // had chosen it, and a later change from the plugin or the server would
+    // no longer apply. Display units have their own handling below.
+    if (!singleField) {
+      const inherited = (getMetadata('vessels.self.' + metaPath) ??
+        {}) as Record<string, unknown>
+      const saved = (previousMeta ?? {}) as Record<string, unknown>
+      for (const key of Object.keys(metaValue)) {
+        if (
+          key !== 'displayUnits' &&
+          // A timeout of 'auto' takes effect only once stored.
+          !(key === 'timeout' && typeof inherited[key] !== 'number') &&
+          saved[key] === undefined &&
+          inherited[key] !== undefined &&
+          isEqual(metaValue[key], inherited[key])
+        ) {
+          delete metaValue[key]
+        }
+      }
+    }
+
     // set empty zones array explicitly to null
     for (const prop in metaValue) {
       if (
@@ -282,25 +308,6 @@ export function start(app: PutApp): void {
       ) {
         metaValue[prop] = null
       }
-    }
-
-    const previousMeta = app.config.baseDeltaEditor.getMeta(context, metaPath)
-
-    // A client that sends back the metadata it was shown includes the
-    // contract the path inherits. Stored, it would become an override that
-    // pins the path to today's classification as if the user had chosen it.
-    if (
-      !singleField &&
-      metaValue.updateContract !== undefined &&
-      (previousMeta as { updateContract?: unknown } | null | undefined)
-        ?.updateContract === undefined &&
-      metaValue.updateContract ===
-        (
-          getMetadata('vessels.self.' + metaPath) as
-            { updateContract?: unknown } | undefined
-        )?.updateContract
-    ) {
-      delete metaValue.updateContract
     }
 
     if (metaValue.displayUnits) {
@@ -316,7 +323,11 @@ export function start(app: PutApp): void {
         stored && narrowToListedCategory(metaPath, stored)
     }
 
-    app.config.baseDeltaEditor.setMeta(context, metaPath, metaValue)
+    // Everything sent back was inherited and nothing is stored yet, so there
+    // is nothing of the user's own to store.
+    if (Object.keys(metaValue).length > 0 || previousMeta) {
+      app.config.baseDeltaEditor.setMeta(context, metaPath, metaValue)
+    }
 
     // Remove fields that were deleted from the in-memory metadata registry
     // so they don't get re-injected via the spread below

@@ -120,16 +120,13 @@ class DeltaEditor {
         delete deltaInfo.kp.value[path]
 
         if (_.keys(deltaInfo.kp.value).length === 0) {
-          _.pull(this.deltas, deltaInfo.delta)
+          removeEntry(this.deltas, deltaInfo, VALUES)
         }
       }
     } else {
       const deltaInfo = getDelta(this.deltas, context, path, VALUES)
       if (deltaInfo && deltaInfo.kp) {
-        _.pull(deltaInfo.delta.updates[0].values, deltaInfo.kp)
-        if (deltaInfo.delta.updates[0].values.length === 0) {
-          _.pull(this.deltas, deltaInfo.delta)
-        }
+        removeEntry(this.deltas, deltaInfo, VALUES)
       }
     }
   }
@@ -141,10 +138,7 @@ class DeltaEditor {
   removeMeta(context: string, path: string) {
     const deltaInfo = getDelta(this.deltas, context, path, META)
     if (deltaInfo && deltaInfo.kp) {
-      _.pull(deltaInfo.delta.updates[0].meta, deltaInfo.kp)
-      if (deltaInfo.delta.updates[0].meta.length === 0) {
-        _.pull(this.deltas, deltaInfo.delta)
-      }
+      removeEntry(this.deltas, deltaInfo, META)
     }
   }
 
@@ -184,7 +178,7 @@ function setDelta(
     deltaInfo.kp.value = value
     return deltaInfo.delta
   } else if (deltaInfo) {
-    deltaInfo.delta.updates[0][type].push({ path, value })
+    deltaInfo.update[type].push({ path, value })
     return deltaInfo.delta
   } else {
     const delta = {
@@ -205,23 +199,42 @@ function setDelta(
   }
 }
 
+// The delta and update holding the path's entry of the given type, searching
+// every update, or, when none holds one, the first update that carries the
+// type at all, which a new entry goes into. null when no update carries it.
 function getDelta(
   deltas: any[],
   context: string,
   path: string,
   type: string
 ): any {
+  let first = null
   for (const delta of deltas) {
-    if (delta.updates && delta.context === context) {
-      for (const update of delta.updates) {
-        if (update[type]) {
-          const foundKp = update[type].find((kp: any) => kp.path === path)
-          return { delta, kp: foundKp }
-        }
-      }
+    if (!delta.updates || delta.context !== context) continue
+    for (const update of delta.updates) {
+      if (!update[type]) continue
+      const kp = update[type].find((kp: any) => kp.path === path)
+      if (kp) return { delta, update, kp }
+      if (!first) first = { delta, update, kp: undefined }
     }
   }
-  return null
+  return first
+}
+
+// Removes an entry from the update that holds it. An update left with no
+// values or metadata goes, and a delta left with no updates goes, so the
+// other updates of the delta are kept.
+function removeEntry(
+  deltas: any[],
+  deltaInfo: { delta: any; update: any; kp: any },
+  type: string
+) {
+  const { delta, update, kp } = deltaInfo
+  _.pull(update[type], kp)
+  if (update[type].length > 0) return
+  delete update[type]
+  if (!update[VALUES] && !update[META]) _.pull(delta.updates, update)
+  if (delta.updates.length === 0) _.pull(deltas, delta)
 }
 
 export = DeltaEditor
