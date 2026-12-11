@@ -6,6 +6,8 @@ import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
 import { startServerFromConfigP } from './servertestutilities'
 
 const UUID = 'urn:mrn:signalk:uuid:c0d79334-4e25-4245-8892-54e8ccc8021d'
+const BARE_UUID = 'a92bb894-1501-4cca-9a0a-d4913c73d2b5'
+const UPDATED_UUID = `urn:mrn:signalk:uuid:${BARE_UUID}`
 const MMSI = '244123456'
 
 interface VesselInfo {
@@ -84,8 +86,9 @@ for (const legacy of [false, true]) {
       ],
       uuid: [
         'not-a-uuid',
-        UUID.replace('urn:mrn:signalk:uuid:', ''),
-        `${UUID}\n`,
+        ' ',
+        BARE_UUID.replace('-4cca-', '-1cca-'),
+        `urn:other:uuid:${BARE_UUID}`,
         123,
         false
       ]
@@ -110,6 +113,30 @@ for (const legacy of [false, true]) {
       })
     }
 
+    for (const [format, input] of [
+      ['bare', BARE_UUID],
+      ['padded', `  ${UPDATED_UUID}\t`],
+      ['padded bare', `  ${BARE_UUID}\n`]
+    ]) {
+      it(`saves a ${format} UUID in Signal K format and restores it after restart`, async () => {
+        const original = await info()
+        const response = await save({ ...original, uuid: input })
+        expect(response.status, await response.text()).to.equal(200)
+        expect(await info()).to.include({ uuid: UPDATED_UUID, mmsi: MMSI })
+
+        const port = await freeport()
+        await server?.stop()
+        server = undefined
+        const settingsFile = path.join(dir, 'settings.json')
+        const settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8'))
+        fs.writeFileSync(settingsFile, JSON.stringify({ ...settings, port }))
+        delete require.cache[settingsFile]
+        host = `http://127.0.0.1:${port}`
+        server = await startServerFromConfigP(dir)
+        expect(await info()).to.include({ uuid: UPDATED_UUID, mmsi: MMSI })
+      })
+    }
+
     it('accepts nine-digit identities and permits clearing optional identifiers', async () => {
       const original = await info()
       for (const mmsi of [MMSI, '982441234', '002441234']) {
@@ -120,6 +147,8 @@ for (const legacy of [false, true]) {
         expect((await save({ ...original, mmsi: empty })).status).to.equal(200)
         expect((await info()).mmsi).not.to.be.ok
         expect((await info()).uuid).to.equal(UUID)
+      }
+      for (const empty of ['', null, undefined]) {
         expect((await save({ ...original, uuid: empty })).status).to.equal(200)
         expect((await info()).mmsi).to.equal(MMSI)
         expect((await info()).uuid).not.to.be.ok

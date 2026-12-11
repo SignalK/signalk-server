@@ -1364,7 +1364,11 @@ module.exports = function (
     res.json(json)
   })
 
-  function writeOldDefaults(req: Request, res: Response) {
+  function writeOldDefaults(
+    req: Request,
+    res: Response,
+    uuid: string | undefined
+  ) {
     let self
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let data: any
@@ -1408,8 +1412,8 @@ module.exports = function (
     setString('name', newVessel.name)
     setString('mmsi', newVessel.mmsi)
 
-    if (newVessel.uuid) {
-      setString('uuid', newVessel.uuid)
+    if (uuid) {
+      setString('uuid', uuid)
     } else {
       delete self.uuid
     }
@@ -1481,19 +1485,27 @@ module.exports = function (
       res.status(400).type('text/plain').send('MMSI must be nine digits')
       return
     }
+    const submittedUuid: unknown = vessel.uuid
+    let uuid: string | undefined
     if (
-      !isUndefined(vessel.uuid) &&
-      vessel.uuid !== null &&
-      vessel.uuid !== '' &&
-      (typeof vessel.uuid !== 'string' ||
-        vessel.uuid.trim() !== vessel.uuid ||
-        !Value.Check(SignalKUuidSchema, vessel.uuid))
+      submittedUuid !== undefined &&
+      submittedUuid !== null &&
+      submittedUuid !== ''
     ) {
-      res
-        .status(400)
-        .type('text/plain')
-        .send('UUID must have the form urn:mrn:signalk:uuid:<UUID v4>')
-      return
+      const trimmed =
+        typeof submittedUuid === 'string' ? submittedUuid.trim() : ''
+      const prefix = 'urn:mrn:signalk:uuid:'
+      const normalized = trimmed.startsWith(prefix)
+        ? trimmed
+        : `${prefix}${trimmed}`
+      if (!Value.Check(SignalKUuidSchema, normalized)) {
+        res
+          .status(400)
+          .type('text/plain')
+          .send('UUID must have the form urn:mrn:signalk:uuid:<UUID v4>')
+        return
+      }
+      uuid = normalized
     }
     if (
       !isUndefined(vessel.hullType) &&
@@ -1514,9 +1526,9 @@ module.exports = function (
     app.config.vesselName = vessel.name
     de.setSelfValue('mmsi', vessel.mmsi)
     app.config.vesselMMSI = vessel.mmsi
-    if (vessel.uuid) {
-      de.setSelfValue('uuid', vessel.uuid)
-      app.config.vesselUUID = vessel.uuid
+    if (uuid) {
+      de.setSelfValue('uuid', uuid)
+      app.config.vesselUUID = uuid
     } else {
       de.removeSelfValue('uuid')
       delete app.config.vesselUUID
@@ -1589,7 +1601,7 @@ module.exports = function (
     }
 
     if (app.config.hasOldDefaults) {
-      writeOldDefaults(req, res)
+      writeOldDefaults(req, res, uuid)
     } else {
       writeBaseDeltasFile(app)
         .then(() => {
