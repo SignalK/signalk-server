@@ -32,6 +32,7 @@ import { WithConfig } from '../app'
 import {
   findRequest,
   updateRequest,
+  refuseUnnamedSource,
   queryRequest,
   Reply,
   RequestState,
@@ -457,11 +458,7 @@ function wsInterface(app: WsApp): WsApi {
           } else if (sources.size === 1) {
             spark = sources.values().next().value
           } else {
-            updateRequest(requestId, 'COMPLETED', {
-              statusCode: 400,
-              message:
-                'there are multiple sources for the given path, but no source was specified in the request'
-            })
+            refuseUnnamedSource(requestId, [...sources.keys()])
               .then(resolve)
               .catch(reject)
             return
