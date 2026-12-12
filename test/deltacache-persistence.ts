@@ -921,6 +921,20 @@ describe('delta cache persistence', function () {
       ])
     })
 
+    it('drops a restored tree value that a cache-only write reused the timestamp of', function () {
+      const { app, clock } = restoreAfterReboot()
+      // A v2 delta reaches the cache but not the data tree.
+      app.deltaCache.ingestDelta(
+        valueDelta(SELF, 'environment.depth.belowKeel', 3.9, timestamp)
+      )
+
+      expect(setClock(app, clock, 3 * HOUR_MS)).to.equal(true)
+      expect(fullTreeDepth(app)).to.equal(undefined)
+      expect(cachedPaths(app, SELF)).to.deep.equal([
+        { path: 'environment.depth.belowKeel', value: 3.9 }
+      ])
+    })
+
     it('keeps waiting while the clock runs evenly', function () {
       const { app, clock } = restoreAfterReboot()
 

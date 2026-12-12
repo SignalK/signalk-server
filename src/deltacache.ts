@@ -847,28 +847,33 @@ export default class DeltaCache {
   ): StringKeyed | undefined {
     const treeLeaf = getLeafObject(this.fullTreeRoot(), parts, false)
     const treeSourceId = fullTreeSourceId(msg)
-    if (fullTreeEntry(treeLeaf, treeSourceId)?.timestamp !== msg.timestamp) {
+    const treeEntry = fullTreeEntry(treeLeaf, treeSourceId)
+    if (treeEntry?.timestamp !== msg.timestamp) {
       return undefined
     }
-    return this.hasLiveTreeWrite(parts, treeSourceId, msg.timestamp)
+    return this.isLiveTreeEntry(parts, treeSourceId, treeEntry)
       ? undefined
       : treeLeaf
   }
 
   // The tree keeps no record of which write it holds, but every live v1
-  // value it holds is also in the cache. A live value with the restored
-  // timestamp under the same tree source id is what the tree holds now.
-  private hasLiveTreeWrite(
+  // value it holds is also in the cache. A tree entry that matches a live
+  // cached value from the same tree source, timestamp and value alike, is
+  // that live value, even when it reused the restored timestamp. A live
+  // value that reached only the cache, as a v2 delta does, differs from
+  // the tree entry and leaves it treated as restored.
+  private isLiveTreeEntry(
     parts: string[],
     treeSourceId: string,
-    timestamp: string
+    treeEntry: StringKeyed
   ): boolean {
     const leaf = getLeafObject(this.cache, parts, false)
     for (const cached of Object.values<NormalizedDelta>(leaf ?? {})) {
       if (
-        cached?.timestamp === timestamp &&
+        cached?.timestamp === treeEntry.timestamp &&
         !this.restoredMessages.has(cached) &&
-        fullTreeSourceId(cached) === treeSourceId
+        fullTreeSourceId(cached) === treeSourceId &&
+        _.isEqual(cached.value, treeEntry.value)
       ) {
         return true
       }
