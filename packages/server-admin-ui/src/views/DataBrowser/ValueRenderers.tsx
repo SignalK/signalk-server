@@ -1,6 +1,8 @@
 import { Suspense, ComponentType } from 'react'
 import { toLazyDynamicComponent } from '../Webapps/dynamicutilities'
 import parse from 'html-react-parser'
+import DOMPurify from 'dompurify'
+import escape from 'escape-html'
 import { faEye } from '@fortawesome/free-solid-svg-icons/faEye'
 import { faEyeSlash } from '@fortawesome/free-solid-svg-icons/faEyeSlash'
 import { faBell } from '@fortawesome/free-solid-svg-icons/faBell'
@@ -93,8 +95,8 @@ function radiansToDegrees(radians: number): number {
 }
 
 const SimpleHTMLRenderer = ({ value, html }: HTMLRendererProps) => {
-  const h = html.replaceAll('{{value}}', String(value))
-  return <div>{parse(h)}</div>
+  const h = html.replaceAll('{{value}}', () => escape(String(value)))
+  return <div>{parse(DOMPurify.sanitize(h))}</div>
 }
 
 const DirectionRenderer = ({ value, size = '1em' }: DirectionRendererProps) => {

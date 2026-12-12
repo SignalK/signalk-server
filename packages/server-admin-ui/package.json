@@ -61,6 +61,7 @@
     "bootstrap": "^5.3.8",
     "buffer": "^6.0.3",
     "dayjs": "^1.11.21",
+    "dompurify": "^3.3.1",
     "escape-html": "^1.0.3",
     "font-awesome": "^4.7.0",
     "html-react-parser": "^6.1.3",

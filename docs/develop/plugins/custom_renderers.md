@@ -66,6 +66,9 @@ plugins: [
 
 To use the renderer, users need to assign the `renderer` property to the path's meta.
 
+The built-in `SimpleHTML` renderer inserts `{{value}}` as text and sanitizes its
+HTML template. Active content such as scripts and iframes is not supported.
+
 Example (for a renderer in a federated module):
 
 ```
