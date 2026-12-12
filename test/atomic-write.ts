@@ -2,7 +2,11 @@ import { expect } from 'chai'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { atomicWriteFile, atomicWriteFileSync } from '../src/atomicWrite'
+import {
+  atomicWriteFile,
+  atomicWriteFileSync,
+  atomicWriteOwnerOnlyFile
+} from '../src/atomicWrite'
 
 describe('atomicWrite', () => {
   let dir: string
@@ -71,5 +75,24 @@ describe('atomicWrite', () => {
 
     expect(fs.readFileSync(file, 'utf8')).to.equal('sync-content')
     expect(fs.readdirSync(dir)).to.deep.equal(['config.json'])
+  })
+
+  it('atomicWriteOwnerOnlyFile replaces a readable file with an owner-only one', async function () {
+    if (process.platform === 'win32') {
+      this.skip()
+    }
+    const OWNER_ONLY_MODE = 0o600
+    const PERMISSION_BITS = 0o777
+    const file = path.join(dir, 'state.json')
+    fs.writeFileSync(file, 'old', { mode: 0o644 })
+
+    await Promise.all([
+      atomicWriteOwnerOnlyFile(file, 'first'),
+      atomicWriteOwnerOnlyFile(file, 'second')
+    ])
+
+    expect(fs.readFileSync(file, 'utf8')).to.equal('second')
+    expect(fs.statSync(file).mode & PERMISSION_BITS).to.equal(OWNER_ONLY_MODE)
+    expect(fs.readdirSync(dir)).to.deep.equal(['state.json'])
   })
 })
