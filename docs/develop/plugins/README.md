@@ -374,6 +374,21 @@ To record deltas sent by the plugin in the server's data log, enable the **Log p
 
 Write the files your plugin keeps to the directory returned by {@link @signalk/server-api!ServerAPI.getDataDirPath | `app.getDataDirPath()`} (`~/.signalk/plugin-config-data/<plugin id>/` by default; for a WASM plugin it is `/`, the root of its virtual filesystem, which the server keeps in `plugin-config-data/<plugin id>/vfs/`), not to the plugin's own folder under `node_modules`, which an update replaces.
 
+### Writing files
+
+A file written in place with `fs.writeFile` is briefly empty or half written, and stays that way if the server stops or the disk fills up in the middle: a client reading it meanwhile, or the plugin itself after a restart, gets broken JSON. Write a file that is read again with `atomicWriteFile` from `@signalk/server-api/files` instead. It writes the data to a temporary file next to it and renames that over the file, so readers see the old or the new contents and never a part of them. Writes to one file run in the order they were made, and the file keeps its permissions.
+
+```javascript
+const { atomicWriteFile } = require('@signalk/server-api/files')
+
+await atomicWriteFile(
+  path.join(app.getDataDirPath(), 'state.json'),
+  JSON.stringify(state)
+)
+```
+
+The plugin needs `@signalk/server-api` as a dependency for this, not only as a development dependency.
+
 ### Caches and backups
 
 Backups of the Signal K data directory include each plugin's data directory. Data the plugin downloads or rebuilds by itself, such as forecasts, tiles or decoded files, gains nothing from being backed up, and a cache rewritten every few hours adds a new copy to every scheduled backup, on the boat and in its cloud storage.
