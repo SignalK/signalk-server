@@ -18,6 +18,7 @@ import { LocalBLEProvider } from './localProvider'
 import { createBluetoothSafe } from './safeBluetooth'
 import { RemoteGatewayProvider } from './remoteProvider'
 import { bleVendorName } from './bleCompanyIds'
+import { GATTFailoverSubscription } from './gattFailover'
 
 import {
   BLEProvider,
@@ -380,14 +381,19 @@ export class BLEApi implements IBLEApi {
       this.providerUnsubscribers.delete(pluginId)
     }
 
+    // Removed before its subscriptions move on, so none moves back to it
+    this.bleProviders.delete(pluginId)
+
     for (const [mac, claim] of this.gattClaims) {
-      if (claim.providerId === pluginId) {
+      if (claim.providerId !== pluginId) continue
+      if (claim.handle instanceof GATTFailoverSubscription) {
+        claim.handle.providerLost(true)
+      } else {
         claim.handle.close().catch(() => {})
         this.gattClaims.delete(mac)
       }
     }
 
-    this.bleProviders.delete(pluginId)
     debug.enabled && debug(`BLE providers remaining: ${this.bleProviders.size}`)
   }
 
@@ -557,27 +563,68 @@ export class BLEApi implements IBLEApi {
     const mac = descriptor.mac.toUpperCase()
     const pending = this.reserveGATTClaim(mac, pluginId)
     try {
-      const providerId = this.selectGATTProvider(mac, 'subscribe')
-      if (!providerId) {
+      // Filled in once the first session is up
+      const claim: { entry?: GATTClaim } = {}
+      const subscription = new GATTFailoverSubscription({
+        mac,
+        failover: descriptor.failover?.enabled !== false,
+        hasProvider: (excluding) =>
+          this.selectGATTProvider(mac, 'subscribe', excluding) !== undefined,
+        canReopenOn: (providerId) =>
+          this.bleProviders.get(providerId)?.methods.supportsGATT() === true &&
+          this.deviceTable
+            .get(mac)
+            ?.seenBy.some((s) => s.providerId === providerId) === true,
+        open: async (excluding, onData) => {
+          const providerId = this.selectGATTProvider(
+            mac,
+            'subscribe',
+            excluding
+          )
+          if (!providerId) return undefined
+          const provider = this.bleProviders.get(providerId)!
+          const session = await provider.methods.subscribeGATT(
+            descriptor,
+            onData
+          )
+          // Its subscriptions were moved on while this one was opening
+          if (this.bleProviders.get(providerId) !== provider) {
+            await session.close().catch(() => undefined)
+            throw new Error(
+              `BLE provider ${providerId} unregistered while subscribing to ${mac}`
+            )
+          }
+          return { providerId, session }
+        },
+        // Notifications can arrive while the session is still being set up or
+        // already being closed, and once the claim is released they are no
+        // longer the plugin's
+        accepts: () => !pending.released,
+        callback,
+        onProviderChange: (providerId) => {
+          if (claim.entry) claim.entry.providerId = providerId
+        },
+        onClose: () => {
+          pending.released = true
+          if (claim.entry?.keepAliveTimer) {
+            clearInterval(claim.entry.keepAliveTimer)
+          }
+          if (this.gattClaims.get(mac) === claim.entry) {
+            this.gattClaims.delete(mac)
+          }
+          debug.enabled && debug(`GATT released: ${mac} (was ${pluginId})`)
+        }
+      })
+      if (!(await subscription.start())) {
         throw new Error(
           `No provider with GATT support and available slots can see ${mac}`
         )
       }
-
-      const provider = this.bleProviders.get(providerId)!
-      // Notifications can arrive while the session is still being set up or
-      // already being closed, and once the claim is released they are no
-      // longer the plugin's
-      const handle = await provider.methods.subscribeGATT(
-        descriptor,
-        (charUuid, data) => {
-          if (!pending.released) callback(charUuid, data)
-        }
-      )
       if (pending.released) {
-        await handle.close()
+        await subscription.close()
         throw releasedWhileConnecting(mac)
       }
+      const providerId = subscription.providerId!
 
       debug.enabled &&
         debug(`GATT claim: ${mac} → ${pluginId} via ${providerId}`)
@@ -601,24 +648,15 @@ export class BLEApi implements IBLEApi {
       }, DEVICE_STALE_MS / 2)
       keepAliveTimer.unref()
 
-      const claimEntry: GATTClaim = {
+      claim.entry = {
         pluginId,
         providerId,
-        handle,
+        handle: subscription,
         keepAliveTimer
       }
-      this.gattClaims.set(mac, claimEntry)
+      this.gattClaims.set(mac, claim.entry)
 
-      const origClose = handle.close.bind(handle)
-      handle.close = async () => {
-        pending.released = true
-        clearInterval(keepAliveTimer)
-        this.gattClaims.delete(mac)
-        debug.enabled && debug(`GATT released: ${mac} (was ${pluginId})`)
-        return origClose()
-      }
-
-      return handle
+      return subscription
     } finally {
       this.pendingGattClaims.delete(mac)
     }
@@ -722,13 +760,20 @@ export class BLEApi implements IBLEApi {
   }
 
   /**
-   * Release all GATT claims held through the given providerId.
-   * Called when a gateway WS disconnects so plugins can re-subscribe
-   * via another provider (or the same one when it reconnects).
+   * Called when a gateway WS disconnects. Its GATT subscriptions move to
+   * another provider; other claims held through it are released so plugins
+   * can claim the device again.
    */
   releaseGATTClaimsForProvider(providerId: string) {
     for (const [mac, claim] of this.gattClaims) {
-      if (claim.providerId === providerId) {
+      if (claim.providerId !== providerId) continue
+      if (claim.handle instanceof GATTFailoverSubscription) {
+        debug.enabled &&
+          debug(
+            `GATT provider offline: ${mac} of ${claim.pluginId} moves on from ${providerId}`
+          )
+        claim.handle.providerLost(false)
+      } else {
         if (claim.keepAliveTimer) clearInterval(claim.keepAliveTimer)
         this.gattClaims.delete(mac)
         debug.enabled &&
@@ -766,7 +811,8 @@ export class BLEApi implements IBLEApi {
 
   private selectGATTProvider(
     mac: string,
-    operation: GATTOperation
+    operation: GATTOperation,
+    excluding?: string
   ): string | undefined {
     const device = this.deviceTable.get(mac)
     if (!device) return undefined
@@ -780,6 +826,7 @@ export class BLEApi implements IBLEApi {
         const provider = this.bleProviders.get(s.providerId)
         return (
           provider &&
+          s.providerId !== excluding &&
           provider.methods.supportsGATT() &&
           provider.methods.availableGATTSlots() > 0 &&
           (operation === 'subscribe' ||
