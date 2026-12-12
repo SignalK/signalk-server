@@ -34,6 +34,7 @@ import {
 } from '../dist/wasm/loader'
 import { socketManager } from '../dist/wasm/bindings/socket-manager'
 import { createEnvImports } from '../src/wasm/bindings/env-imports'
+import { registerActionHandler } from '../src/put'
 import express from 'express'
 import net, { AddressInfo } from 'net'
 import {
@@ -1255,6 +1256,73 @@ export function plugin_stop(): i32 {
       await stopWasmPlugin(pluginId)
 
       expect(registered.size).to.equal(0)
+    })
+
+    describe('supportsPut on stop', () => {
+      const sharedPath = 'electrical.switches.shared.state'
+      let sent: unknown[]
+
+      /** Registers the plugin's PUT handler for sharedPath with the real
+       * action handler registry, recording the deltas it sends */
+      function registerWasmHandler(): void {
+        addStoppablePlugin()
+        sent = []
+        const app = {
+          registerActionHandler,
+          handleMessage: (_id: string, delta: unknown) => sent.push(delta)
+        }
+        const memory = new WebAssembly.Memory({ initial: 1 })
+        const context = Buffer.from('vessels.self')
+        const putPath = Buffer.from(sharedPath)
+        new Uint8Array(memory.buffer).set(context, 0)
+        new Uint8Array(memory.buffer).set(putPath, context.length)
+        const imports = createEnvImports({
+          pluginId,
+          packageName,
+          capabilities: { ...noCapabilities, putHandlers: true },
+          app,
+          memoryRef: { current: memory },
+          rawExports: { current: null },
+          asLoaderInstance: { current: null }
+        })
+        expect(
+          imports.sk_register_put_handler(
+            0,
+            context.length,
+            context.length,
+            putPath.length
+          )
+        ).to.equal(1)
+        sent.length = 0
+      }
+
+      const withdrawal = {
+        updates: [
+          { meta: [{ path: sharedPath, value: { supportsPut: false } }] }
+        ]
+      }
+
+      it('withdraws it when no other handler serves the path', async function () {
+        registerWasmHandler()
+        await stopWasmPlugin(pluginId)
+        expect(sent).to.deep.equal([withdrawal])
+      })
+
+      it('keeps it while another handler serves the path', async function () {
+        const deregisterOther = registerActionHandler(
+          'vessels.self',
+          sharedPath,
+          'other-plugin',
+          () => ({ state: 'COMPLETED', statusCode: 200 })
+        )
+        try {
+          registerWasmHandler()
+          await stopWasmPlugin(pluginId)
+          expect(sent).to.deep.equal([])
+        } finally {
+          deregisterOther()
+        }
+      })
     })
   })
 
