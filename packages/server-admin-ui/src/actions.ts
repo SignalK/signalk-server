@@ -30,6 +30,9 @@ export async function logoutAction(): Promise<void> {
 // Repeated clicks while the settings load share one lookup, so a late
 // answer cannot reopen a dialog that was already cancelled.
 let pendingRestartDialog: Promise<void> | undefined
+// A server that does not answer still gets its restart dialog, with both
+// choices.
+const RESTART_SETTINGS_TIMEOUT_MS = 3000
 
 /**
  * Ask before restarting. When the server keeps its latest values over a
@@ -37,7 +40,8 @@ let pendingRestartDialog: Promise<void> | undefined
  */
 export function restartAction(): Promise<void> {
   pendingRestartDialog ??= fetch(`${window.serverRoutesPrefix}/settings`, {
-    credentials: 'include'
+    credentials: 'include',
+    signal: AbortSignal.timeout(RESTART_SETTINGS_TIMEOUT_MS)
   })
     .then((res) => (res.ok ? res.json() : undefined))
     .then((settings) => settings?.options?.restoreOwnData)

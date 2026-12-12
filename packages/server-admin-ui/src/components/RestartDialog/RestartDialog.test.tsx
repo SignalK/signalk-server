@@ -35,6 +35,7 @@ describe('RestartDialog', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('offers to restart with or without data when data is kept', async () => {
@@ -66,6 +67,33 @@ describe('RestartDialog', () => {
     )
     render(<RestartDialog />)
     await restartAction()
+
+    expect(
+      await screen.findByRole('button', { name: 'Restart with no data' })
+    ).toBeDefined()
+    expect(
+      screen.getByRole('button', { name: 'Restart, keep data' })
+    ).toBeDefined()
+  })
+
+  it('offers both choices when the settings lookup times out', async () => {
+    const timeout = new AbortController()
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () =>
+              reject(init.signal?.reason)
+            )
+          })
+      )
+    )
+    render(<RestartDialog />)
+    const opening = restartAction()
+    timeout.abort(new DOMException('timed out', 'TimeoutError'))
+    await opening
 
     expect(
       await screen.findByRole('button', { name: 'Restart with no data' })
