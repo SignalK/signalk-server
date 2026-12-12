@@ -846,10 +846,34 @@ export default class DeltaCache {
     parts: string[]
   ): StringKeyed | undefined {
     const treeLeaf = getLeafObject(this.fullTreeRoot(), parts, false)
-    return fullTreeEntry(treeLeaf, fullTreeSourceId(msg))?.timestamp ===
-      msg.timestamp
-      ? treeLeaf
-      : undefined
+    const treeSourceId = fullTreeSourceId(msg)
+    if (fullTreeEntry(treeLeaf, treeSourceId)?.timestamp !== msg.timestamp) {
+      return undefined
+    }
+    return this.hasLiveTreeWrite(parts, treeSourceId, msg.timestamp)
+      ? undefined
+      : treeLeaf
+  }
+
+  // The tree keeps no record of which write it holds, but every live v1
+  // value it holds is also in the cache. A live value with the restored
+  // timestamp under the same tree source id is what the tree holds now.
+  private hasLiveTreeWrite(
+    parts: string[],
+    treeSourceId: string,
+    timestamp: string
+  ): boolean {
+    const leaf = getLeafObject(this.cache, parts, false)
+    for (const cached of Object.values<NormalizedDelta>(leaf ?? {})) {
+      if (
+        cached?.timestamp === timestamp &&
+        !this.restoredMessages.has(cached) &&
+        fullTreeSourceId(cached) === treeSourceId
+      ) {
+        return true
+      }
+    }
+    return false
   }
 
   /**

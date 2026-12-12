@@ -907,6 +907,20 @@ describe('delta cache persistence', function () {
       expect(Object.keys(leaf.values ?? {})).to.not.include('can0.35')
     })
 
+    it('keeps a live value that reused the restored timestamp', function () {
+      const { app, clock } = restoreAfterReboot()
+      ingest(
+        app,
+        valueDelta(SELF, 'environment.depth.belowKeel', 3.9, timestamp)
+      )
+
+      expect(setClock(app, clock, 3 * HOUR_MS)).to.equal(true)
+      expect(fullTreeDepth(app)).to.equal(3.9)
+      expect(cachedPaths(app, SELF)).to.deep.equal([
+        { path: 'environment.depth.belowKeel', value: 3.9 }
+      ])
+    })
+
     it('keeps waiting while the clock runs evenly', function () {
       const { app, clock } = restoreAfterReboot()
 
