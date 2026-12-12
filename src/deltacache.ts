@@ -800,17 +800,15 @@ export default class DeltaCache {
    * for example under another alias of the same source.
    */
   dropRestoredValues() {
-    const root = this.fullTreeRoot()
     for (const msg of this.restoredValues) {
       const parts = this.getContextAndPathParts(msg)
-      const leaf = getLeafObject(this.cache, parts, false)
-      if (leaf?.[msg.$source] === msg) {
+      const leaf = this.restoredCacheLeaf(msg, parts)
+      if (leaf) {
         delete leaf[msg.$source]
       }
-      const treeLeaf = getLeafObject(root, parts, false)
-      const treeSourceId = fullTreeSourceId(msg)
-      if (fullTreeEntry(treeLeaf, treeSourceId)?.timestamp === msg.timestamp) {
-        pruneSourceFromLeaf(treeLeaf, treeSourceId)
+      const treeLeaf = this.restoredFullTreeLeaf(msg, parts)
+      if (treeLeaf) {
+        pruneSourceFromLeaf(treeLeaf, fullTreeSourceId(msg))
       }
     }
     this.restoredValues = []
@@ -821,17 +819,37 @@ export default class DeltaCache {
   }
 
   /**
-   * How many restored values are still in the cache, not yet replaced by
-   * live data or pruned with their context.
+   * How many restored values the cache or the FullSignalK tree still
+   * holds, not yet replaced by live data or pruned with their context.
    */
   countRestoredValues(): number {
-    this.restoredValues = this.restoredValues.filter(
-      (msg) =>
-        getLeafObject(this.cache, this.getContextAndPathParts(msg), false)?.[
-          msg.$source
-        ] === msg
-    )
+    this.restoredValues = this.restoredValues.filter((msg) => {
+      const parts = this.getContextAndPathParts(msg)
+      return (
+        this.restoredCacheLeaf(msg, parts) !== undefined ||
+        this.restoredFullTreeLeaf(msg, parts) !== undefined
+      )
+    })
     return this.restoredValues.length
+  }
+
+  private restoredCacheLeaf(
+    msg: NormalizedDelta,
+    parts: string[]
+  ): StringKeyed | undefined {
+    const leaf = getLeafObject(this.cache, parts, false)
+    return leaf?.[msg.$source] === msg ? leaf : undefined
+  }
+
+  private restoredFullTreeLeaf(
+    msg: NormalizedDelta,
+    parts: string[]
+  ): StringKeyed | undefined {
+    const treeLeaf = getLeafObject(this.fullTreeRoot(), parts, false)
+    return fullTreeEntry(treeLeaf, fullTreeSourceId(msg))?.timestamp ===
+      msg.timestamp
+      ? treeLeaf
+      : undefined
   }
 
   /**

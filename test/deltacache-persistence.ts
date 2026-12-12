@@ -870,6 +870,43 @@ describe('delta cache persistence', function () {
       expect(setClock(app, clock, 0)).to.equal(true)
     })
 
+    it('keeps watching while the data tree still holds a restored value', async function () {
+      const { app, clock } = restoreAfterReboot()
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      // The same device again, now known by its CAN name in the tree, so
+      // live data replaces the restored values in the cache only.
+      const now = new Date().toISOString()
+      for (const [pathName, value] of [
+        ['environment.depth.belowKeel', 3.9],
+        ['tanks.fuel.0.currentLevel', 0.5]
+      ] as const) {
+        ingest(app, {
+          context: SELF,
+          updates: [
+            {
+              source: {
+                label: 'can0',
+                type: 'NMEA2000',
+                src: '35',
+                canName: 'c0ffee'
+              },
+              $source: 'can0.35',
+              timestamp: now,
+              values: [{ path: pathName, value }]
+            }
+          ]
+        } as unknown as Delta)
+      }
+      expect(setClock(app, clock, 0)).to.equal(false)
+
+      expect(setClock(app, clock, 3 * HOUR_MS)).to.equal(true)
+      const leaf = (app.signalk as FullSignalK).retrieve().vessels[
+        'urn:mrn:imo:mmsi:230000001'
+      ].environment.depth.belowKeel
+      expect(leaf.value).to.equal(3.9)
+      expect(Object.keys(leaf.values ?? {})).to.not.include('can0.35')
+    })
+
     it('keeps waiting while the clock runs evenly', function () {
       const { app, clock } = restoreAfterReboot()
 
