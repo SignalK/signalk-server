@@ -24,6 +24,7 @@ You do not have to install Signal K Server yourself. Several commercially availa
 
 > [!NOTE]
 > Signal K server requires [NodeJS](https://nodejs.org) version >= 22.12 (version 24 recommended) be installed on the target system.
+> The bundled alerts provider needs Node.js 22.13 or later in the 22 line, or 23.4 or later; on Node.js 22.12 and 23.0 to 23.3 the server runs without alerts.
 
 ## Getting Started
 

@@ -14,6 +14,11 @@ type SchemaObject = Record<string, any>
 /** Properties not part of OpenAPI 3.0 Schema Object spec */
 const NON_STANDARD_PROPS = new Set(['units', 'additionalItems'])
 
+const EXCLUSIVE_BOUNDS = [
+  ['exclusiveMinimum', 'minimum'],
+  ['exclusiveMaximum', 'maximum']
+] as const
+
 // OpenAPI 3.0 has no patternProperties, so the key patterns are dropped and
 // their value schemas apply to every additional property instead.
 function patternPropertiesToAdditional(obj: SchemaObject) {
@@ -82,6 +87,14 @@ function sanitize(obj: any): any {
   for (const keyword of ['anyOf', 'oneOf']) {
     if (Array.isArray(obj[keyword])) {
       nullMemberToNullable(obj, keyword)
+    }
+  }
+  // OpenAPI 3.0 takes the JSON Schema draft 4 form: the bound in minimum or
+  // maximum, and a boolean saying it is exclusive.
+  for (const [exclusive, bound] of EXCLUSIVE_BOUNDS) {
+    if (typeof obj[exclusive] === 'number') {
+      obj[bound] = obj[exclusive]
+      obj[exclusive] = true
     }
   }
   for (const key of Object.keys(obj)) {

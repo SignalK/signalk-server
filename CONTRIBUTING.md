@@ -24,6 +24,8 @@ Don't worry if some of the instructions seem overly specific or prescriptive - t
 
 ### Running the development server
 
+Development needs Node 22.13.0 or later on Node 22, or 23.4.0 or later: the test suite loads the `node:sqlite` module, which earlier releases provide only behind a flag. `.nvmrc` names a version that works.
+
 1. Clone the repository:
 
    ```shell

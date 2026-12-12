@@ -858,6 +858,45 @@ export default class DeltaCache {
   }
 
   /**
+   * Forget every source's value at `path` in a context, and every branch
+   * above it the removal leaves empty, so a value that has ended is no
+   * longer replayed to new subscribers. Paths nested under `path` share
+   * its node and stay.
+   */
+  removePath(contextKey: string, path: string) {
+    const contextParts = contextKey.split('.')
+    const parts = contextParts.concat(path.split('.'))
+    const chain: Array<Record<string, unknown>> = [this.cache]
+    for (const part of parts) {
+      const node = chain[chain.length - 1]
+      if (FORBIDDEN_PATH_KEYS.has(part) || !Object.hasOwn(node, part)) {
+        return
+      }
+      chain.push(node[part] as Record<string, unknown>)
+    }
+    const node = chain[parts.length]
+    for (const key of Object.keys(node)) {
+      if ((node[key] as Partial<NormalizedDelta>).path === path) {
+        delete node[key]
+      }
+    }
+    if (Object.keys(node).length === 0) {
+      for (let depth = parts.length; depth > contextParts.length; depth--) {
+        const parent = chain[depth - 1]
+        delete parent[parts[depth - 1]]
+        if (Object.keys(parent).length > 0) {
+          break
+        }
+      }
+    }
+    const prefKey = contextKey + '\0' + path
+    if (this.preferredSources.delete(prefKey)) {
+      this.livePreferredDirtyPaths.add(prefKey)
+      this.scheduleLivePreferredEmit()
+    }
+  }
+
+  /**
    * Everything deleteContext drops except the preferredSources sweep,
    * which walks the whole map and so is batched by pruneContexts.
    */
@@ -901,12 +940,20 @@ export default class DeltaCache {
     }
   }
 
-  pruneContexts(seconds: number) {
+  /**
+   * Delete every context not modified in `seconds`, except those `keep`
+   * holds: a context can outlive its updates, such as one whose only data
+   * is an active alert.
+   */
+  pruneContexts(
+    seconds: number,
+    keep: (contextKey: string) => boolean = () => false
+  ) {
     debug('pruning contexts...')
     const threshold = Date.now() - seconds * 1000
     const pruned = new Set<string>()
     for (const contextKey in this.lastModifieds) {
-      if (this.lastModifieds[contextKey] < threshold) {
+      if (this.lastModifieds[contextKey] < threshold && !keep(contextKey)) {
         this.deleteContextEntries(contextKey)
         delete this.lastModifieds[contextKey]
         pruned.add(contextKey)
@@ -976,7 +1023,8 @@ export default class DeltaCache {
         const child = node[key]
         if (!child || typeof child !== 'object') continue
         if (child.path !== undefined && child.value !== undefined) {
-          if (pathParts[0] === 'notifications') return
+          if (pathParts[0] === 'notifications' || pathParts[0] === 'alerts')
+            return
           const sources = Object.keys(node).filter((k) => {
             const v = node[k]
             return (
@@ -1026,10 +1074,11 @@ export default class DeltaCache {
           const child = node[key]
           if (!child || typeof child !== 'object') continue
           if (child.path !== undefined && child.value !== undefined) {
-            // Notifications are events, not measurements — the priority
+            // Notifications and alerts are events, not measurements — the priority
             // engine never dedupes them (see deltaPriority.ts), so they
             // must not surface as multi-source paths in the priorities UI.
-            if (pathParts[0] === 'notifications') return
+            if (pathParts[0] === 'notifications' || pathParts[0] === 'alerts')
+              return
             const sources = Object.keys(node).filter((k) => {
               const v = node[k]
               return (
@@ -1061,7 +1110,12 @@ export default class DeltaCache {
     if (persisted) {
       for (const [path, entries] of Object.entries(persisted)) {
         if (!Array.isArray(entries)) continue
-        if (path === 'notifications' || path.startsWith('notifications.')) {
+        if (
+          path === 'notifications' ||
+          path.startsWith('notifications.') ||
+          path === 'alerts' ||
+          path.startsWith('alerts.')
+        ) {
           continue
         }
         // Fan-out path (sentinel `*` entry): keep the path anchored to
@@ -1209,7 +1263,8 @@ export default class DeltaCache {
         const child = node[key]
         if (!child || typeof child !== 'object') continue
         if (child.path !== undefined && child.value !== undefined) {
-          if (pathParts[0] === 'notifications') return
+          if (pathParts[0] === 'notifications' || pathParts[0] === 'alerts')
+            return
           const path = pathParts.join('.')
           const pathLive =
             livePublishers[path] ?? (livePublishers[path] = new Set<string>())

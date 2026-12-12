@@ -8,6 +8,9 @@ import { WeatherApi } from './weather'
 import { AutopilotApi } from './autopilot'
 import { RadarApi } from './radar'
 import { BLEApi } from './ble'
+import { AlertsApiRegistry, AlertsApplication } from './alerts/registry'
+import { initAlertsRoutes } from './alerts'
+import { AlertDeltas, AlertDeltasApplication } from './alerts/deltas'
 import { HistoryApiHttpRegistry, HistoryApplication } from './history'
 import { TrackApiHttpRegistry, TrackApplication } from './tracks'
 import { SignalKApiId, WithFeatures } from '@signalk/server-api'
@@ -109,6 +112,21 @@ export const startApis = (
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   ;(app as any).historyApiHttpRegistry = historyApiHttpRegistry
   apiList.push('history')
+
+  const alertsApiRegistry = new AlertsApiRegistry(
+    app as typeof app & Pick<AlertsApplication, 'selfContext'>
+  )
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ;(app as any).alertsApiRegistry = alertsApiRegistry
+  initAlertsRoutes(app, alertsApiRegistry)
+  apiList.push('alerts')
+  const alertDeltas = new AlertDeltas(
+    app as typeof app & AlertDeltasApplication,
+    alertsApiRegistry
+  )
+  alertDeltas.start()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  ;(app as any).alertDeltas = alertDeltas
 
   const trackApiHttpRegistry = new TrackApiHttpRegistry(app as TrackApplication)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
