@@ -29,6 +29,7 @@ import {
   Delta,
   FORBIDDEN_PATH_KEYS,
   NormalizedDelta,
+  Path,
   SourceRef
 } from '@signalk/server-api'
 import { isFanOutPriorities, sourceRefIdentity } from './deltaPriority'
@@ -152,6 +153,7 @@ export default class DeltaCache {
   // is kept over one restart, not forever.
   private restoredMessages = new WeakSet<NormalizedDelta>()
   app: SignalKServer
+  private streambundle: StreamBundle
   defaults: any
   sourceDeltas: StringKeyed = {}
   cachedContextPaths: {
@@ -190,6 +192,7 @@ export default class DeltaCache {
 
   constructor(app: SignalKServer, streambundle: StreamBundle) {
     this.app = app
+    this.streambundle = streambundle
     streambundle.keys.onValue((key) => {
       if (this.subscribedPaths.has(key)) return
       this.subscribedPaths.add(key)
@@ -768,6 +771,9 @@ export default class DeltaCache {
         leaf[msg.$source] = msg
         this.restoredValues.push(msg)
         this.restoredMessages.add(msg)
+        // Subscriptions replay cached values only for paths the stream
+        // bundle knows, and a restored path has had no live delta yet.
+        this.streambundle.getBus(msg.path as Path)
       }
       return true
     }
@@ -789,25 +795,22 @@ export default class DeltaCache {
 
   /**
    * Remove the restored values that live data has not replaced yet, from
-   * both the cache and the FullSignalK tree. A live value from the same
-   * source replaces the cached message object and carries a newer
-   * timestamp, so it is never removed.
+   * both the cache and the FullSignalK tree. Each store is checked on its
+   * own, as a live value can replace a restored one in one store only,
+   * for example under another alias of the same source.
    */
   dropRestoredValues() {
-    const root = (this.app.signalk as any)?.root ?? {}
+    const root = this.fullTreeRoot()
     for (const msg of this.restoredValues) {
       const parts = this.getContextAndPathParts(msg)
       const leaf = getLeafObject(this.cache, parts, false)
-      if (leaf?.[msg.$source] !== msg) continue
-      delete leaf[msg.$source]
+      if (leaf?.[msg.$source] === msg) {
+        delete leaf[msg.$source]
+      }
       const treeLeaf = getLeafObject(root, parts, false)
-      const treeEntry = treeLeaf?.values
-        ? treeLeaf.values[msg.$source]
-        : treeLeaf?.$source === msg.$source
-          ? treeLeaf
-          : undefined
-      if (treeEntry?.timestamp === msg.timestamp) {
-        pruneSourceFromLeaf(treeLeaf, msg.$source)
+      const treeSourceId = fullTreeSourceId(msg)
+      if (fullTreeEntry(treeLeaf, treeSourceId)?.timestamp === msg.timestamp) {
+        pruneSourceFromLeaf(treeLeaf, treeSourceId)
       }
     }
     this.restoredValues = []
@@ -815,6 +818,51 @@ export default class DeltaCache {
 
   forgetRestoredValues() {
     this.restoredValues = []
+  }
+
+  /**
+   * How many restored values are still in the cache, not yet replaced by
+   * live data or pruned with their context.
+   */
+  countRestoredValues(): number {
+    this.restoredValues = this.restoredValues.filter(
+      (msg) =>
+        getLeafObject(this.cache, this.getContextAndPathParts(msg), false)?.[
+          msg.$source
+        ] === msg
+    )
+    return this.restoredValues.length
+  }
+
+  /**
+   * Whether the FullSignalK tree holds this cached value. v2 deltas are
+   * cached but kept out of the tree, so a restore must not put them there.
+   */
+  isInFullTree(delta: Delta): boolean {
+    const update = delta.updates?.[0]
+    if (!update || !('values' in update)) {
+      return false
+    }
+    const path = update.values?.[0]?.path
+    if (typeof path !== 'string' || typeof delta.context !== 'string') {
+      return false
+    }
+    if (path.length === 0) {
+      return true
+    }
+    const treeLeaf = getLeafObject(
+      this.fullTreeRoot(),
+      delta.context.split('.').concat(path.split('.')),
+      false
+    )
+    return (
+      fullTreeEntry(treeLeaf, fullTreeSourceId(update))?.timestamp ===
+      update.timestamp
+    )
+  }
+
+  private fullTreeRoot(): StringKeyed {
+    return (this.app.signalk as { root?: StringKeyed } | undefined)?.root ?? {}
   }
 
   setSourceDelta(key: string, delta: any) {
@@ -1654,7 +1702,10 @@ export default class DeltaCache {
       // the winner the newest value is kept, whatever the cache order.
       if (this.canonicaliseSourceRef(d.$source) === preferred) {
         const kept = byPath.get(key)
-        if (!hasPreferred.has(key) || (kept && d.timestamp > kept.timestamp)) {
+        if (
+          !hasPreferred.has(key) ||
+          (kept && Date.parse(d.timestamp) > Date.parse(kept.timestamp))
+        ) {
           byPath.set(key, d)
           hasPreferred.add(key)
         }
@@ -1895,6 +1946,25 @@ function getLeafObject(
  * REST and WS-replay views keep serving stale values for the evicted
  * source even though the deltacache is empty.
  */
+// FullSignalK keys a value by the id of its source object, which can
+// differ from the $source the cache uses.
+function fullTreeSourceId(update: {
+  source?: unknown
+  $source?: string
+}): string {
+  return getSourceId(update.source || update.$source)
+}
+
+function fullTreeEntry(
+  treeLeaf: StringKeyed | null | undefined,
+  treeSourceId: string
+): StringKeyed | undefined {
+  if (treeLeaf?.values) {
+    return treeLeaf.values[treeSourceId]
+  }
+  return treeLeaf?.$source === treeSourceId ? treeLeaf : undefined
+}
+
 function pruneSourceFromLeaf(node: any, sourceRef: string): void {
   // Multi-source leaf: { values: { <sourceRef>: {...}, ... }, ... }
   if (node.values && typeof node.values === 'object') {

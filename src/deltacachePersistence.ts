@@ -1,10 +1,10 @@
-import { mkdir } from 'fs/promises'
+import { mkdir, rm } from 'fs/promises'
 import { readFileSync, unlinkSync } from 'fs'
 import { uptime } from 'os'
 import { join } from 'path'
 import { performance } from 'perf_hooks'
 import { Delta, FullSignalK } from '@signalk/server-api'
-import { atomicWriteFile } from './atomicWrite'
+import { atomicWriteOwnerOnlyFile } from './atomicWrite'
 import { createDebug } from './debug'
 import type DeltaCache from './deltacache'
 import { SERVERSTATEDIRNAME } from './serverstate/store'
@@ -30,6 +30,9 @@ const BASE_DATA_SOURCE = 'defaults'
 // An alarm is an event rather than a measurement, and a restored one would
 // lack the state the notification manager keeps for clearing it.
 const NOTIFICATIONS_PATH_PREFIX = 'notifications.'
+// Other contexts, such as aids to navigation or aircraft, are not covered
+// by the other vessels setting.
+const VESSELS_CONTEXT_PREFIX = 'vessels.'
 
 export interface DeltaCachePersistenceApp {
   config: {
@@ -43,7 +46,7 @@ export interface DeltaCachePersistenceApp {
   }
   selfContext: string
   deltaCache: DeltaCache
-  signalk: Pick<FullSignalK, 'restoreDelta'>
+  signalk: Pick<FullSignalK, 'restoreDelta' | 'lastModifieds'>
 }
 
 /**
@@ -56,13 +59,28 @@ interface SavedDeltaCache {
   bootId?: string
   uptimeSeconds: number
   deltas: Delta[]
+  // v2 values, which live in the cache but not in the FullSignalK tree
+  cacheOnlyDeltas?: Delta[]
 }
 
-/** When a restore happened, to work out the real downtime once the clock is set. */
+/**
+ * When a restore happened, to work out the real downtime and the real age
+ * of the restored contexts once the clock is set.
+ */
 export interface RestoreClock {
   savedAt: number
   restoredAt: number
   restoredAtMonotonic: number
+  appliedStepMs: number
+  contexts: Map<string, RestoredContext>
+}
+
+interface RestoredContext {
+  // The latest saved timestamp of the context's values
+  latestMs: number
+  // What the context was given as its last-modified time, until live data
+  // or pruning changes it
+  lastModified: number
 }
 
 export interface StopOptions {
@@ -81,15 +99,33 @@ function readBootId(): string | undefined {
   }
 }
 
-function restoreMaxAgeMs(minutes: number | undefined): number {
-  const validMinutes =
-    typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0
-      ? minutes
-      : DEFAULT_RESTORE_MAX_AGE_MINUTES
-  return validMinutes * MS_PER_MINUTE
+/** The maximum age in use: an invalid setting falls back to the default. */
+export function effectiveRestoreMaxAgeMinutes(
+  minutes: number | undefined
+): number {
+  return typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0
+    ? minutes
+    : DEFAULT_RESTORE_MAX_AGE_MINUTES
 }
 
-function isRestorable(delta: Delta): boolean {
+function restoreMaxAgeMs(minutes: number | undefined): number {
+  return effectiveRestoreMaxAgeMinutes(minutes) * MS_PER_MINUTE
+}
+
+function isKeptContext(
+  context: string,
+  selfContext: string,
+  restoreOtherVessels: boolean | undefined
+): boolean {
+  return (
+    context === selfContext ||
+    (restoreOtherVessels === true && context.startsWith(VESSELS_CONTEXT_PREFIX))
+  )
+}
+
+function isRestorable(
+  delta: Delta
+): delta is Delta & { context: NonNullable<Delta['context']> } {
   return (
     typeof delta?.context === 'string' &&
     Array.isArray(delta.updates) &&
@@ -109,7 +145,9 @@ function isSavedDeltaCache(data: unknown): data is SavedDeltaCache {
   return (
     typeof saved?.savedAt === 'number' &&
     typeof saved.uptimeSeconds === 'number' &&
-    Array.isArray(saved.deltas)
+    Array.isArray(saved.deltas) &&
+    (saved.cacheOnlyDeltas === undefined ||
+      Array.isArray(saved.cacheOnlyDeltas))
   )
 }
 
@@ -130,33 +168,79 @@ function isWorthSaving(delta: Delta): boolean {
 
 /**
  * Save the cached values on a clean stop so that the next start can
- * restore them.
+ * restore them. Nothing is written once the signal is aborted.
  */
 export async function saveDeltaCache(
-  app: DeltaCachePersistenceApp
+  app: DeltaCachePersistenceApp,
+  signal?: AbortSignal
 ): Promise<void> {
   const { restoreOwnData, restoreOtherVessels } = app.config.settings
   if (!restoreOwnData) {
     return
   }
-  const matcher: ContextMatcher = restoreOtherVessels
-    ? () => true
-    : ({ context }) => context === app.selfContext
-  const deltas = app.deltaCache
-    .getCachedDeltas(matcher, undefined, undefined, 'preferred', true, true)
-    .filter(isWorthSaving)
+  const matcher: ContextMatcher = ({ context }) =>
+    isKeptContext(context, app.selfContext, restoreOtherVessels)
+  const deltas: Delta[] = []
+  const cacheOnlyDeltas: Delta[] = []
+  for (const delta of app.deltaCache.getCachedDeltas(
+    matcher,
+    undefined,
+    undefined,
+    'preferred',
+    true,
+    true
+  )) {
+    if (isWorthSaving(delta)) {
+      ;(app.deltaCache.isInFullTree(delta) ? deltas : cacheOnlyDeltas).push(
+        delta
+      )
+    }
+  }
   const filePath = deltaCacheFilePath(app.config.configPath)
   await mkdir(join(app.config.configPath, SERVERSTATEDIRNAME), {
     recursive: true
   })
+  signal?.throwIfAborted()
   const saved: SavedDeltaCache = {
     savedAt: Date.now(),
     bootId: readBootId(),
     uptimeSeconds: uptime(),
-    deltas
+    deltas,
+    cacheOnlyDeltas
   }
-  await atomicWriteFile(filePath, JSON.stringify(saved))
-  debug('Saved %d cached values to %s', deltas.length, filePath)
+  // Positions of the own vessel and of others are not for other local
+  // users to read.
+  await atomicWriteOwnerOnlyFile(filePath, JSON.stringify(saved))
+  debug(
+    'Saved %d cached values to %s',
+    deltas.length + cacheOnlyDeltas.length,
+    filePath
+  )
+}
+
+/**
+ * Save as saveDeltaCache does, but give up after timeoutMs, so that a
+ * stalled disk cannot use up the time a shutdown has.
+ */
+export function saveDeltaCacheWithin(
+  app: DeltaCachePersistenceApp,
+  timeoutMs: number
+): Promise<void> {
+  const signal = AbortSignal.timeout(timeoutMs)
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), {
+      once: true
+    })
+  })
+  return Promise.race([saveDeltaCache(app, signal), timedOut])
+}
+
+/**
+ * Remove a file saved earlier, so that a stop that keeps no data is not
+ * followed by a start that restores it.
+ */
+export function removeSavedDeltaCache(configPath: string): Promise<void> {
+  return rm(deltaCacheFilePath(configPath), { force: true })
 }
 
 /**
@@ -218,43 +302,58 @@ export function restoreDeltaCache(app: DeltaCachePersistenceApp): void {
     return
   }
 
-  const { deltas } = saved
   const oldestOtherVesselMs =
     now -
     (pruneContextsMinutes || DEFAULT_PRUNE_CONTEXTS_MINUTES) * MS_PER_MINUTE
-  for (const delta of deltas as Delta[]) {
-    if (!isRestorable(delta)) {
-      continue
+  const contexts = new Map<string, RestoredContext>()
+  const restore = (delta: Delta, intoFullTree: boolean) => {
+    if (
+      !isRestorable(delta) ||
+      !isKeptContext(delta.context, app.selfContext, restoreOtherVessels)
+    ) {
+      return
     }
     const isSelf = delta.context === app.selfContext
-    if (!isSelf && !restoreOtherVessels) {
-      continue
-    }
-    const timestampMs = Date.parse(delta?.updates?.[0]?.timestamp ?? '')
+    const timestampMs = Date.parse(delta.updates?.[0]?.timestamp ?? '')
     if (!Number.isFinite(timestampMs)) {
-      continue
+      return
     }
     if (!isSelf && timestampMs < oldestOtherVesselMs) {
-      continue
+      return
     }
-    // Other vessels age out by their last real update, so a restored AIS
-    // target is pruned as if the server had never stopped. A timestamp in
-    // the future is capped so that it cannot keep a target forever.
-    const lastModified = isSelf ? now : Math.min(timestampMs, now)
-    if (app.deltaCache.restoreDelta(delta, lastModified)) {
+    // The own vessel counts as modified at the restore.
+    const latestMs = isSelf ? Number.POSITIVE_INFINITY : timestampMs
+    const lastModified = restoredLastModified(latestMs, now)
+    if (!app.deltaCache.restoreDelta(delta, lastModified)) {
+      return
+    }
+    if (intoFullTree) {
       app.signalk.restoreDelta(delta, lastModified)
     }
+    const known = contexts.get(delta.context)
+    contexts.set(delta.context, {
+      latestMs: Math.max(known?.latestMs ?? latestMs, latestMs),
+      lastModified: Math.max(known?.lastModified ?? lastModified, lastModified)
+    })
   }
-  debug('Restored %d cached values', deltas.length)
+  for (const delta of saved.deltas) {
+    restore(delta, true)
+  }
+  for (const delta of saved.cacheOnlyDeltas ?? []) {
+    restore(delta, false)
+  }
+  debug('Restored values of %d contexts', contexts.size)
 
-  if (sameBoot) {
+  if (sameBoot || contexts.size === 0) {
     app.deltaCache.forgetRestoredValues()
     return
   }
   const clock: RestoreClock = {
     savedAt: saved.savedAt,
     restoredAt: now,
-    restoredAtMonotonic: performance.now()
+    restoredAtMonotonic: performance.now(),
+    appliedStepMs: 0,
+    contexts
   }
   const timer = setInterval(() => {
     if (checkRestoreClock(app, clock)) {
@@ -265,10 +364,12 @@ export function restoreDeltaCache(app: DeltaCachePersistenceApp): void {
 }
 
 /**
- * Once the wall clock has been set, the real time of the restore is known.
- * If the server was off for longer than the maximum age after all, the
- * restored values that live data has not replaced are dropped. Returns
- * whether the check is done.
+ * Follow the wall clock after a restore that came after a reboot. Each
+ * time the clock is set, by NTP or a GNSS time source, possibly more than
+ * once, the restored contexts are aged by the real time, and if the server
+ * was off for longer than the maximum age after all, the restored values
+ * that live data has not replaced are dropped. Returns whether there is
+ * nothing left to follow.
  */
 export function checkRestoreClock(
   app: DeltaCachePersistenceApp,
@@ -278,16 +379,61 @@ export function checkRestoreClock(
 ): boolean {
   const sinceRestoreMs = monotonicNow - clock.restoredAtMonotonic
   const clockStepMs = wallNow - clock.restoredAt - sinceRestoreMs
-  if (Math.abs(clockStepMs) < CLOCK_STEP_THRESHOLD_MS) {
-    return false
+  const newStepMs = clockStepMs - clock.appliedStepMs
+  if (Math.abs(newStepMs) >= CLOCK_STEP_THRESHOLD_MS) {
+    clock.appliedStepMs = clockStepMs
+    updateRestoredLastModifieds(app, clock, clock.restoredAt + clockStepMs)
+    const maxAgeMs = restoreMaxAgeMs(app.config.settings.restoreMaxAgeMinutes)
+    const downtimeMs = wallNow - sinceRestoreMs - clock.savedAt
+    if (downtimeMs > maxAgeMs) {
+      debug('Clock was set, dropping values restored after a long downtime')
+      app.deltaCache.dropRestoredValues()
+      return true
+    }
   }
-  const maxAgeMs = restoreMaxAgeMs(app.config.settings.restoreMaxAgeMinutes)
-  const downtimeMs = wallNow - sinceRestoreMs - clock.savedAt
-  if (downtimeMs > maxAgeMs) {
-    debug('Clock was set, dropping values restored after a long downtime')
-    app.deltaCache.dropRestoredValues()
-  } else {
-    app.deltaCache.forgetRestoredValues()
+  return (
+    app.deltaCache.countRestoredValues() === 0 &&
+    countRestoredContexts(app, clock) === 0
+  )
+}
+
+/**
+ * Other vessels age out by their last real update, so a restored AIS
+ * target is pruned as if the server had never stopped. A timestamp after
+ * the restore is capped so that it cannot keep a target forever.
+ */
+function restoredLastModified(latestMs: number, restoredAtMs: number): number {
+  return Math.min(latestMs, restoredAtMs)
+}
+
+function updateRestoredLastModifieds(
+  app: DeltaCachePersistenceApp,
+  clock: RestoreClock,
+  restoredAtMs: number
+): void {
+  for (const [context, restored] of clock.contexts) {
+    const lastModified = restoredLastModified(restored.latestMs, restoredAtMs)
+    if (app.deltaCache.lastModifieds[context] === restored.lastModified) {
+      app.deltaCache.lastModifieds[context] = lastModified
+    }
+    if (app.signalk.lastModifieds[context] === restored.lastModified) {
+      app.signalk.lastModifieds[context] = lastModified
+    }
+    restored.lastModified = lastModified
   }
-  return true
+}
+
+function countRestoredContexts(
+  app: DeltaCachePersistenceApp,
+  clock: RestoreClock
+): number {
+  for (const [context, restored] of clock.contexts) {
+    if (
+      app.deltaCache.lastModifieds[context] !== restored.lastModified &&
+      app.signalk.lastModifieds[context] !== restored.lastModified
+    ) {
+      clock.contexts.delete(context)
+    }
+  }
+  return clock.contexts.size
 }

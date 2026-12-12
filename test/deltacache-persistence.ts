@@ -3,14 +3,17 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { performance } from 'perf_hooks'
+import WebSocket from 'ws'
 import { Delta, FullSignalK } from '@signalk/server-api'
 import DeltaCache from '../src/deltacache'
 import {
   checkRestoreClock,
   DeltaCachePersistenceApp,
   deltaCacheFilePath,
+  RestoreClock,
   restoreDeltaCache,
   saveDeltaCache,
+  saveDeltaCacheWithin,
   StopOptions
 } from '../src/deltacachePersistence'
 import {
@@ -62,10 +65,23 @@ describe('delta cache persistence', function () {
       on: () => undefined,
       emit: () => undefined
     }
-    const streambundle = { keys: { onValue: () => undefined } }
+    const announcedPaths: string[] = []
+    const streambundle = {
+      keys: { onValue: () => undefined },
+      getBus: (busPath: string) => {
+        announcedPaths.push(busPath)
+        return { onValue: () => undefined }
+      }
+    }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const deltaCache = new DeltaCache(app as any, streambundle as any)
-    return Object.assign(app, { deltaCache })
+    return Object.assign(app, { deltaCache, announcedPaths })
+  }
+
+  // As the server dispatches a v1 delta: into the cache and the data tree.
+  function ingest(app: DeltaCachePersistenceApp, delta: Delta) {
+    app.deltaCache.ingestDelta(delta)
+    ;(app.signalk as FullSignalK).addDelta(structuredClone(delta))
   }
 
   function cachedPaths(app: DeltaCachePersistenceApp, context: string) {
@@ -116,10 +132,12 @@ describe('delta cache persistence', function () {
   it('restores own vessel values with their original timestamps', async function () {
     const before = makeApp({ restoreOwnData: true })
     const timestamp = new Date(Date.now() - 3600 * 1000).toISOString()
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(SELF, 'tanks.fuel.0.currentLevel', 0.62, timestamp)
     )
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(OTHER, 'navigation.speedOverGround', 3.1, timestamp)
     )
     await saveDeltaCache(before)
@@ -156,10 +174,9 @@ describe('delta cache persistence', function () {
     const before = makeApp(settings)
     const recent = new Date(Date.now() - 10 * 60 * 1000).toISOString()
     const old = new Date(Date.now() - 2 * 3600 * 1000).toISOString()
-    before.deltaCache.ingestDelta(
-      valueDelta(OTHER, 'navigation.speedOverGround', 3.1, recent)
-    )
-    before.deltaCache.ingestDelta(
+    ingest(before, valueDelta(OTHER, 'navigation.speedOverGround', 3.1, recent))
+    ingest(
+      before,
       valueDelta(
         'vessels.urn:mrn:imo:mmsi:230000003',
         'navigation.speedOverGround',
@@ -185,9 +202,7 @@ describe('delta cache persistence', function () {
     const settings = { restoreOwnData: true, restoreOtherVessels: true }
     const before = makeApp(settings)
     const future = new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString()
-    before.deltaCache.ingestDelta(
-      valueDelta(OTHER, 'navigation.speedOverGround', 3.1, future)
-    )
+    ingest(before, valueDelta(OTHER, 'navigation.speedOverGround', 3.1, future))
     await saveDeltaCache(before)
 
     const after = makeApp(settings)
@@ -201,7 +216,8 @@ describe('delta cache persistence', function () {
 
   it('reads the saved file only once', async function () {
     const before = makeApp({ restoreOwnData: true })
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(
         SELF,
         'environment.depth.belowKeel',
@@ -221,7 +237,8 @@ describe('delta cache persistence', function () {
 
   it('saves nothing and discards an old file when turned off', async function () {
     const on = makeApp({ restoreOwnData: true })
-    on.deltaCache.ingestDelta(
+    ingest(
+      on,
       valueDelta(
         SELF,
         'environment.depth.belowKeel',
@@ -242,7 +259,8 @@ describe('delta cache persistence', function () {
 
   it('keeps a value that arrived live before the restore', async function () {
     const before = makeApp({ restoreOwnData: true })
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(
         SELF,
         'environment.depth.belowKeel',
@@ -253,7 +271,8 @@ describe('delta cache persistence', function () {
     await saveDeltaCache(before)
 
     const after = makeApp({ restoreOwnData: true })
-    after.deltaCache.ingestDelta(
+    ingest(
+      after,
       valueDelta(
         SELF,
         'environment.depth.belowKeel',
@@ -270,10 +289,12 @@ describe('delta cache persistence', function () {
   it('saves only the preferred source of a path', async function () {
     const before = makeApp({ restoreOwnData: true })
     const timestamp = new Date().toISOString()
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(SELF, 'environment.depth.belowKeel', 4.2, timestamp, 'can0.35')
     )
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(
         SELF,
         'environment.depth.belowKeel',
@@ -364,7 +385,8 @@ describe('delta cache persistence', function () {
 
   it('does not save base data', async function () {
     const before = makeApp({ restoreOwnData: true })
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(
         SELF,
         'design.draft',
@@ -383,7 +405,8 @@ describe('delta cache persistence', function () {
   it('does not save notifications', async function () {
     const before = makeApp({ restoreOwnData: true })
     const timestamp = new Date().toISOString()
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(
         SELF,
         'notifications.environment.depth.belowKeel',
@@ -391,7 +414,8 @@ describe('delta cache persistence', function () {
         timestamp
       )
     )
-    before.deltaCache.ingestDelta(
+    ingest(
+      before,
       valueDelta(SELF, 'environment.depth.belowKeel', 1.2, timestamp)
     )
     await saveDeltaCache(before)
@@ -502,31 +526,301 @@ describe('delta cache persistence', function () {
     expect(cachedPaths(app, SELF)).to.deep.equal([])
   })
 
+  it('keeps v2 values out of the data tree', async function () {
+    const before = makeApp({ restoreOwnData: true })
+    const timestamp = new Date().toISOString()
+    ingest(
+      before,
+      valueDelta(SELF, 'environment.depth.belowKeel', 4.2, timestamp)
+    )
+    // A v2 delta is cached and emitted but not added to the data tree.
+    before.deltaCache.ingestDelta(
+      valueDelta(
+        SELF,
+        'navigation.course.nextPoint',
+        { type: 'Waypoint' },
+        timestamp
+      )
+    )
+    await saveDeltaCache(before)
+
+    const after = makeApp({ restoreOwnData: true })
+    restoreDeltaCache(after)
+    expect(cachedPaths(after, SELF)).to.deep.equal([
+      { path: 'environment.depth.belowKeel', value: 4.2 },
+      { path: 'navigation.course.nextPoint', value: { type: 'Waypoint' } }
+    ])
+    expect(fullTreeDepth(after)).to.equal(4.2)
+    expect(
+      (after.signalk as FullSignalK).retrieve().vessels[
+        'urn:mrn:imo:mmsi:230000001'
+      ].navigation
+    ).to.equal(undefined)
+  })
+
+  it('keeps other vessels only, not other kinds of context', async function () {
+    const settings = { restoreOwnData: true, restoreOtherVessels: true }
+    const ATON = 'atons.urn:mrn:imo:mmsi:993456789'
+    const before = makeApp(settings)
+    const timestamp = new Date().toISOString()
+    ingest(
+      before,
+      valueDelta(OTHER, 'navigation.speedOverGround', 3.1, timestamp)
+    )
+    ingest(
+      before,
+      valueDelta(
+        ATON,
+        'navigation.position',
+        { latitude: 60, longitude: 25 },
+        timestamp
+      )
+    )
+    await saveDeltaCache(before)
+    const saved = JSON.parse(
+      fs.readFileSync(deltaCacheFilePath(configPath), 'utf-8')
+    )
+    expect(saved.deltas.map((d: Delta) => d.context)).to.deep.equal([OTHER])
+
+    writeSaved([
+      valueDelta(
+        ATON,
+        'navigation.position',
+        { latitude: 60, longitude: 25 },
+        timestamp
+      )
+    ])
+    const after = makeApp(settings)
+    restoreDeltaCache(after)
+    expect(cachedPaths(after, ATON)).to.deep.equal([])
+  })
+
+  it('saves a file only its owner can read', async function () {
+    if (process.platform === 'win32') {
+      this.skip()
+    }
+    const OWNER_ONLY_MODE = 0o600
+    const PERMISSION_BITS = 0o777
+    const before = makeApp({ restoreOwnData: true })
+    ingest(
+      before,
+      valueDelta(
+        SELF,
+        'environment.depth.belowKeel',
+        4.2,
+        new Date().toISOString()
+      )
+    )
+    await saveDeltaCache(before)
+    expect(
+      fs.statSync(deltaCacheFilePath(configPath)).mode & PERMISSION_BITS
+    ).to.equal(OWNER_ONLY_MODE)
+  })
+
+  it('writes nothing once the save has run out of time', async function () {
+    const before = makeApp({ restoreOwnData: true })
+    ingest(
+      before,
+      valueDelta(
+        SELF,
+        'environment.depth.belowKeel',
+        4.2,
+        new Date().toISOString()
+      )
+    )
+
+    let failure: unknown
+    await saveDeltaCache(before, AbortSignal.abort()).catch((err) => {
+      failure = err
+    })
+    expect(failure).to.be.instanceOf(Error)
+    expect(fs.existsSync(deltaCacheFilePath(configPath))).to.equal(false)
+
+    await saveDeltaCacheWithin(before, 10 * 1000)
+    expect(fs.existsSync(deltaCacheFilePath(configPath))).to.equal(true)
+  })
+
+  it('announces restored paths so that subscriptions replay them', function () {
+    writeSaved([
+      valueDelta(
+        SELF,
+        'environment.depth.belowKeel',
+        4.2,
+        new Date().toISOString()
+      )
+    ])
+    const app = makeApp({ restoreOwnData: true })
+    restoreDeltaCache(app)
+    expect(
+      (app as unknown as { announcedPaths: string[] }).announcedPaths
+    ).to.deep.equal(['environment.depth.belowKeel'])
+  })
+
+  it('saves the newest of two aliases whatever their timestamp format', async function () {
+    const before = makeApp({ restoreOwnData: true })
+    ;(before.signalk as FullSignalK).sources = {
+      can0: {
+        '35': { n2k: { canName: 'c0ffee' } },
+        '36': { n2k: { canName: 'c0ffee' } }
+      }
+    }
+    const live = (sourceRef: string, value: number, timestamp: string) =>
+      before.deltaCache.onValue({
+        context: SELF,
+        path: 'environment.depth.belowKeel',
+        value,
+        $source: sourceRef,
+        timestamp,
+        isMeta: false
+      } as unknown as Parameters<DeltaCache['onValue']>[0])
+    // As strings the first sorts before the second, though it is newer.
+    live('can0.35', 4.2, '2026-12-12T10:00:00.100Z')
+    live('can0.36', 4.4, '2026-12-12T10:00:00Z')
+    await saveDeltaCache(before)
+
+    const saved = JSON.parse(
+      fs.readFileSync(deltaCacheFilePath(configPath), 'utf-8')
+    )
+    const all = [...saved.deltas, ...saved.cacheOnlyDeltas]
+    expect(all).to.have.length(1)
+    expect(all[0].updates[0].values[0].value).to.equal(4.2)
+  })
+
+  it('drops a restored value from the data tree under its source id', function () {
+    const savedAt = Date.now()
+    const timestamp = new Date().toISOString()
+    writeSaved(
+      [
+        {
+          context: SELF,
+          updates: [
+            {
+              source: {
+                label: 'can0',
+                type: 'NMEA2000',
+                src: '35',
+                canName: 'c0ffee'
+              },
+              $source: 'can0.35',
+              timestamp,
+              values: [{ path: 'environment.depth.belowKeel', value: 4.2 }]
+            }
+          ]
+        }
+      ],
+      { savedAt, bootId: 'an-earlier-boot' }
+    )
+    const app = makeApp({ restoreOwnData: true, restoreMaxAgeMinutes: 60 })
+    restoreDeltaCache(app)
+    expect(fullTreeDepth(app)).to.equal(4.2)
+
+    app.deltaCache.dropRestoredValues()
+    expect(fullTreeDepth(app)).to.equal(undefined)
+  })
+
+  it('drops a restored tree value that live data replaced in the cache only', function () {
+    const savedAt = Date.now()
+    writeSaved(
+      [
+        valueDelta(
+          SELF,
+          'environment.depth.belowKeel',
+          4.2,
+          new Date(Date.now() - MINUTE_MS).toISOString()
+        )
+      ],
+      { savedAt, bootId: 'an-earlier-boot' }
+    )
+    const app = makeApp({ restoreOwnData: true, restoreMaxAgeMinutes: 60 })
+    restoreDeltaCache(app)
+    // The same device again, now known by its CAN name in the tree.
+    const live = {
+      context: SELF,
+      updates: [
+        {
+          source: {
+            label: 'can0',
+            type: 'NMEA2000',
+            src: '35',
+            canName: 'c0ffee'
+          },
+          $source: 'can0.35',
+          timestamp: new Date().toISOString(),
+          values: [{ path: 'environment.depth.belowKeel', value: 3.9 }]
+        }
+      ]
+    } as unknown as Delta
+    ingest(app, live)
+
+    app.deltaCache.dropRestoredValues()
+    const leaf = (app.signalk as FullSignalK).retrieve().vessels[
+      'urn:mrn:imo:mmsi:230000001'
+    ].environment.depth.belowKeel
+    expect(leaf.value).to.equal(3.9)
+    expect(Object.keys(leaf.values ?? {})).to.not.include('can0.35')
+    expect(cachedPaths(app, SELF)).to.deep.equal([
+      { path: 'environment.depth.belowKeel', value: 3.9 }
+    ])
+  })
+
   describe('after a reboot with an unset clock', function () {
     const timestamp = new Date().toISOString()
 
-    function restoreAfterReboot() {
+    function restoreAfterReboot(extraDeltas: Delta[] = []) {
       const savedAt = Date.now()
       writeSaved(
         [
           valueDelta(SELF, 'environment.depth.belowKeel', 4.2, timestamp),
-          valueDelta(SELF, 'tanks.fuel.0.currentLevel', 0.62, timestamp)
+          valueDelta(SELF, 'tanks.fuel.0.currentLevel', 0.62, timestamp),
+          ...extraDeltas
         ],
         { savedAt, bootId: 'an-earlier-boot' }
       )
-      const app = makeApp({ restoreOwnData: true, restoreMaxAgeMinutes: 60 })
+      const app = makeApp({
+        restoreOwnData: true,
+        restoreOtherVessels: true,
+        restoreMaxAgeMinutes: 60
+      })
+      const restoredAt = Date.now()
       restoreDeltaCache(app)
-      const clock = {
+      const contexts: RestoreClock['contexts'] = new Map()
+      for (const context of Object.keys(app.deltaCache.lastModifieds)) {
+        contexts.set(context, {
+          latestMs:
+            context === SELF
+              ? Number.POSITIVE_INFINITY
+              : app.deltaCache.lastModifieds[context],
+          lastModified: app.deltaCache.lastModifieds[context]
+        })
+      }
+      const clock: RestoreClock = {
         savedAt,
-        restoredAt: Date.now(),
-        restoredAtMonotonic: performance.now()
+        restoredAt,
+        restoredAtMonotonic: performance.now(),
+        appliedStepMs: 0,
+        contexts
       }
       return { app, clock }
     }
 
+    function setClock(
+      app: DeltaCachePersistenceApp,
+      clock: RestoreClock,
+      stepMs: number,
+      sinceRestoreMs = 2 * MINUTE_MS
+    ) {
+      return checkRestoreClock(
+        app,
+        clock,
+        clock.restoredAt + sinceRestoreMs + stepMs,
+        clock.restoredAtMonotonic + sinceRestoreMs
+      )
+    }
+
     it('drops restored values when the clock is set and shows a long downtime', function () {
       const { app, clock } = restoreAfterReboot()
-      app.deltaCache.ingestDelta(
+      ingest(
+        app,
         valueDelta(
           SELF,
           'tanks.fuel.0.currentLevel',
@@ -535,47 +829,87 @@ describe('delta cache persistence', function () {
         )
       )
 
-      const done = checkRestoreClock(
-        app,
-        clock,
-        clock.restoredAt + 3 * 24 * HOUR_MS,
-        clock.restoredAtMonotonic + 2 * MINUTE_MS
-      )
-
-      expect(done).to.equal(true)
+      expect(setClock(app, clock, 3 * 24 * HOUR_MS)).to.equal(true)
       expect(cachedPaths(app, SELF)).to.deep.equal([
         { path: 'tanks.fuel.0.currentLevel', value: 0.5 }
       ])
       expect(fullTreeDepth(app)).to.equal(undefined)
     })
 
-    it('keeps restored values when the clock is set and the downtime was short', function () {
+    it('keeps restored values and keeps watching when the downtime was short', function () {
       const { app, clock } = restoreAfterReboot()
 
-      const done = checkRestoreClock(
-        app,
-        clock,
-        clock.restoredAt + 20 * MINUTE_MS,
-        clock.restoredAtMonotonic + 2 * MINUTE_MS
-      )
-
-      expect(done).to.equal(true)
+      expect(setClock(app, clock, 18 * MINUTE_MS)).to.equal(false)
       expect(fullTreeDepth(app)).to.equal(4.2)
       expect(cachedPaths(app, SELF)).to.have.length(2)
+    })
+
+    it('drops restored values when a later clock step shows a long downtime', function () {
+      const { app, clock } = restoreAfterReboot()
+
+      expect(setClock(app, clock, 18 * MINUTE_MS)).to.equal(false)
+      expect(setClock(app, clock, 18 * MINUTE_MS, 5 * MINUTE_MS)).to.equal(
+        false
+      )
+      expect(setClock(app, clock, 3 * HOUR_MS, 10 * MINUTE_MS)).to.equal(true)
+
+      expect(cachedPaths(app, SELF)).to.deep.equal([])
+      expect(fullTreeDepth(app)).to.equal(undefined)
+    })
+
+    it('stops watching once live data has replaced every restored value', async function () {
+      const { app, clock } = restoreAfterReboot()
+      // Live data arrives later than the restore, never in the same
+      // millisecond.
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      const now = new Date().toISOString()
+      ingest(app, valueDelta(SELF, 'environment.depth.belowKeel', 4.1, now))
+      expect(setClock(app, clock, 0)).to.equal(false)
+
+      ingest(app, valueDelta(SELF, 'tanks.fuel.0.currentLevel', 0.5, now))
+      expect(setClock(app, clock, 0)).to.equal(true)
     })
 
     it('keeps waiting while the clock runs evenly', function () {
       const { app, clock } = restoreAfterReboot()
 
-      const done = checkRestoreClock(
-        app,
-        clock,
-        clock.restoredAt + 2 * MINUTE_MS,
-        clock.restoredAtMonotonic + 2 * MINUTE_MS
-      )
-
-      expect(done).to.equal(false)
+      expect(setClock(app, clock, 0)).to.equal(false)
       expect(cachedPaths(app, SELF)).to.have.length(2)
+    })
+
+    it('ages restored vessels by their real time once the clock is set', function () {
+      // A computer without a real-time clock can boot to a time long
+      // before the targets were last seen.
+      const bootClockBehindMs = 30 * 24 * HOUR_MS
+      const seenAt = Date.now() - 5 * MINUTE_MS
+      const { app, clock } = restoreAfterReboot([
+        valueDelta(
+          OTHER,
+          'navigation.speedOverGround',
+          3.1,
+          new Date(seenAt).toISOString()
+        )
+      ])
+      clock.restoredAt -= bootClockBehindMs
+      for (const store of [
+        app.deltaCache.lastModifieds,
+        (app.signalk as FullSignalK).lastModifieds
+      ]) {
+        store[SELF] = clock.restoredAt
+        store[OTHER] = clock.restoredAt
+      }
+      clock.contexts.get(SELF)!.lastModified = clock.restoredAt
+      clock.contexts.get(OTHER)!.lastModified = clock.restoredAt
+
+      expect(setClock(app, clock, bootClockBehindMs)).to.equal(false)
+
+      for (const store of [
+        app.deltaCache.lastModifieds,
+        (app.signalk as FullSignalK).lastModifieds
+      ]) {
+        expect(store[OTHER]).to.equal(seenAt)
+        expect(store[SELF]).to.equal(clock.restoredAt + bootClockBehindMs)
+      }
     })
   })
 
@@ -851,6 +1185,84 @@ describe('delta cache persistence across a server restart', function () {
         await second.stop()
       }
     })
+  })
+
+  describe('for a client that subscribes after the restart', function () {
+    const FUEL = 'tanks.fuel.0.currentLevel'
+
+    function firstSubscribedValue(port: number) {
+      const ws = new WebSocket(
+        `ws://localhost:${port}/signalk/v1/stream?subscribe=none`
+      )
+      return new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('Timed out waiting for the restored value')),
+          CALLBACK_WAIT_MS
+        )
+        ws.on('open', () =>
+          ws.send(
+            JSON.stringify({
+              context: 'vessels.self',
+              subscribe: [{ path: FUEL }]
+            })
+          )
+        )
+        ws.on('message', (data) => {
+          const value = JSON.parse(data.toString()).updates?.[0]?.values?.find(
+            (pv: { path: string }) => pv.path === FUEL
+          )
+          if (value) {
+            clearTimeout(timer)
+            resolve(value.value)
+          }
+        })
+        ws.on('error', reject)
+      }).finally(() => ws.close())
+    }
+
+    it('replays a restored value to an explicit subscription', async function () {
+      const first = await startServer({ restoreOwnData: true })
+      await first.sendDelta(FUEL, 0.62)
+      await first.stop()
+
+      const port = await freeport()
+      const second = await startServerP(port, false, {
+        settings: { interfaces: { plugins: true }, restoreOwnData: true }
+      })
+      try {
+        expect(await firstSubscribedValue(port)).to.equal(0.62)
+      } finally {
+        await second.stop()
+      }
+    })
+  })
+
+  it('removes a file saved earlier when stopping with no data', async function () {
+    const { server, stop } = await startServer({ restoreOwnData: true })
+    const filePath = deltaCacheFilePath(server.app.config.configPath)
+    try {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true })
+      fs.writeFileSync(filePath, '{}')
+      await server.stop(undefined, { saveCachedValues: false })
+      expect(fs.existsSync(filePath)).to.equal(false)
+    } finally {
+      await stop()
+      fs.rmSync(filePath, { force: true })
+    }
+  })
+
+  it('reports the maximum age in use when the setting is invalid', async function () {
+    const { host, stop } = await startServer({
+      restoreOwnData: true,
+      restoreMaxAgeMinutes: -5
+    })
+    try {
+      const res = await fetch(`${host}/skServer/settings`)
+      expect(res.status).to.equal(200)
+      expect((await res.json()).restoreMaxAgeMinutes).to.equal(60)
+    } finally {
+      await stop()
+    }
   })
 
   it('serves own vessel values saved by the previous run', async function () {

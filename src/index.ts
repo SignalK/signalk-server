@@ -50,8 +50,9 @@ import { ConfigApp, load, sendBaseDeltas } from './config/config'
 import { createDebug } from './debug'
 import DeltaCache, { buildSrcToCanonicalMap } from './deltacache'
 import {
+  removeSavedDeltaCache,
   restoreDeltaCache,
-  saveDeltaCache,
+  saveDeltaCacheWithin,
   StopOptions
 } from './deltacachePersistence'
 import DeltaChain from './deltachain'
@@ -918,9 +919,18 @@ class Server {
 
     try {
       if (saveCachedValues) {
-        await saveDeltaCache(this.app).catch((err: Error) => {
+        await saveDeltaCacheWithin(
+          this.app,
+          SAVE_CACHED_VALUES_TIMEOUT_MS
+        ).catch((err: Error) => {
           console.error(`Unable to save cached values: ${err.message}`)
         })
+      } else {
+        await removeSavedDeltaCache(this.app.config.configPath).catch(
+          (err: Error) => {
+            console.error(`Unable to remove saved values: ${err.message}`)
+          }
+        )
       }
 
       // The plugins interface resolves once every plugin's stop() has, and a
@@ -1016,7 +1026,10 @@ const SHUTDOWN_TIMEOUT_MS = 8000
 // Time a shutdown keeps after the interfaces to clear timers, end providers
 // and close the HTTP server before SHUTDOWN_TIMEOUT_MS forces the exit.
 const TEARDOWN_RESERVE_MS = 2000
-const INTERFACE_STOP_TIMEOUT_MS = SHUTDOWN_TIMEOUT_MS - TEARDOWN_RESERVE_MS
+// Time a shutdown gives saving the cached values before the interfaces stop.
+const SAVE_CACHED_VALUES_TIMEOUT_MS = 1000
+const INTERFACE_STOP_TIMEOUT_MS =
+  SHUTDOWN_TIMEOUT_MS - TEARDOWN_RESERVE_MS - SAVE_CACHED_VALUES_TIMEOUT_MS
 // How long closing a server waits for its open connections to end before
 // destroying them. The ws interface ends its clients 500 ms after it stops,
 // so a client that answers still gets a clean close; closing the server and

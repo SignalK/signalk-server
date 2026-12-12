@@ -87,7 +87,10 @@ import {
   testedNodeVersions
 } from './version'
 import { Type } from '@sinclair/typebox'
-import type { StopOptions } from './deltacachePersistence'
+import {
+  effectiveRestoreMaxAgeMinutes,
+  type StopOptions
+} from './deltacachePersistence'
 import { Value } from '@sinclair/typebox/value'
 import { HullTypeSchema, type HullType } from '@signalk/server-api/typebox'
 import { ManufacturerCodeValues } from '@canboat/ts-pgns'
@@ -961,7 +964,9 @@ module.exports = function (
       },
       loggingDirectory: app.config.settings.loggingDirectory,
       pruneContextsMinutes: app.config.settings.pruneContextsMinutes || 60,
-      restoreMaxAgeMinutes: app.config.settings.restoreMaxAgeMinutes || 60,
+      restoreMaxAgeMinutes: effectiveRestoreMaxAgeMinutes(
+        app.config.settings.restoreMaxAgeMinutes
+      ),
       keepMostRecentLogsOnly:
         isUndefined(app.config.settings.keepMostRecentLogsOnly) ||
         app.config.settings.keepMostRecentLogsOnly,
