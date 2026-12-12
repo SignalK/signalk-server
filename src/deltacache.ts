@@ -26,8 +26,10 @@ import { toDelta, StreamBundle } from './streambundle'
 import { ContextMatcher, SignalKServer } from './types'
 import {
   Context,
+  Delta,
   FORBIDDEN_PATH_KEYS,
   NormalizedDelta,
+  Path,
   SourceRef
 } from '@signalk/server-api'
 import { isFanOutPriorities, sourceRefIdentity } from './deltaPriority'
@@ -145,7 +147,13 @@ export function pruneSourcesByProvider(
 export default class DeltaCache {
   cache: StringKeyed = {}
   lastModifieds: StringKeyed = {}
+  private restoredValues: NormalizedDelta[] = []
+  // Restored values that no live delta has replaced yet. Only live values
+  // are saved for the next start, so a value whose source has gone quiet
+  // is kept over one restart, not forever.
+  private restoredMessages = new WeakSet<NormalizedDelta>()
   app: SignalKServer
+  private streambundle: StreamBundle
   defaults: any
   sourceDeltas: StringKeyed = {}
   cachedContextPaths: {
@@ -184,6 +192,7 @@ export default class DeltaCache {
 
   constructor(app: SignalKServer, streambundle: StreamBundle) {
     this.app = app
+    this.streambundle = streambundle
     streambundle.keys.onValue((key) => {
       if (this.subscribedPaths.has(key)) return
       this.subscribedPaths.add(key)
@@ -705,6 +714,202 @@ export default class DeltaCache {
     if (delta.context) {
       this.lastModifieds[delta.context] = Date.now()
     }
+  }
+
+  /**
+   * Put values saved by an earlier run back into the cache without
+   * passing them through the delta chain, so plugins, the priority engine
+   * and source freshness do not treat them as live data. A value that
+   * arrived live before the restore is kept. Returns whether any value
+   * was usable.
+   */
+  restoreDelta(delta: Delta, lastModified: number): boolean {
+    if (typeof delta?.context !== 'string' || !Array.isArray(delta.updates)) {
+      return false
+    }
+    let restored = false
+    for (const update of delta.updates) {
+      if (!('values' in update) || !Array.isArray(update.values)) continue
+      for (const pathValue of update.values) {
+        if (typeof pathValue?.path !== 'string') continue
+        const usable = this.restoreValue({
+          context: delta.context,
+          source: update.source,
+          $source: update.$source,
+          timestamp: update.timestamp,
+          path: pathValue.path,
+          value: pathValue.value,
+          state: pathValue.state,
+          isMeta: false
+        } as NormalizedDelta)
+        restored ||= usable
+      }
+    }
+    if (restored) {
+      this.lastModifieds[delta.context] = Math.max(
+        this.lastModifieds[delta.context] ?? 0,
+        lastModified
+      )
+    }
+    return restored
+  }
+
+  private restoreValue(msg: NormalizedDelta): boolean {
+    if (typeof msg.$source !== 'string' || msg.value === undefined) {
+      return false
+    }
+    const leaf = getLeafObject(
+      this.cache,
+      this.getContextAndPathParts(msg),
+      true
+    )
+    if (!leaf) {
+      return false
+    }
+    if (msg.path.length !== 0) {
+      if (leaf[msg.$source] === undefined) {
+        leaf[msg.$source] = msg
+        this.restoredValues.push(msg)
+        this.restoredMessages.add(msg)
+        // Subscriptions replay cached values only for paths the stream
+        // bundle knows, and a restored path has had no live delta yet.
+        this.streambundle.getBus(msg.path as Path)
+      }
+      return true
+    }
+    if (typeof msg.value !== 'object' || msg.value === null) {
+      return false
+    }
+    let restored = false
+    for (const key of Object.keys(msg.value)) {
+      if (FORBIDDEN_PATH_KEYS.has(key)) continue
+      leaf[key] ??= {}
+      leaf[key][msg.$source] ??= msg
+      restored = true
+    }
+    if (restored) {
+      this.restoredMessages.add(msg)
+    }
+    return restored
+  }
+
+  /**
+   * Remove the restored values that live data has not replaced yet, from
+   * both the cache and the FullSignalK tree. Each store is checked on its
+   * own, as a live value can replace a restored one in one store only,
+   * for example under another alias of the same source.
+   */
+  dropRestoredValues() {
+    for (const msg of this.restoredValues) {
+      const parts = this.getContextAndPathParts(msg)
+      const leaf = this.restoredCacheLeaf(msg, parts)
+      if (leaf) {
+        delete leaf[msg.$source]
+      }
+      const treeLeaf = this.restoredFullTreeLeaf(msg, parts)
+      if (treeLeaf) {
+        pruneSourceFromLeaf(treeLeaf, fullTreeSourceId(msg))
+      }
+    }
+    this.restoredValues = []
+  }
+
+  forgetRestoredValues() {
+    this.restoredValues = []
+  }
+
+  /**
+   * How many restored values the cache or the FullSignalK tree still
+   * holds, not yet replaced by live data or pruned with their context.
+   */
+  countRestoredValues(): number {
+    this.restoredValues = this.restoredValues.filter((msg) => {
+      const parts = this.getContextAndPathParts(msg)
+      return (
+        this.restoredCacheLeaf(msg, parts) !== undefined ||
+        this.restoredFullTreeLeaf(msg, parts) !== undefined
+      )
+    })
+    return this.restoredValues.length
+  }
+
+  private restoredCacheLeaf(
+    msg: NormalizedDelta,
+    parts: string[]
+  ): StringKeyed | undefined {
+    const leaf = getLeafObject(this.cache, parts, false)
+    return leaf?.[msg.$source] === msg ? leaf : undefined
+  }
+
+  private restoredFullTreeLeaf(
+    msg: NormalizedDelta,
+    parts: string[]
+  ): StringKeyed | undefined {
+    const treeLeaf = getLeafObject(this.fullTreeRoot(), parts, false)
+    const treeSourceId = fullTreeSourceId(msg)
+    const treeEntry = fullTreeEntry(treeLeaf, treeSourceId)
+    if (treeEntry?.timestamp !== msg.timestamp) {
+      return undefined
+    }
+    return this.isLiveTreeEntry(parts, treeSourceId, treeEntry)
+      ? undefined
+      : treeLeaf
+  }
+
+  // The tree keeps no record of which write it holds, but every live v1
+  // value it holds is also in the cache. A tree entry that matches a live
+  // cached value from the same tree source, timestamp and value alike, is
+  // that live value, even when it reused the restored timestamp. A live
+  // value that reached only the cache, as a v2 delta does, differs from
+  // the tree entry and leaves it treated as restored.
+  private isLiveTreeEntry(
+    parts: string[],
+    treeSourceId: string,
+    treeEntry: StringKeyed
+  ): boolean {
+    const leaf = getLeafObject(this.cache, parts, false)
+    for (const cached of Object.values<NormalizedDelta>(leaf ?? {})) {
+      if (
+        cached?.timestamp === treeEntry.timestamp &&
+        !this.restoredMessages.has(cached) &&
+        fullTreeSourceId(cached) === treeSourceId &&
+        _.isEqual(cached.value, treeEntry.value)
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Whether the FullSignalK tree holds this cached value. v2 deltas are
+   * cached but kept out of the tree, so a restore must not put them there.
+   */
+  isInFullTree(delta: Delta): boolean {
+    const update = delta.updates?.[0]
+    if (!update || !('values' in update)) {
+      return false
+    }
+    const path = update.values?.[0]?.path
+    if (typeof path !== 'string' || typeof delta.context !== 'string') {
+      return false
+    }
+    if (path.length === 0) {
+      return true
+    }
+    const treeLeaf = getLeafObject(
+      this.fullTreeRoot(),
+      delta.context.split('.').concat(path.split('.')),
+      false
+    )
+    return (
+      fullTreeEntry(treeLeaf, fullTreeSourceId(update))?.timestamp ===
+      update.timestamp
+    )
+  }
+
+  private fullTreeRoot(): StringKeyed {
+    return (this.app.signalk as { root?: StringKeyed } | undefined)?.root ?? {}
   }
 
   setSourceDelta(key: string, delta: any) {
@@ -1517,6 +1722,7 @@ export default class DeltaCache {
     deltas: NormalizedDelta[]
   ): NormalizedDelta[] {
     const byPath = new Map<string, NormalizedDelta>()
+    const hasPreferred = new Set<string>()
     const result: NormalizedDelta[] = []
     for (const d of deltas) {
       // Defensive: getCachedDeltas(key=...) can surface non-leaf branch
@@ -1538,8 +1744,18 @@ export default class DeltaCache {
         result.push(d)
         continue
       }
-      if (preferred === d.$source) {
-        byPath.set(key, d)
+      // preferredSources holds the canonical (canName) form, while a value
+      // may be cached under its numeric alias. Among several aliases of
+      // the winner the newest value is kept, whatever the cache order.
+      if (this.canonicaliseSourceRef(d.$source) === preferred) {
+        const kept = byPath.get(key)
+        if (
+          !hasPreferred.has(key) ||
+          (kept && Date.parse(d.timestamp) > Date.parse(kept.timestamp))
+        ) {
+          byPath.set(key, d)
+          hasPreferred.add(key)
+        }
       } else if (!byPath.has(key)) {
         byPath.set(key, d)
       }
@@ -1586,25 +1802,29 @@ export default class DeltaCache {
     user?: string,
     key?: string,
     sourcePolicy?: 'preferred' | 'all',
-    trusted = false
+    trusted = false,
+    liveOnly = false
   ) {
     return this.getCachedDeltasForContexts(
       this.getMatchingContexts(contextFilter),
       user,
       key,
       sourcePolicy,
-      trusted
+      trusted,
+      liveOnly
     )
   }
 
   // trusted skips the per-user read filter, for server-side readers that
-  // already see the whole model
+  // already see the whole model. liveOnly leaves out restored values that
+  // no live delta has replaced.
   getCachedDeltasForContexts(
     contextNodes: CachedContexts,
     user?: string,
     key?: string,
     sourcePolicy?: 'preferred' | 'all',
-    trusted = false
+    trusted = false,
+    liveOnly = false
   ) {
     // Split the dotted path once per call — lodash _.get would re-parse
     // it per context, and its 500-entry stringToPath memoize cache is
@@ -1639,8 +1859,13 @@ export default class DeltaCache {
       }
     }
 
+    const candidates = liveOnly
+      ? deltas.filter((d) => !this.restoredMessages.has(d))
+      : deltas
     const preferred =
-      sourcePolicy === 'all' ? deltas : this.filterDeltasToPreferred(deltas)
+      sourcePolicy === 'all'
+        ? candidates
+        : this.filterDeltasToPreferred(candidates)
 
     // ISO 8601 Zulu timestamps (as produced by new Date().toISOString() in
     // handleMessage) are lexicographically sortable, so we can avoid
@@ -1768,53 +1993,76 @@ function getLeafObject(
  * REST and WS-replay views keep serving stale values for the evicted
  * source even though the deltacache is empty.
  */
+// FullSignalK keys a value by the id of its source object, which can
+// differ from the $source the cache uses.
+function fullTreeSourceId(update: {
+  source?: unknown
+  $source?: string
+}): string {
+  return getSourceId(update.source || update.$source)
+}
+
+function fullTreeEntry(
+  treeLeaf: StringKeyed | null | undefined,
+  treeSourceId: string
+): StringKeyed | undefined {
+  if (treeLeaf?.values) {
+    return treeLeaf.values[treeSourceId]
+  }
+  return treeLeaf?.$source === treeSourceId ? treeLeaf : undefined
+}
+
+function pruneSourceFromLeaf(node: any, sourceRef: string): void {
+  // Multi-source leaf: { values: { <sourceRef>: {...}, ... }, ... }
+  if (node.values && typeof node.values === 'object') {
+    if (node.values[sourceRef] !== undefined) {
+      delete node.values[sourceRef]
+      const remainingRefs = Object.keys(node.values)
+      // If the singleton-form fields point at the source we just
+      // removed, replace them with another remaining source so the
+      // leaf stays consistent — otherwise downstream readers see a
+      // stale $source that no longer exists in `values`.
+      if (node['$source'] === sourceRef) {
+        if (remainingRefs.length > 0) {
+          const survivor = remainingRefs[0]!
+          const survivorLeaf = node.values[survivor]
+          if (survivorLeaf && typeof survivorLeaf === 'object') {
+            if ('value' in survivorLeaf) node.value = survivorLeaf.value
+            node['$source'] = survivor
+            if (survivorLeaf.timestamp) {
+              node.timestamp = survivorLeaf.timestamp
+            }
+          }
+        } else {
+          delete node.value
+          delete node['$source']
+          delete node.timestamp
+          delete node.values
+        }
+      } else if (remainingRefs.length === 0) {
+        delete node.values
+      }
+    }
+  }
+  // Singleton-form leaf with no `values` map: drop it outright if
+  // the lone source is the one we're evicting.
+  if (
+    node['$source'] === sourceRef &&
+    node.value !== undefined &&
+    !node.values
+  ) {
+    delete node.value
+    delete node['$source']
+    delete node.timestamp
+  }
+}
+
 function pruneSourceFromFullSignalK(root: any, sourceRef: string): void {
   if (!root || typeof root !== 'object') return
   const visit = (node: any): void => {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) return
-    // Multi-source leaf: { values: { <sourceRef>: {...}, ... }, ... }
-    if (node.values && typeof node.values === 'object') {
-      if (node.values[sourceRef] !== undefined) {
-        delete node.values[sourceRef]
-        const remainingRefs = Object.keys(node.values)
-        // If the singleton-form fields point at the source we just
-        // removed, replace them with another remaining source so the
-        // leaf stays consistent — otherwise downstream readers see a
-        // stale $source that no longer exists in `values`.
-        if (node['$source'] === sourceRef) {
-          if (remainingRefs.length > 0) {
-            const survivor = remainingRefs[0]!
-            const survivorLeaf = node.values[survivor]
-            if (survivorLeaf && typeof survivorLeaf === 'object') {
-              if ('value' in survivorLeaf) node.value = survivorLeaf.value
-              node['$source'] = survivor
-              if (survivorLeaf.timestamp) {
-                node.timestamp = survivorLeaf.timestamp
-              }
-            }
-          } else {
-            delete node.value
-            delete node['$source']
-            delete node.timestamp
-            delete node.values
-          }
-        } else if (remainingRefs.length === 0) {
-          delete node.values
-        }
-      }
-    }
-    // Singleton-form leaf with no `values` map: drop it outright if
-    // the lone source is the one we're evicting.
-    if (
-      node['$source'] === sourceRef &&
-      node.value !== undefined &&
-      !node.values
-    ) {
-      delete node.value
-      delete node['$source']
-      delete node.timestamp
-    }
+    pruneSourceFromLeaf(node, sourceRef)
     for (const key of Object.keys(node)) {
       // Skip leaf-internal fields and the source-meta tree (cleaned
       // separately by removeSourceDelta and the route handler).
