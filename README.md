@@ -101,7 +101,6 @@ Signal K Server container images include everything needed for running the serve
 
 - [Docker quickstart instructions](https://github.com/SignalK/signalk-server/blob/master/docker/README.md#quickstart)
 - [Universal Installer](https://github.com/dirkwa/signalk-universal-installer#quick-start) - a single command, cross-platform installer to install Signal K Server with associated utility images
-- [Kubernetes quickstart instructions](https://github.com/SignalK/signalk-server/blob/master/kubernetes/README.md#quickstart)
 
 ### Linux image
 
