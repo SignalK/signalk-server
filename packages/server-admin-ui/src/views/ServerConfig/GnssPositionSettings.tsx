@@ -536,9 +536,11 @@ const GnssPositionSettings: React.FC = () => {
           {status && status.blocked === 'no-heading' && (
             <Alert variant="warning" className="mt-1 mb-0 py-1 px-2">
               <small className="d-block mt-1">
-                Correction is enabled but inactive: no true heading is
-                available. It will resume automatically when heading data
-                returns.
+                Correction is enabled but inactive: no usable heading (a
+                magnetic heading also needs magnetic variation), and no usable
+                course over ground (course or speed over ground missing or
+                stale, or speed below 3 kn). It will resume automatically when
+                either returns.
               </small>
             </Alert>
           )}
