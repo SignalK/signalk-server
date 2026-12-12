@@ -579,6 +579,128 @@ describe('delta cache persistence', function () {
     })
   })
 
+  describe('over several restarts', function () {
+    const SETTINGS = { restoreOwnData: true, restoreOtherVessels: true }
+    const FUEL = 'tanks.fuel.0.currentLevel'
+
+    async function restart(app: DeltaCachePersistenceApp) {
+      await saveDeltaCache(app)
+      const next = makeApp(SETTINGS)
+      restoreDeltaCache(next)
+      return next
+    }
+
+    function send(
+      app: DeltaCachePersistenceApp,
+      context: string,
+      pathName: string,
+      value: unknown,
+      $source = 'can0.35'
+    ) {
+      const timestamp = new Date().toISOString()
+      app.deltaCache.onValue({
+        context,
+        path: pathName,
+        value,
+        $source,
+        timestamp,
+        isMeta: false
+      } as unknown as Parameters<DeltaCache['onValue']>[0])
+      ;(app.signalk as FullSignalK).addDelta(
+        valueDelta(context, pathName, value, timestamp, $source)
+      )
+    }
+
+    function treeFuel(app: DeltaCachePersistenceApp) {
+      return (app.signalk as FullSignalK).retrieve().vessels[
+        'urn:mrn:imo:mmsi:230000001'
+      ]?.tanks?.fuel?.['0']?.currentLevel?.value
+    }
+
+    it('keeps a value whose source went quiet over one restart only', async function () {
+      const first = makeApp(SETTINGS)
+      send(first, SELF, FUEL, 0.62)
+
+      const second = await restart(first)
+      expect(cachedPaths(second, SELF)).to.deep.equal([
+        { path: FUEL, value: 0.62 }
+      ])
+      expect(treeFuel(second)).to.equal(0.62)
+
+      const third = await restart(second)
+      expect(cachedPaths(third, SELF)).to.deep.equal([])
+      expect(treeFuel(third)).to.equal(undefined)
+    })
+
+    it('keeps a value over every restart while its source keeps sending', async function () {
+      let app = makeApp(SETTINGS)
+      for (const level of [0.62, 0.61, 0.6]) {
+        send(app, SELF, FUEL, level)
+        app = await restart(app)
+        expect(cachedPaths(app, SELF)).to.deep.equal([
+          { path: FUEL, value: level }
+        ])
+        expect(treeFuel(app)).to.equal(level)
+      }
+    })
+
+    it('does not bring back a value its source withdrew', async function () {
+      const first = makeApp(SETTINGS)
+      send(first, SELF, FUEL, 0.62)
+      send(first, SELF, FUEL, null)
+
+      const second = await restart(first)
+      expect(cachedPaths(second, SELF)).to.deep.equal([])
+      expect(treeFuel(second)).to.equal(undefined)
+    })
+
+    it('does not bring back a restored value withdrawn after the restart', async function () {
+      const first = makeApp(SETTINGS)
+      send(first, SELF, FUEL, 0.62)
+      const second = await restart(first)
+      send(second, SELF, FUEL, null)
+
+      const third = await restart(second)
+      expect(cachedPaths(third, SELF)).to.deep.equal([])
+    })
+
+    it('saves a live source in place of a restored one', async function () {
+      const first = makeApp(SETTINGS)
+      send(first, SELF, FUEL, 0.62, 'can0.35')
+      const second = await restart(first)
+      send(second, SELF, FUEL, 0.58, 'nmea0.II')
+
+      const third = await restart(second)
+      expect(cachedPaths(third, SELF)).to.deep.equal([
+        { path: FUEL, value: 0.58 }
+      ])
+    })
+
+    it('lets another vessel that stopped reporting go after one restart', async function () {
+      const first = makeApp(SETTINGS)
+      send(first, OTHER, 'navigation.speedOverGround', 3.1)
+      send(first, OTHER, '', { name: 'Havfrue' })
+
+      const second = await restart(first)
+      expect(cachedPaths(second, OTHER)).to.have.length(2)
+
+      const third = await restart(second)
+      expect(cachedPaths(third, OTHER)).to.deep.equal([])
+    })
+
+    it('starts clean after a restart with no data', async function () {
+      const first = makeApp(SETTINGS)
+      send(first, SELF, FUEL, 0.62)
+      const second = await restart(first)
+
+      // Restart with no data stops without saving.
+      const third = makeApp(SETTINGS)
+      restoreDeltaCache(third)
+      expect(cachedPaths(second, SELF)).to.have.length(1)
+      expect(cachedPaths(third, SELF)).to.deep.equal([])
+    })
+  })
+
   it('starts empty when the saved file is broken', function () {
     fs.mkdirSync(path.dirname(deltaCacheFilePath(configPath)), {
       recursive: true
@@ -637,6 +759,99 @@ describe('delta cache persistence across a server restart', function () {
       await second.stop()
     }
   }
+
+  describe('over a chain of restarts', function () {
+    const FUEL_URL = '/signalk/v1/api/vessels/self/tanks/fuel/0/currentLevel'
+    const settings = { interfaces: { plugins: true }, restoreOwnData: true }
+
+    async function startNext() {
+      const port = await freeport()
+      const server = await startServerP(port, false, { settings })
+      const host = `http://localhost:${port}`
+      return {
+        stop: () => server.stop(),
+        sendFuel: (value: number | null) =>
+          fetch(`${host}/signalk/v1/api/_test/delta`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              updates: [
+                { values: [{ path: 'tanks.fuel.0.currentLevel', value }] }
+              ]
+            })
+          }),
+        fuel: async () => {
+          const res = await fetch(`${host}${FUEL_URL}`)
+          if (res.status === 404) {
+            return undefined
+          }
+          expect(res.status).to.equal(200)
+          return (await res.json()).value
+        }
+      }
+    }
+
+    async function firstRun(
+      send: (s: Awaited<ReturnType<typeof startServer>>) => Promise<unknown>
+    ) {
+      const first = await startServer({ restoreOwnData: true })
+      await send(first)
+      await first.stop()
+    }
+
+    it('forgets a value its source stopped sending after one restart', async function () {
+      await firstRun((s) => s.sendDelta('tanks.fuel.0.currentLevel', 0.62))
+
+      const second = await startNext()
+      try {
+        expect(await second.fuel()).to.equal(0.62)
+      } finally {
+        await second.stop()
+      }
+
+      const third = await startNext()
+      try {
+        expect(await third.fuel()).to.equal(undefined)
+      } finally {
+        await third.stop()
+      }
+    })
+
+    it('keeps a value its source keeps sending', async function () {
+      await firstRun((s) => s.sendDelta('tanks.fuel.0.currentLevel', 0.62))
+
+      const second = await startNext()
+      try {
+        await second.sendFuel(0.6)
+      } finally {
+        await second.stop()
+      }
+
+      const third = await startNext()
+      try {
+        expect(await third.fuel()).to.equal(0.6)
+      } finally {
+        await third.stop()
+      }
+    })
+
+    it('does not bring back a value its source withdrew', async function () {
+      await firstRun(async (s) => {
+        await s.sendDelta('tanks.fuel.0.currentLevel', 0.62)
+        await s.sendDelta(
+          'tanks.fuel.0.currentLevel',
+          null as unknown as number
+        )
+      })
+
+      const second = await startNext()
+      try {
+        expect(await second.fuel()).to.equal(undefined)
+      } finally {
+        await second.stop()
+      }
+    })
+  })
 
   it('serves own vessel values saved by the previous run', async function () {
     expect(await restartedValue(true)).to.equal(0.62)

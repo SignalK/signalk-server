@@ -147,6 +147,10 @@ export default class DeltaCache {
   cache: StringKeyed = {}
   lastModifieds: StringKeyed = {}
   private restoredValues: NormalizedDelta[] = []
+  // Restored values that no live delta has replaced yet. Only live values
+  // are saved for the next start, so a value whose source has gone quiet
+  // is kept over one restart, not forever.
+  private restoredMessages = new WeakSet<NormalizedDelta>()
   app: SignalKServer
   defaults: any
   sourceDeltas: StringKeyed = {}
@@ -763,6 +767,7 @@ export default class DeltaCache {
       if (leaf[msg.$source] === undefined) {
         leaf[msg.$source] = msg
         this.restoredValues.push(msg)
+        this.restoredMessages.add(msg)
       }
       return true
     }
@@ -775,6 +780,9 @@ export default class DeltaCache {
       leaf[key] ??= {}
       leaf[key][msg.$source] ??= msg
       restored = true
+    }
+    if (restored) {
+      this.restoredMessages.add(msg)
     }
     return restored
   }
@@ -1696,25 +1704,29 @@ export default class DeltaCache {
     user?: string,
     key?: string,
     sourcePolicy?: 'preferred' | 'all',
-    trusted = false
+    trusted = false,
+    liveOnly = false
   ) {
     return this.getCachedDeltasForContexts(
       this.getMatchingContexts(contextFilter),
       user,
       key,
       sourcePolicy,
-      trusted
+      trusted,
+      liveOnly
     )
   }
 
   // trusted skips the per-user read filter, for server-side readers that
-  // already see the whole model
+  // already see the whole model. liveOnly leaves out restored values that
+  // no live delta has replaced.
   getCachedDeltasForContexts(
     contextNodes: CachedContexts,
     user?: string,
     key?: string,
     sourcePolicy?: 'preferred' | 'all',
-    trusted = false
+    trusted = false,
+    liveOnly = false
   ) {
     // Split the dotted path once per call — lodash _.get would re-parse
     // it per context, and its 500-entry stringToPath memoize cache is
@@ -1749,8 +1761,13 @@ export default class DeltaCache {
       }
     }
 
+    const candidates = liveOnly
+      ? deltas.filter((d) => !this.restoredMessages.has(d))
+      : deltas
     const preferred =
-      sourcePolicy === 'all' ? deltas : this.filterDeltasToPreferred(deltas)
+      sourcePolicy === 'all'
+        ? candidates
+        : this.filterDeltasToPreferred(candidates)
 
     // ISO 8601 Zulu timestamps (as produced by new Date().toISOString() in
     // handleMessage) are lexicographically sortable, so we can avoid

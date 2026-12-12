@@ -118,9 +118,13 @@ function isWorthSaving(delta: Delta): boolean {
   if (!update || update.$source === BASE_DATA_SOURCE) {
     return false
   }
+  // A null value is a source withdrawing it; saving one would bring the
+  // path back after a restart.
   return !(
     'values' in update &&
-    update.values.some((pv) => pv.path.startsWith(NOTIFICATIONS_PATH_PREFIX))
+    update.values.some(
+      (pv) => pv.value === null || pv.path.startsWith(NOTIFICATIONS_PATH_PREFIX)
+    )
   )
 }
 
@@ -139,7 +143,7 @@ export async function saveDeltaCache(
     ? () => true
     : ({ context }) => context === app.selfContext
   const deltas = app.deltaCache
-    .getCachedDeltas(matcher, undefined, undefined, 'preferred', true)
+    .getCachedDeltas(matcher, undefined, undefined, 'preferred', true, true)
     .filter(isWorthSaving)
   const filePath = deltaCacheFilePath(app.config.configPath)
   await mkdir(join(app.config.configPath, SERVERSTATEDIRNAME), {
