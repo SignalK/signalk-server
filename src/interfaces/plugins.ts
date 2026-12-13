@@ -931,31 +931,25 @@ module.exports = (theApp: any) => {
 
     for (const m of methods) {
       pluginRouter[m] = ((path: unknown, ...handlers: unknown[]) => {
-        const result = (direct[m] as (...args: unknown[]) => unknown)(
-          path,
-          ...handlers
-        )
         recordAdminRoutes([m], path, handlers)
-        return result
+        return (direct[m] as (...args: unknown[]) => unknown)(path, ...handlers)
       }) as unknown as PluginRouter['get']
     }
 
     const directAll = router.all.bind(router) as (...args: unknown[]) => unknown
     pluginRouter.all = ((path: unknown, ...handlers: unknown[]) => {
-      const result = directAll(path, ...handlers)
       recordAdminRoutes(methods, path, handlers)
-      return result
+      return directAll(path, ...handlers)
     }) as unknown as PluginRouter['all']
 
     const directRoute = router.route.bind(router)
     pluginRouter.route = ((path: string) => {
       const route = directRoute(path)
-      for (const m of methods) {
+      for (const m of [...methods, 'all'] as const) {
         const original = route[m].bind(route) as (...args: unknown[]) => unknown
         route[m] = ((...handlers: unknown[]) => {
-          const result = original(...handlers)
-          recordAdminRoutes([m], path, handlers)
-          return result
+          recordAdminRoutes(m === 'all' ? methods : [m], path, handlers)
+          return original(...handlers)
         }) as unknown as typeof route.get
       }
       return route

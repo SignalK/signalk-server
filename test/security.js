@@ -1346,7 +1346,9 @@ describe('Plugin route permissions', () => {
 
   for (const [route, label] of [
     ['viaRoute', 'route()'],
-    ['viaAll', 'all()']
+    ['viaAll', 'all()'],
+    ['viaRouteAll', 'route().all()'],
+    ['partial', 'a handler list that throws part way']
   ]) {
     it(`admin-only route registered with ${label} stays admin-only`, async function () {
       const asReadonly = await fetch(
