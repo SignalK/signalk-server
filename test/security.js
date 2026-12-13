@@ -1344,6 +1344,33 @@ describe('Plugin route permissions', () => {
     r.status.should.equal(200)
   })
 
+  for (const [route, label] of [
+    ['viaRoute', 'route()'],
+    ['viaAll', 'all()']
+  ]) {
+    it(`admin-only route registered with ${label} stays admin-only`, async function () {
+      const asReadonly = await fetch(
+        `${url}/plugins/testplugin/sensorData/${route}`,
+        { headers: { Authorization: `Bearer ${readToken}` } }
+      )
+      asReadonly.status.should.equal(401)
+      const asAdmin = await fetch(
+        `${url}/plugins/testplugin/sensorData/${route}`,
+        { headers: { Authorization: `Bearer ${adminToken}` } }
+      )
+      asAdmin.status.should.equal(200)
+    })
+  }
+
+  it('a registration without handlers does not make the path admin-only', async function () {
+    const r = await fetch(`${url}/plugins/testplugin/sensorData/none`, {
+      headers: { Authorization: `Bearer ${readToken}` }
+    })
+    r.status.should.equal(200)
+    const body = await r.json()
+    body.sensor.should.equal('none')
+  })
+
   it('readonly pattern registered first still serves a path an admin-only route registers later', async function () {
     const r = await fetch(`${url}/plugins/testplugin/sensorData/late`, {
       headers: { Authorization: `Bearer ${readToken}` }

@@ -903,25 +903,63 @@ module.exports = (theApp: any) => {
     // Routes registered without access() are admin-only. They are recorded in
     // registration order because the gate uses the first recorded route that
     // matches a request, which is the route Express dispatches to.
-    for (const m of methods) {
-      pluginRouter[m] = ((path: unknown, ...handlers: unknown[]) => {
-        const paths = Array.isArray(path) ? path : [path]
-        const adminRoutes = paths
-          .filter((p): p is string => typeof p === 'string')
-          .map((p) => ({
-            method: m.toUpperCase() as RoutePermission['method'],
+    const recordAdminRoutes = (
+      verbs: readonly (typeof methods)[number][],
+      path: unknown,
+      handlers: unknown[]
+    ) => {
+      if (handlers.flat(Infinity).length === 0) {
+        return
+      }
+      const paths = Array.isArray(path) ? path : [path]
+      const adminRoutes = paths
+        .filter((p): p is string => typeof p === 'string')
+        .flatMap((p) =>
+          verbs.map((v) => ({
+            method: v.toUpperCase() as RoutePermission['method'],
             path: p,
             permission: 'admin' as const
           }))
-        if (adminRoutes.length > 0) {
-          app.securityStrategy.registerPluginRoutePermissions?.(
-            pluginId,
-            adminRoutes
-          )
-        }
-        return (direct[m] as (...args: unknown[]) => unknown)(path, ...handlers)
+        )
+      if (adminRoutes.length > 0) {
+        app.securityStrategy.registerPluginRoutePermissions?.(
+          pluginId,
+          adminRoutes
+        )
+      }
+    }
+
+    for (const m of methods) {
+      pluginRouter[m] = ((path: unknown, ...handlers: unknown[]) => {
+        const result = (direct[m] as (...args: unknown[]) => unknown)(
+          path,
+          ...handlers
+        )
+        recordAdminRoutes([m], path, handlers)
+        return result
       }) as unknown as PluginRouter['get']
     }
+
+    const directAll = router.all.bind(router) as (...args: unknown[]) => unknown
+    pluginRouter.all = ((path: unknown, ...handlers: unknown[]) => {
+      const result = directAll(path, ...handlers)
+      recordAdminRoutes(methods, path, handlers)
+      return result
+    }) as unknown as PluginRouter['all']
+
+    const directRoute = router.route.bind(router)
+    pluginRouter.route = ((path: string) => {
+      const route = directRoute(path)
+      for (const m of methods) {
+        const original = route[m].bind(route) as (...args: unknown[]) => unknown
+        route[m] = ((...handlers: unknown[]) => {
+          const result = original(...handlers)
+          recordAdminRoutes([m], path, handlers)
+          return result
+        }) as unknown as typeof route.get
+      }
+      return route
+    }) as unknown as PluginRouter['route']
 
     pluginRouter.access = (level: RouteAccessLevel): AccessScopedRouter => {
       const register = (
