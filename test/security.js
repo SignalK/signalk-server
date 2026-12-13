@@ -1330,6 +1330,29 @@ describe('Plugin route permissions', () => {
     body.sensor.should.equal('temperature')
   })
 
+  it('admin-only route registered before a readonly pattern', async function () {
+    const r = await fetch(`${url}/plugins/testplugin/sensorData/secret`, {
+      headers: { Authorization: `Bearer ${readToken}` }
+    })
+    r.status.should.equal(401)
+  })
+
+  it('admin can still access an admin-only route registered before a readonly pattern', async function () {
+    const r = await fetch(`${url}/plugins/testplugin/sensorData/secret`, {
+      headers: { Authorization: `Bearer ${adminToken}` }
+    })
+    r.status.should.equal(200)
+  })
+
+  it('readonly pattern registered first still serves a path an admin-only route registers later', async function () {
+    const r = await fetch(`${url}/plugins/testplugin/sensorData/late`, {
+      headers: { Authorization: `Bearer ${readToken}` }
+    })
+    r.status.should.equal(200)
+    const body = await r.json()
+    body.sensor.should.equal('late')
+  })
+
   it('reserved config route cannot be downgraded via access()', async function () {
     const asReadonly = await fetch(`${url}/plugins/testplugin/config`, {
       headers: { Authorization: `Bearer ${readToken}` }
