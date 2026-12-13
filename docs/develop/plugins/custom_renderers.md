@@ -65,6 +65,10 @@ plugins: [
 ## Use Your Renderer
 
 To use the renderer, users need to assign the `renderer` property to the path's meta.
+When security is enabled, only an administrator may set, change, or remove a
+renderer through the API. Read-write users may send back an unchanged renderer
+with the rest of the metadata when it does not change a saved override.
+Renderer fields in their WebSocket metadata updates are ignored.
 
 The built-in `SimpleHTML` renderer inserts `{{value}}` as text and sanitizes its
 HTML template. Active content such as scripts and iframes is not supported.

@@ -1117,6 +1117,26 @@ function processUpdates(
     )
     return
   }
+  if (
+    !app.securityStrategy.isDummy() &&
+    !app.securityStrategy.hasAdminAccess?.(spark.request)
+  ) {
+    for (const update of msg.updates ?? []) {
+      if (hasMeta(update)) {
+        for (const meta of update.meta) {
+          const value: unknown = meta?.value
+          if (
+            value !== null &&
+            typeof value === 'object' &&
+            Object.hasOwn(value, 'renderer')
+          ) {
+            debug('dropped renderer from non-admin ws meta update')
+            Reflect.deleteProperty(value, 'renderer')
+          }
+        }
+      }
+    }
+  }
   app.handleMessage(spark.request.source || 'ws', msg)
 
   msg.updates?.forEach((update) => {

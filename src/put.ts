@@ -59,6 +59,7 @@ interface PutApp extends Application {
 interface PathApp {
   intervals: NodeJS.Timeout[]
   interfaces: PutAppInterfaces
+  config: ConfigApp['config']
   securityStrategy: WithSecurityStrategy['securityStrategy']
   resourcesApi?: ResourcesApi
 }
@@ -117,6 +118,16 @@ interface SkRequest extends Request {
 type MetaActionHandler = (
   ...args: [...Parameters<ActionHandler>, username?: string]
 ) => ReturnType<ActionHandler>
+
+function canChangeRenderer(app: PathApp, req?: SkRequest | null): boolean {
+  return (
+    !req ||
+    app.securityStrategy.isDummy() ||
+    app.securityStrategy.hasAdminAccess?.(req) === true
+  )
+}
+
+const RENDERER_PERMISSION_MESSAGE = 'Only an admin can set or change a renderer'
 
 const actionHandlers: ActionHandlers = {}
 let putMetaHandler: MetaActionHandler
@@ -544,6 +555,26 @@ export function deletePath(
           (parts.length > 1 && parts[parts.length - 1] === 'meta') ||
           (parts.length > 1 && parts[parts.length - 2] === 'meta')
         ) {
+          const field = parts[parts.length - 1]
+          const metaPath = parts.slice(0, field === 'meta' ? -1 : -2).join('.')
+          const savedMeta: Record<string, unknown> | null | undefined =
+            app.config.baseDeltaEditor.getMeta(context, metaPath)
+          if (
+            !canChangeRenderer(app, req) &&
+            (field === 'renderer' ||
+              (field === 'meta' &&
+                savedMeta !== null &&
+                savedMeta !== undefined &&
+                Object.hasOwn(savedMeta, 'renderer')))
+          ) {
+            updateRequest(request.requestId, 'COMPLETED', {
+              statusCode: 403,
+              message: RENDERER_PERMISSION_MESSAGE
+            })
+              .then(resolve)
+              .catch(reject)
+            return
+          }
           handler = deleteMetaHandler
         }
 
@@ -639,6 +670,49 @@ export function putPath(
           (parts.length > 1 && parts[parts.length - 1] === 'meta') ||
           (parts.length > 1 && parts[parts.length - 2] === 'meta')
         ) {
+          const field = parts[parts.length - 1]
+          const metaPath = parts.slice(0, field === 'meta' ? -1 : -2).join('.')
+          if (!canChangeRenderer(app, req)) {
+            const submitted =
+              field === 'meta' &&
+              body.value !== null &&
+              typeof body.value === 'object'
+                ? body.value
+                : null
+            const hasRenderer =
+              field === 'renderer' ||
+              (submitted !== null && Object.hasOwn(submitted, 'renderer'))
+            const current = getMetadata('vessels.self.' + metaPath) as
+              { renderer?: unknown } | undefined
+            const savedMeta: Record<string, unknown> | null | undefined =
+              app.config.baseDeltaEditor.getMeta(context, metaPath)
+            const hasSavedRenderer =
+              savedMeta !== null &&
+              savedMeta !== undefined &&
+              Object.hasOwn(savedMeta, 'renderer')
+            const renderer =
+              field === 'renderer'
+                ? body.value
+                : submitted && Reflect.get(submitted, 'renderer')
+            if (
+              (hasRenderer && !isEqual(renderer, current?.renderer)) ||
+              (hasRenderer &&
+                (field === 'renderer' || hasSavedRenderer) &&
+                !isEqual(renderer, savedMeta?.renderer)) ||
+              (field === 'meta' &&
+                submitted !== null &&
+                !hasRenderer &&
+                hasSavedRenderer)
+            ) {
+              updateRequest(request.requestId, 'COMPLETED', {
+                statusCode: 403,
+                message: RENDERER_PERMISSION_MESSAGE
+              })
+                .then(resolve)
+                .catch(reject)
+              return
+            }
+          }
           const username = req?.skPrincipal?.identifier
           handler = (metaContext, metaPath, value, cb) =>
             putMetaHandler(metaContext, metaPath, value, cb, username)

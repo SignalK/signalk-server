@@ -1,6 +1,7 @@
 import { expect } from 'chai'
-import { metadataRegistry } from '@signalk/path-metadata'
+import { getMetadata, metadataRegistry } from '@signalk/path-metadata'
 import {
+  getAdminToken,
   getReadOnlyToken,
   getWriteToken,
   LIMITED_USER_NAME,
@@ -274,6 +275,25 @@ describe('Metadata end to end', function () {
     )
   })
 
+  it('allows renderer changes when security is disabled', async () => {
+    const renderer = {
+      name: 'SimpleHTML',
+      options: { html: '<b>{{value}}</b>' }
+    }
+    await awaitPutSuccess(
+      port,
+      await selfPutV1('a/test/unsecuredRenderer/meta/renderer', {
+        value: renderer
+      })
+    )
+    expect(
+      (
+        getMetadata('vessels.self.a.test.unsecuredRenderer') as
+          { renderer?: unknown } | undefined
+      )?.renderer
+    ).to.deep.equal(renderer)
+  })
+
   it('deletes a metadata field on a path that inherits an update contract', async () => {
     // navigation.anchor is event-driven, so the registry's lookup for this
     // path carries a contract its stored entry does not.
@@ -313,6 +333,168 @@ describe('Metadata end to end', function () {
     )
     expect(after).to.not.have.property('zones')
     expect(after).to.have.property('updateContract', 'event')
+  })
+})
+
+describe('Renderer metadata authorization', function () {
+  this.timeout(SERVER_START_TIMEOUT)
+
+  const renderer = { name: 'SimpleHTML', options: { html: '<b>{{value}}</b>' } }
+  const otherRenderer = { name: 'Direction' }
+  const pathDots = 'a.test.rendererAuthorization'
+  const pathSlashes = 'a/test/rendererAuthorization'
+  const livePath = 'a.test.rendererLiveAuthorization'
+  let port: number
+  let server: ServerHandle
+  let configDir: string
+  let admin: string
+  let writer: string
+
+  const request = (
+    token: string,
+    method: string,
+    suffix: string,
+    value?: unknown
+  ) =>
+    fetch(
+      `http://localhost:${port}/signalk/v1/api/vessels/self/${pathSlashes}/meta${suffix}`,
+      {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        ...(method === 'PUT' ? { body: JSON.stringify({ value }) } : {})
+      }
+    )
+
+  const liveRenderer = (path: string) =>
+    getMetadata(`vessels.self.${path}`) as
+      { renderer?: unknown; description?: string } | undefined
+
+  before(async () => {
+    port = await freeport()
+    configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-renderer-auth-'))
+    server = await startServerP(
+      port,
+      true,
+      { settings: { interfaces: { plugins: false } } },
+      undefined,
+      configDir
+    )
+    admin = await getAdminToken(server)
+    writer = await getWriteToken(server)
+  })
+
+  after(async () => {
+    await server.stop()
+    await rimraf(configDir)
+  })
+
+  it('restricts renderer PUTs but allows other metadata and unchanged echoes', async () => {
+    expect(
+      (await request(writer, 'PUT', '/renderer', renderer)).status
+    ).to.equal(403)
+    expect((await request(writer, 'PUT', '', { renderer })).status).to.equal(
+      403
+    )
+    await awaitPutSuccess(
+      port,
+      await request(writer, 'PUT', '/description', 'Writer description')
+    )
+    await awaitPutSuccess(
+      port,
+      await request(admin, 'PUT', '/renderer', renderer)
+    )
+    expect(
+      (await request(writer, 'PUT', '/renderer', otherRenderer)).status
+    ).to.equal(403)
+    expect(
+      (await request(writer, 'PUT', '', { renderer: otherRenderer })).status
+    ).to.equal(403)
+    await awaitPutSuccess(
+      port,
+      await request(writer, 'PUT', '', {
+        renderer,
+        description: 'Updated by writer'
+      })
+    )
+    await awaitPutSuccess(
+      port,
+      await request(writer, 'PUT', '/renderer', renderer)
+    )
+    expect(liveRenderer(pathDots)).to.include({
+      description: 'Updated by writer'
+    })
+    expect(liveRenderer(pathDots)?.renderer).to.deep.equal(renderer)
+  })
+
+  it('prevents removing a saved renderer through whole PUT or DELETE', async () => {
+    expect(
+      (await request(writer, 'PUT', '', { description: 'No renderer' })).status
+    ).to.equal(403)
+    expect((await request(writer, 'DELETE', '/renderer')).status).to.equal(403)
+    expect((await request(writer, 'DELETE', '')).status).to.equal(403)
+    expect(liveRenderer(pathDots)?.renderer).to.deep.equal(renderer)
+    await awaitPutSuccess(port, await request(admin, 'DELETE', '/renderer'))
+    await awaitPutSuccess(port, await request(writer, 'DELETE', ''))
+  })
+
+  it('filters renderer changes from writer deltas while accepting other fields', async () => {
+    const receiver = new WsPromiser(
+      `ws://localhost:${port}/signalk/v1/stream?subscribe=self&sendMeta=all&sendCachedValues=false&token=${admin}`,
+      REQUEST_DEADLINE_MS
+    )
+    const adminSender = new WsPromiser(
+      `ws://localhost:${port}/signalk/v1/stream?subscribe=none&token=${admin}`,
+      REQUEST_DEADLINE_MS
+    )
+    const writerSender = new WsPromiser(
+      `ws://localhost:${port}/signalk/v1/stream?subscribe=none&token=${writer}`,
+      REQUEST_DEADLINE_MS
+    )
+    try {
+      await Promise.all([
+        receiver.nextMsg(),
+        adminSender.nextMsg(),
+        writerSender.nextMsg()
+      ])
+      const firstMeta = receiver.nextMsg()
+      await adminSender.send({
+        context: 'vessels.self',
+        updates: [
+          {
+            values: [{ path: livePath, value: 1 }],
+            meta: [{ path: livePath, value: { renderer } }]
+          }
+        ]
+      })
+      expect(await firstMeta).not.to.equal('timeout')
+      expect(liveRenderer(livePath)?.renderer).to.deep.equal(renderer)
+
+      const nextMeta = receiver.nextMsg()
+      await writerSender.send({
+        context: 'vessels.self',
+        updates: [
+          {
+            values: [{ path: livePath, value: 2 }],
+            meta: [
+              {
+                path: livePath,
+                value: { renderer: otherRenderer, description: 'Allowed' }
+              }
+            ]
+          }
+        ]
+      })
+      expect(await nextMeta).not.to.equal('timeout')
+      expect(liveRenderer(livePath)).to.include({ description: 'Allowed' })
+      expect(liveRenderer(livePath)?.renderer).to.deep.equal(renderer)
+    } finally {
+      receiver.close()
+      adminSender.close()
+      writerSender.close()
+    }
   })
 })
 
