@@ -72,6 +72,29 @@ describe('Binary stream WebSocket authentication', function () {
     status.should.equal(101)
   })
 
+  it('keeps cross-origin token access when security is configured', async function () {
+    const status = await upgradeStatus(RADAR_SPOKES, {
+      Origin: 'https://other.example',
+      Authorization: `Bearer ${adminToken}`
+    })
+    status.should.equal(101)
+  })
+
+  it('leaves cross-origin login to the configured security strategy', async function () {
+    const response = await fetch(
+      host.replace('ws:', 'http:') + '/signalk/v1/auth/login',
+      {
+        method: 'POST',
+        headers: {
+          Origin: 'https://other.example',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ username: 'unknown', password: 'bad' })
+      }
+    )
+    response.status.should.equal(401)
+  })
+
   it('accepts a valid token via the ?token= query parameter', async function () {
     const status = await upgradeStatus(`${RADAR_SPOKES}?token=${adminToken}`)
     status.should.equal(101)

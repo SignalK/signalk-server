@@ -18,6 +18,7 @@ import {
 } from './gnssOffsetCorrector'
 import { SensorsApi, SensorsApplication } from './sensors'
 import { binaryStreamManager, initializeBinaryStreams } from './streams'
+import { WithCrossSiteGuard } from '../crossSite'
 
 export interface ApiResponse {
   state: 'FAILED' | 'COMPLETED' | 'PENDING'
@@ -59,6 +60,7 @@ export const Responses = {
 export const startApis = (
   app: SignalKMessageHub &
     WithSecurityStrategy &
+    WithCrossSiteGuard &
     IRouter &
     WithConfig &
     WithFeatures

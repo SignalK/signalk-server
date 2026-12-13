@@ -69,6 +69,7 @@ import {
   WithSecurityStrategy
 } from './security.js'
 import { setupCors } from './cors'
+import { createCrossSiteGuard, WithCrossSiteGuard } from './crossSite'
 import {
   createExposureObserver,
   observeClientAddresses
@@ -135,6 +136,7 @@ class Server {
     SignalKMessageHub &
     PluginManager &
     WithSecurityStrategy &
+    WithCrossSiteGuard &
     IRouter &
     WithWrappedEmitter &
     WithProviderStatistics & {
@@ -216,6 +218,17 @@ class Server {
 
     setupCors(app, getSecurityConfig(app))
     startSecurity(app, opts ? opts.securityConfig : null)
+
+    const crossSiteGuard = createCrossSiteGuard(
+      () =>
+        app.securityStrategy.isDummy() ||
+        app.securityStrategy.getUsers(app.securityStrategy.getConfiguration())
+          .length === 0,
+      getSecurityConfig(app),
+      app.get('trust proxy fn')
+    )
+    app.refusesCrossSite = crossSiteGuard.refusesCrossSite
+    app.use(crossSiteGuard.middleware)
 
     require('./serverroutes')(app, saveSecurityConfig, getSecurityConfig)
     require('./put').start(app)

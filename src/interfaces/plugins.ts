@@ -68,6 +68,7 @@ import { CourseApi } from '../api/course'
 import { ResourcesApi } from '../api/resources'
 import { SERVERROUTESPREFIX } from '../constants'
 import { createDebug } from '../debug'
+import { rejectCrossSiteWebSocket } from '../crossSite'
 import {
   PLUGIN_CONFIG_DATA_DIR,
   pluginConfigPath,
@@ -267,6 +268,9 @@ module.exports = (theApp: any) => {
           } catch {
             // socket already gone
           }
+          return
+        }
+        if (rejectCrossSiteWebSocket(theApp, request, socket)) {
           return
         }
         try {

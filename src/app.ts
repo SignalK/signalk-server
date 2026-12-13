@@ -6,8 +6,9 @@ import type { Server } from 'node:http'
 import { Config } from './config/config'
 import DeltaCache from './deltacache'
 import { StalenessEnforcer } from './staleness'
+import { WithCrossSiteGuard } from './crossSite'
 
-export interface ServerApp extends ServerAPI {
+export interface ServerApp extends ServerAPI, WithCrossSiteGuard {
   started: boolean
   interfaces: { [key: string]: any }
   intervals: NodeJS.Timeout[]

@@ -3,6 +3,7 @@ const debug = createDebug('signalk-server:api:ble:remote')
 
 import cookie from 'cookie'
 import { IRouter, Request, Response } from 'express'
+import { rejectCrossSiteWebSocket, WithCrossSiteGuard } from '../../crossSite'
 import WebSocket from 'ws'
 import { Value } from '@sinclair/typebox/value'
 import {
@@ -510,7 +511,7 @@ interface GatewaySecurityStrategy {
   }) => void
 }
 
-interface RemoteGatewayApp extends IRouter {
+interface RemoteGatewayApp extends IRouter, WithCrossSiteGuard {
   server?: import('http').Server
   config?: { settings?: { security?: unknown } }
   securityStrategy?: GatewaySecurityStrategy
@@ -995,6 +996,7 @@ export class RemoteGatewayProvider {
             return
           }
           if (url.pathname === wsPath) {
+            if (rejectCrossSiteWebSocket(this.app, request, socket)) return
             wss.handleUpgrade(request, socket, head, (ws: WebSocket) => {
               wss.emit('connection', ws, request)
             })

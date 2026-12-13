@@ -54,6 +54,7 @@ import {
 import { resolvePathDisplayUnits, PathUnitsMetadata } from '../unitpreferences'
 import { Delta, hasMeta, hasValues } from '@signalk/server-api'
 import { userAgentOf } from '../userAgent'
+import { WithCrossSiteGuard } from '../crossSite'
 
 const debug = createDebug('signalk-server:interfaces:ws')
 const debugConnection = createDebug('signalk-server:interfaces:ws:connections')
@@ -242,7 +243,7 @@ interface WsAppConfig {
 
 type TrustProxyFn = (address: string, hop: number) => boolean
 
-interface WsApp {
+interface WsApp extends WithCrossSiteGuard {
   server: unknown
   noteClientAddress: ClientAddressObserver
   config: WsAppConfig
@@ -593,7 +594,8 @@ function wsInterface(app: WsApp): WsApi {
             ipConnectionCounts,
             maxWsConnectionsPerIp,
             app.get('trust proxy fn'),
-            () => stopping
+            () => stopping,
+            app.refusesCrossSite
           )
         )
 
@@ -1023,7 +1025,8 @@ function createPrimusAuthorize(
   ipConnectionCounts: Map<string, number>,
   maxConnectionsPerIp: number,
   trustProxy: TrustProxyFn,
-  isStopping: () => boolean
+  isStopping: () => boolean,
+  refusesCrossSite: WithCrossSiteGuard['refusesCrossSite']
 ): (req: unknown, authorized: (err?: Error) => void) => void {
   return function (
     primusReq: unknown,
@@ -1038,6 +1041,15 @@ function createPrimusAuthorize(
     if (isStopping()) {
       authorized(
         Object.assign(new Error('Server is stopping'), { statusCode: 503 })
+      )
+      return
+    }
+
+    if (refusesCrossSite(req)) {
+      authorized(
+        Object.assign(new Error('Cross-origin WebSocket forbidden'), {
+          statusCode: 403
+        })
       )
       return
     }

@@ -11,6 +11,7 @@ import {
   BLEMacParamSchema
 } from '@signalk/server-api/typebox'
 import { WithSecurityStrategy } from '../../security'
+import { rejectCrossSiteWebSocket, WithCrossSiteGuard } from '../../crossSite'
 import { SignalKMessageHub, WithConfig } from '../../app'
 import WebSocket from 'ws'
 import { writeSettingsFile } from '../../config/config'
@@ -38,7 +39,12 @@ const BLE_API_PATH = `/signalk/v2/api/vessels/self/ble`
 export const DEVICE_STALE_MS = 120_000
 
 interface BLEApplication
-  extends WithSecurityStrategy, SignalKMessageHub, WithConfig, IRouter {
+  extends
+    WithSecurityStrategy,
+    WithCrossSiteGuard,
+    SignalKMessageHub,
+    WithConfig,
+    IRouter {
   server?: any // HTTP server for WebSocket upgrade
 }
 
@@ -1088,6 +1094,8 @@ export class BLEApi implements IBLEApi {
           return
         }
         if (url.pathname !== wsPath) return
+
+        if (rejectCrossSiteWebSocket(this.app, request, socket)) return
 
         const sec = this.app.securityStrategy as any
         if (sec?.canAuthorizeWS?.()) {

@@ -18,6 +18,8 @@ The available security options relate to:
 
 A server without security gives everyone who can reach it full admin rights, including installing plugins, which run code on the server. Never make an unsecured server reachable from the internet. When it gets a request from an internet address, the server warns about it in its log and on the Dashboard. To reach the boat from ashore, use a VPN such as WireGuard or Tailscale rather than opening a port.
 
+While security is disabled or no user has been created, browser requests that change data and WebSocket connections are accepted only from the server's own origin or origins explicitly listed in `allowedCorsOrigins` in `security.json`. Native clients without an Origin header remain able to connect. A wildcard (`*`) trusts every origin and disables this browser protection. A reverse proxy that changes the Host header must list its public origin; configure `trustProxy` for a proxy that terminates HTTPS. These checks do not replace authentication: enable security to restrict access.
+
 ## Enabling Security
 
 When Signal K Server does not have security enabled, the top right corner of the Admin UI shows `Enable Security` instead of `Login`.

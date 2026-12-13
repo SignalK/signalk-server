@@ -14,6 +14,7 @@ import { Server as HttpServer } from 'http'
 import { Server as HttpsServer } from 'https'
 import { WithConfig } from '../../app'
 import { WithSecurityStrategy } from '../../security'
+import { rejectCrossSiteWebSocket, WithCrossSiteGuard } from '../../crossSite'
 import { binaryStreamManager, StreamPrincipal } from './binary-stream-manager'
 
 const debug = Debug('signalk:streams')
@@ -29,7 +30,7 @@ interface WithServer {
  * Application interface for binary stream initialization
  */
 interface StreamApplication
-  extends WithServer, WithSecurityStrategy, WithConfig {}
+  extends WithServer, WithSecurityStrategy, WithConfig, WithCrossSiteGuard {}
 
 /**
  * Extended request with SignalK principal attached by security middleware.
@@ -101,6 +102,10 @@ export function initializeBinaryStreams(app: StreamApplication): void {
         } else {
           // Not a binary stream endpoint, let other handlers process
           debug('No match for path, ignoring: %s', pathname)
+          return
+        }
+
+        if (rejectCrossSiteWebSocket(app, request, socket)) {
           return
         }
 
