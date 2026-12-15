@@ -94,6 +94,7 @@ const {
   isWasmPackage,
   installedModuleKeywords,
   NODE_PLUGIN_KEYWORD,
+  ICON_CONTENT_SECURITY_POLICY,
   withPublishedVersions,
   yieldToEventLoop
 } = require('../appstore')
@@ -468,6 +469,7 @@ module.exports = function (app) {
           res.setHeader('Content-Type', stored.contentType)
           res.setHeader('Cache-Control', 'public, max-age=3600')
           res.setHeader('X-Content-Type-Options', 'nosniff')
+          res.setHeader('Content-Security-Policy', ICON_CONTENT_SECURITY_POLICY)
           res.sendFile(stored.path)
         }
       )

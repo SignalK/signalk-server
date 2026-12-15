@@ -22,9 +22,22 @@ const MAX_BYTES = 1024 * 1024 // 1 MB hard cap per icon (typical icons are 5-100
 
 // Only content types with an "image/" prefix are written to disk — this
 // protects against a malicious plugin pointing signalk.appIcon at an HTML
-// page or executable. SVG is accepted because <img src=".svg"> renders it
-// safely without executing embedded scripts.
+// page or executable. SVG is accepted, but an SVG file is a document that
+// can carry scripts and is only inert inside <img>, so responses serving
+// these bytes carry ICON_CONTENT_SECURITY_POLICY.
 const ALLOWED_CONTENT_TYPES = /^image\//i
+
+/**
+ * Content-Security-Policy for serving cached icon bytes. Any npm author
+ * controls them, and an admin who opens an icon URL directly would
+ * otherwise run the SVG's scripts on this origin with their session.
+ * `sandbox` gives the document an opaque origin with scripts off, and
+ * `default-src 'none'` blocks scripts and every fetch on its own. Neither
+ * affects rendering through <img>; inline styles and data: images are
+ * allowed so that icons opened directly still look right.
+ */
+export const ICON_CONTENT_SECURITY_POLICY =
+  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
 
 const EXTENSION_FOR_CT: Record<string, string> = {
   'image/svg+xml': 'svg',
