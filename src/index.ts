@@ -87,6 +87,10 @@ import { isManagingNotifications } from './api/notifications'
 import checkNodeVersion from './version'
 import { hostWithoutPort } from './hostHeader'
 import helmet from 'helmet'
+import {
+  API_PATH_PREFIXES,
+  apiContentSecurityPolicy
+} from './apiContentSecurityPolicy'
 const debug = createDebug('signalk-server')
 
 import { migrateSourceRef } from './sourceref-migration'
@@ -167,12 +171,14 @@ class Server {
 
         // DISABLED (would break chart plotters, plugins, webapps):
         frameguard: false, // Allow embedding in iframes (chart plotters, MFDs)
+        // Webapps need different policies; API responses get their own below
         contentSecurityPolicy: false,
         crossOriginEmbedderPolicy: false,
         crossOriginOpenerPolicy: false,
         crossOriginResourcePolicy: false
       })
     )
+    app.use(API_PATH_PREFIXES, apiContentSecurityPolicy)
     app.use(bodyParser.json({ limit: FILEUPLOADSIZELIMIT }))
     app.use(bodyParser.urlencoded({ extended: true }))
 

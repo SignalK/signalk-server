@@ -181,9 +181,13 @@ Signal K Server uses the `helmet` middleware to set security-related HTTP header
 The following helmet features are disabled to maintain compatibility with the SignalK ecosystem:
 
 - **X-Frame-Options**: Would prevent chart plotters (MFDs) from showing webapps in a frame
-- **Content-Security-Policy**: Would prevent webapps (Freeboard, Instrumentpanel) from loading external resources like map tiles and CDN scripts
+- **Content-Security-Policy**: Would prevent webapps (Freeboard, Instrumentpanel) from loading external resources like map tiles and CDN scripts. API responses get their own policy, see below.
 - **Cross-Origin-Embedder-Policy**: Would prevent chart plotters from embedding SignalK data
 - **Cross-Origin-Resource-Policy**: Would prevent legitimate cross-origin API access from instruments and apps
+
+### API Responses
+
+Responses below `/signalk` and `/skServer` carry a `Content-Security-Policy` that allows no resources and sandboxes the document. They are data, never pages: should a browser open one directly, nothing in it runs on the server's origin, where a script would act with the viewer's session. Browsers still show JSON, text and images, and apps reading the API with `fetch()` or `<img>` are not affected. The AsyncAPI viewer at `/skServer/asyncapi/docs` is a page and does not get this policy, nor does anything below `/skServer/plugins/`, where plugins mount routes that may serve pages; the server's own plugin endpoints there are left out with them.
 
 ## Reverse Proxy Configuration (Trust Proxy)
 
