@@ -20,6 +20,7 @@ const RETURN_TO_KEY = 'returnTo'
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/
 const PERMISSIONS = new Set<string>(['readonly', 'readwrite', 'admin'])
 const GENERIC_FAILURE = 'Authentication failed'
+const WITHDRAWN_PROVIDER = 'This login method is no longer available'
 
 export function loginUrlFor(providerId: string): string {
   return `${AUTH_ROUTE_PREFIX}/${providerId}/login`
@@ -216,10 +217,20 @@ export function registerAuthProviderRoutes(
           fail('Authentication provider returned an invalid identity')
           return
         }
+        // Turning a provider off ends the logins it has in progress
+        const withdrawn = () => registry.get(provider.id) !== provider
+        if (withdrawn()) {
+          fail(WITHDRAWN_PROVIDER)
+          return
+        }
         deps.provisioner
           .resolve(provider.id, provider.autoCreateUsers !== false, identity)
           .then(
             (user) => {
+              if (withdrawn()) {
+                fail(WITHDRAWN_PROVIDER)
+                return
+              }
               const returnTo = safeRelativeUrlOr(
                 session(req)[RETURN_TO_KEY],
                 '/'

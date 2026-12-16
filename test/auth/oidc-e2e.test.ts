@@ -453,6 +453,45 @@ describe('OpenID Connect login (e2e)', () => {
       expect(status.userLevel).to.equal('admin')
     })
 
+    it('does not finish a login that was in progress when it was unregistered', async () => {
+      let started = () => {}
+      const authenticating = new Promise<void>((resolve) => {
+        started = resolve
+      })
+      let finish = () => {}
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const unregisterSlow =
+        server.app.securityStrategy.registerAuthenticationProvider({
+          id: 'slow',
+          name: 'Slow',
+          strategy: {
+            name: 'slow',
+            authenticate(this: { success: (user: unknown) => void }) {
+              started()
+              finished.then(() =>
+                this.success({
+                  subject: 'slow-1',
+                  username: 'slow-user',
+                  permission: 'admin'
+                })
+              )
+            }
+          }
+        })
+      const browser = new Browser()
+      const login = browser.navigate(`${sk}/signalk/v1/auth/slow/login`)
+      await authenticating
+      unregisterSlow()
+      finish()
+      const hops = await login
+      expect(loginErrorMessage(hops[0])).to.equal(
+        'This login method is no longer available'
+      )
+      expect((await loginStatus(browser)).status).to.not.equal('loggedIn')
+    })
+
     it('is gone after the plugin unregisters it, but its users can still log out', async () => {
       const browser = new Browser()
       await browser.navigate(`${sk}/signalk/v1/auth/instant/login`)
