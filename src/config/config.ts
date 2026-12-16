@@ -664,12 +664,12 @@ function readSettingsFile(app: ConfigApp) {
     app.config.settings.interfaces = {}
   }
   loadPrioritiesIntoSettings(app)
-  const migrated = migratePrioritiesIntoSeparateFile(app)
-  if (migrated && !disableWriteSettings) {
+  const stripped = migratePrioritiesIntoSeparateFile(app)
+  if (stripped && !disableWriteSettings) {
     // Persist settings.json without the priority keys so it stays clean.
     atomicWriteFile(
       getSettingsFilename(app),
-      JSON.stringify(app.config.settings, null, 2)
+      JSON.stringify(stripped, null, 2)
     ).catch((e) => {
       console.error(
         'Failed to strip migrated priority keys from settings.json:',
