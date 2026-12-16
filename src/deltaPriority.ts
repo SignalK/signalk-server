@@ -638,23 +638,36 @@ export const getToPreferredDelta = (
                   return acc
                 }
                 const latest = getLatest(delta.context as Context, path)
-                // A timeout is the enforcer's verdict on a silent source,
-                // not a new reading. Ranked like one, a timed-out rank-1
-                // source would win the path back from a backup that has
-                // already taken over. It reaches consumers only from a
+                // A null is no reading: the enforcer's timeout of a silent
+                // source, or a source reporting it has no value (a GNSS
+                // receiver without a fix sends one every second). Ranked
+                // like a reading, it would keep or win the path back from a
+                // backup that has a value. It reaches consumers only from a
                 // source that is not disabled, and only while that source
                 // still holds the path or no source does. A device can win
                 // under its numeric ref before its canName turns out to be
-                // disabled. The timeout leaves its last-update time alone
-                // so a backup can take over without waiting.
-                if (pathValue.state?.timedOut) {
+                // disabled. A null leaves its source's last-update time
+                // alone, so a backup takes over counting from its last
+                // real value.
+                if (pathValue.value === null) {
                   const disabled =
                     getPrecedence(pathPrecedences, canonicalSource, false)
                       .timeout < 0
-                  if (
-                    !disabled &&
-                    (latest.sourceRef === '' ||
-                      canonicalise(latest.sourceRef) === canonicalSource)
+                  if (disabled) return acc
+                  if (latest.sourceRef === '') {
+                    // The first null on a free path holds it with no
+                    // last-update time, so consumers get one source's null
+                    // and any real reading still takes over at once.
+                    setLatest(
+                      delta.context as Context,
+                      path,
+                      canonicalSource,
+                      0
+                    )
+                    acc.push(pathValue)
+                  } else if (
+                    sourceRefIdentity(canonicalise(latest.sourceRef)) ===
+                    sourceRefIdentity(canonicalSource)
                   ) {
                     acc.push(pathValue)
                   }
