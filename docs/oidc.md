@@ -305,7 +305,7 @@ The OIDC login is one of the server's [authentication providers](develop/plugins
 - **Userinfo** claims are only accepted when their `sub` matches the ID token, and only profile claims (`email`, `name`, `preferred_username`, groups) are taken from them.
 - **Redirect URI** and post-logout redirect are derived from the configured `redirectUri`, never from the request's `Host` header.
 
-The state kept between the login redirect and the callback (PKCE verifier, nonce) lives in an encrypted, HTTP-only cookie scoped to `/signalk/v1/auth` that expires after 10 minutes. There is no server-side session store.
+The state kept between the login redirect and the callback (PKCE verifier, nonce) lives in an encrypted, HTTP-only cookie scoped to `/signalk/v1/auth` that expires soon after the login starts. There is no server-side session store.
 
 ### HTTPS Requirement
 
@@ -354,7 +354,7 @@ For production use, always run Signal K behind HTTPS. Cookies are marked as `Sec
 
 - Ensure cookies are enabled in the browser
 - Check if a reverse proxy is stripping cookies
-- The cookie expires after 10 minutes; restart the login flow
+- The cookie expires soon after the login starts; restart the login flow
 
 ### Login redirects but user not authenticated
 
@@ -404,23 +404,7 @@ Clears the Signal K session and, when the provider publishes an `end_session_end
 GET /skServer/loginStatus
 ```
 
-Returns the current authentication status including the available login methods:
-
-```json
-{
-  "status": "loggedIn",
-  "username": "oidc-user@example.com",
-  "userLevel": "admin",
-  "authProviders": [
-    {
-      "id": "oidc",
-      "name": "Corporate SSO",
-      "loginUrl": "/signalk/v1/auth/oidc/login",
-      "autoLogin": false
-    }
-  ]
-}
-```
+Returns the current authentication status, including `authProviders`, the login methods the login page offers. The Security API in the OpenAPI documentation describes the response.
 
 ### Admin Configuration API
 

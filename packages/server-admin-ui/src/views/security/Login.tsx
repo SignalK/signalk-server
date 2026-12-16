@@ -81,7 +81,7 @@ export default function Login() {
   const shouldSkipAutoLogin = useCallback((): boolean => {
     // Check URL params to prevent redirect loops and provide escape hatch
     const params = getHashParams()
-    // Skip if the provider callback returned an error
+    // A provider login that just failed would only fail again
     if (params.has('authError')) {
       return true
     }
