@@ -104,47 +104,32 @@ export function loadPrioritiesIntoSettings(app: MigrationApp): void {
 }
 
 /**
- * One-shot migration from settings.json to priorities.json. Called at
- * server start after settings are loaded. If the separate file does not
- * exist yet but settings.json has any priority keys, copy them over and
- * strip them from settings. The caller is responsible for persisting the
- * stripped settings.json — we only mutate in-memory state and write the
- * new priorities.json.
- *
- * Returns true if settings.json changed and should be written out.
+ * Keep priorities active during the first boot. Only the copy saved to
+ * settings.json should omit them once priorities.json has been written.
  */
-export function migratePrioritiesIntoSeparateFile(app: MigrationApp): boolean {
-  if (readPrioritiesFile(app)) return false
+export function migratePrioritiesIntoSeparateFile(
+  app: MigrationApp
+): Settings | undefined {
+  if (readPrioritiesFile(app)) return
   const settings = app.config.settings
-  // Fold legacy keys into the new shape before extracting, so settings.json
-  // installs from older versions emerge as priorityOverrides on disk.
   foldLegacyKeys(settings)
-  const present: Settings = {}
-  for (const key of PRIORITIES_KEYS) {
-    if (key in settings) {
-      present[key] = settings[key]
-    }
-  }
-  if (Object.keys(present).length === 0) {
-    return false
-  }
+  const { settingsWithoutPriorities, priorities } =
+    splitPrioritiesFromSettings(settings)
+  if (Object.keys(priorities).length === 0) return
   const file = getPrioritiesFilePath(app)
   try {
     // Sync write at boot is fine — the event loop isn't serving traffic
     // yet. atomicWriteFileSync ensures we don't leave a half-written
     // priorities.json behind if the process is killed mid-migration.
-    atomicWriteFileSync(file, JSON.stringify(present, null, 2))
+    atomicWriteFileSync(file, JSON.stringify(priorities, null, 2))
   } catch (e) {
     console.error(`Failed to create ${PRIORITIES_FILE}:`, e)
-    return false
-  }
-  for (const key of PRIORITIES_KEYS) {
-    delete settings[key]
+    return
   }
   console.log(
     `Migrated priority state from settings.json to ${PRIORITIES_FILE}`
   )
-  return true
+  return settingsWithoutPriorities
 }
 
 /**
