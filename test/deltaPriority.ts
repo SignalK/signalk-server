@@ -10,7 +10,7 @@ import chai from 'chai'
 chai.should()
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function makeDelta(sourceRef: string, path: string, value: number): any {
+function makeDelta(sourceRef: string, path: string, value: number | null): any {
   return {
     context: 'self',
     updates: [
@@ -832,6 +832,171 @@ describe('group-aware resolution', () => {
       'self'
     )
     assert(accepted(r), 'derived-data passthrough on uncovered path')
+  })
+})
+
+describe('null values', () => {
+  const PATH = 'navigation.position'
+  const overrides: SourcePrioritiesData = {
+    [PATH]: [
+      { sourceRef: 'primary' as SourceRef, timeout: 0 },
+      { sourceRef: 'backup' as SourceRef, timeout: 5000 }
+    ]
+  }
+  const t = 1000000
+
+  it('a backup takes over from a winner that keeps sending null', () => {
+    const toPreferred = getToPreferredDelta({ overrides })
+
+    let r = toPreferred(makeDelta('primary', PATH, 1), new Date(t), 'self')
+    assert(accepted(r), 'primary accepted')
+
+    r = toPreferred(
+      makeDelta('primary', PATH, null),
+      new Date(t + 1000),
+      'self'
+    )
+    assert(accepted(r), "primary's null reaches consumers while it holds")
+
+    r = toPreferred(makeDelta('backup', PATH, 2), new Date(t + 2000), 'self')
+    assert(!accepted(r), 'backup waits out its timeout')
+
+    for (let s = 3; s <= 5; s++) {
+      toPreferred(
+        makeDelta('primary', PATH, null),
+        new Date(t + s * 1000),
+        'self'
+      )
+    }
+
+    r = toPreferred(makeDelta('backup', PATH, 3), new Date(t + 5100), 'self')
+    assert(accepted(r), 'backup takes over 5 s after the last real value')
+
+    r = toPreferred(
+      makeDelta('primary', PATH, null),
+      new Date(t + 6000),
+      'self'
+    )
+    assert(!accepted(r), "primary's null does not displace backup")
+
+    r = toPreferred(makeDelta('primary', PATH, 4), new Date(t + 7000), 'self')
+    assert(accepted(r), 'primary takes the path back with a real value')
+  })
+
+  it('a null passes only while its source holds the path or none does', () => {
+    const toPreferred = getToPreferredDelta({ overrides })
+
+    let r = toPreferred(makeDelta('backup', PATH, null), new Date(t), 'self')
+    assert(accepted(r), 'null passes before any source holds the path')
+
+    r = toPreferred(makeDelta('backup', PATH, 1), new Date(t + 100), 'self')
+    assert(accepted(r), 'backup takes the free path')
+
+    r = toPreferred(makeDelta('backup', PATH, null), new Date(t + 200), 'self')
+    assert(accepted(r), "the winner's own null passes")
+
+    r = toPreferred(makeDelta('primary', PATH, null), new Date(t + 300), 'self')
+    assert(!accepted(r), "another source's null does not displace the winner")
+  })
+
+  it('only the first null on a free path reaches consumers', () => {
+    const toPreferred = getToPreferredDelta({ overrides })
+
+    let r = toPreferred(makeDelta('primary', PATH, null), new Date(t), 'self')
+    assert(accepted(r), "primary's null passes on the free path")
+
+    r = toPreferred(makeDelta('backup', PATH, null), new Date(t + 100), 'self')
+    assert(!accepted(r), "backup's null does not join it")
+
+    r = toPreferred(makeDelta('backup', PATH, 1), new Date(t + 200), 'self')
+    assert(accepted(r), "backup's real value takes over at once")
+  })
+
+  it("another source's null leaves a timed-out winner in place", () => {
+    const toPreferred = getToPreferredDelta({ overrides })
+
+    let r = toPreferred(makeDelta('backup', PATH, 1), new Date(t), 'self')
+    assert(accepted(r), 'backup takes the free path')
+
+    const timeout = makeDelta('backup', PATH, null)
+    timeout.updates[0].values[0].state = { timedOut: true }
+    r = toPreferred(timeout, new Date(t + 30000), 'self')
+    assert(accepted(r), "backup's timeout reaches consumers")
+
+    r = toPreferred(
+      makeDelta('primary', PATH, null),
+      new Date(t + 30100),
+      'self'
+    )
+    assert(!accepted(r), "primary's null does not take over the path")
+
+    r = toPreferred(makeDelta('primary', PATH, 2), new Date(t + 30200), 'self')
+    assert(accepted(r), 'primary takes the path with a real value')
+  })
+
+  it("the winner's null passes after its canName became known", () => {
+    const CAN = 'c0788c00e7e04312'
+    let claimSeen = false
+    const toPreferred = getToPreferredDelta({
+      overrides: {
+        [PATH]: [
+          { sourceRef: `can0.${CAN}` as SourceRef, timeout: 0 },
+          { sourceRef: 'backup' as SourceRef, timeout: 5000 }
+        ]
+      },
+      canonicalise: (ref: string) =>
+        claimSeen && ref === 'can0.4' ? `can0.${CAN}` : ref
+    })
+
+    let r = toPreferred(makeDelta('can0.4', PATH, 1), new Date(t), 'self')
+    assert(accepted(r), 'can0.4 takes the free path under its numeric ref')
+
+    claimSeen = true
+    r = toPreferred(makeDelta('can0.4', PATH, null), new Date(t + 1000), 'self')
+    assert(accepted(r), "the winner's null reaches consumers")
+
+    r = toPreferred(makeDelta('backup', PATH, 2), new Date(t + 5100), 'self')
+    assert(accepted(r), 'backup takes over 5 s after the last real value')
+  })
+
+  it("the winner's null passes through another provider", () => {
+    const CAN = 'c0788c00e7e04312'
+    const toPreferred = getToPreferredDelta({
+      overrides: {
+        [PATH]: [
+          { sourceRef: `YDEN02.${CAN}` as SourceRef, timeout: 0 },
+          { sourceRef: 'backup' as SourceRef, timeout: 5000 }
+        ]
+      }
+    })
+
+    let r = toPreferred(
+      makeDelta(`YDEN02.${CAN}`, PATH, 1),
+      new Date(t),
+      'self'
+    )
+    assert(accepted(r), 'the device takes the path through YDEN02')
+
+    r = toPreferred(
+      makeDelta(`canhat.${CAN}`, PATH, null),
+      new Date(t + 1000),
+      'self'
+    )
+    assert(accepted(r), "the same device's null passes through canhat")
+  })
+
+  it('a disabled source never forwards a null', () => {
+    const toPreferred = getToPreferredDelta({
+      overrides: {
+        [PATH]: [
+          { sourceRef: 'primary' as SourceRef, timeout: 0 },
+          { sourceRef: 'backup' as SourceRef, timeout: -1 }
+        ]
+      }
+    })
+
+    const r = toPreferred(makeDelta('backup', PATH, null), new Date(t), 'self')
+    assert(!accepted(r), "disabled backup's null is dropped")
   })
 })
 
