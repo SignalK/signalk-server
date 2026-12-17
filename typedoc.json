@@ -59,7 +59,12 @@
   ],
   "alwaysCreateEntryPointModule": true,
   "theme": "signalk",
-  "plugin": ["@signalk/typedoc-signalk-theme", "typedoc-plugin-mdn-links"],
+  "plugin": [
+    "@signalk/typedoc-signalk-theme",
+    "typedoc-plugin-mdn-links",
+    "./docs/typedoc/dist/typebox-plugin.mjs"
+  ],
+  "typeboxSchemaModule": "./packages/server-api/dist/typebox/index.js",
   "externalSymbolLinkMappings": {
     "@js-temporal/polyfill": {
       "Temporal.Duration": "https://tc39.es/proposal-temporal/docs/duration.html"
