@@ -7,12 +7,6 @@ import {
   probeIconUrl
 } from '../../dist/appstore/icon-probe.js'
 
-type IconProbeCache = ReturnType<typeof createCache>
-
-// Mirrors PERSIST_DEBOUNCE_MS in src/appstore/icon-probe.ts. Kept as a
-// local constant rather than exporting an internal purely for tests.
-const PERSIST_DEBOUNCE_MS = 1_000
-
 const tmpDirs: string[] = []
 function tmpDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appstore-iconprobe-'))
@@ -20,116 +14,98 @@ function tmpDir(): string {
   return dir
 }
 
-// A cache left holding a debounced write recreates its directory when the
-// timer fires, so cleanup has to cancel pending writes before removing the
-// directories, not just after the last assertion.
-const caches: IconProbeCache[] = []
-function createIconProbeCache(cacheDir: string): IconProbeCache {
-  const cache = createCache(cacheDir)
-  caches.push(cache)
-  return cache
-}
-
 afterEach(() => {
-  while (caches.length > 0) caches.pop()?.invalidate()
   while (tmpDirs.length > 0) {
     const dir = tmpDirs.pop()
     if (dir) fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
+function snapshotIn(dir: string) {
+  return createCache(dir).read()
+}
+
 describe('appstore/icon-probe cache', () => {
-  it('returns undefined for unknown entries', () => {
-    const cache = createIconProbeCache(tmpDir())
-    expect(cache.get('@signalk/foo', '1.0.0', './icon.svg')).to.equal(undefined)
+  it('returns undefined for unknown entries', async () => {
+    const snapshot = await snapshotIn(tmpDir())
+    expect(snapshot.get('@signalk/foo', '1.0.0', './icon.svg')).to.equal(
+      undefined
+    )
   })
 
-  it('persists resolved URLs across instances', () => {
+  it('keeps saved results for later snapshots', async () => {
     const dir = tmpDir()
-    const a = createIconProbeCache(dir)
+    const a = await snapshotIn(dir)
     const url = 'https://unpkg.com/@signalk/foo@1.0.0/public/icon.svg'
     a.set('@signalk/foo', '1.0.0', './icon.svg', url)
-    a.flush()
-    const b = createIconProbeCache(dir)
+    await a.save()
+    const b = await snapshotIn(dir)
     expect(b.get('@signalk/foo', '1.0.0', './icon.svg')).to.equal(url)
   })
 
-  it('coalesces writes instead of serializing on every set()', () => {
+  it('writes nothing until save()', async () => {
     const dir = tmpDir()
-    const cache = createIconProbeCache(dir)
+    const snapshot = await snapshotIn(dir)
     const file = path.join(dir, 'iconUrls.json')
     for (let i = 0; i < 50; i++) {
-      cache.set('pkg', '1.0.0', `./icon-${i}.svg`, `url-${i}`)
+      snapshot.set('pkg', '1.0.0', `./icon-${i}.svg`, `url-${i}`)
     }
     expect(fs.existsSync(file)).to.equal(false)
-    cache.flush()
+    await snapshot.save()
     const written = JSON.parse(fs.readFileSync(file, 'utf8'))
     expect(Object.keys(written)).to.have.lengthOf(50)
   })
 
-  // Every other persistence case forces the write with flush(), which
-  // bypasses the timer entirely — a broken debounce callback would still
-  // pass those. This one waits the interval out instead.
-  it('persists on the debounce timer without an explicit flush()', async function () {
-    this.timeout(PERSIST_DEBOUNCE_MS * 4)
+  it('keeps the results of two passes saving one after the other', async () => {
     const dir = tmpDir()
-    const cache = createIconProbeCache(dir)
-    const file = path.join(dir, 'iconUrls.json')
-    cache.set('pkg', '1.0.0', './icon.svg', 'url')
-    expect(fs.existsSync(file)).to.equal(false)
-    await new Promise((resolve) => setTimeout(resolve, PERSIST_DEBOUNCE_MS * 2))
-    expect(fs.existsSync(file)).to.equal(true)
-    const written = JSON.parse(fs.readFileSync(file, 'utf8'))
-    expect(Object.keys(written)).to.have.lengthOf(1)
+    const cache = createCache(dir)
+    const [a, b] = await Promise.all([cache.read(), cache.read()])
+    a.set('a', '1.0.0', './x', 'url-a')
+    b.set('b', '1.0.0', './x', 'url-b')
+    await Promise.all([a.save(), b.save()])
+    const later = await cache.read()
+    expect(later.get('a', '1.0.0', './x')).to.equal('url-a')
+    expect(later.get('b', '1.0.0', './x')).to.equal('url-b')
   })
 
-  it('flush() is a no-op when nothing is pending', () => {
+  it('does not write back a pass that a refresh overtook', async () => {
     const dir = tmpDir()
-    const cache = createIconProbeCache(dir)
-    cache.set('pkg', '1.0.0', './icon.svg', 'url')
-    cache.flush()
-    const first = fs.statSync(path.join(dir, 'iconUrls.json')).mtimeMs
-    cache.flush()
-    expect(fs.statSync(path.join(dir, 'iconUrls.json')).mtimeMs).to.equal(first)
-  })
-
-  it('invalidate() drops a pending write instead of resurrecting entries', () => {
-    const dir = tmpDir()
-    const cache = createIconProbeCache(dir)
-    cache.set('pkg', '1.0.0', './icon.svg', 'url')
-    cache.invalidate()
-    cache.flush()
+    const cache = createCache(dir)
+    const snapshot = await cache.read()
+    snapshot.set('pkg', '1.0.0', './icon.svg', 'url')
+    await cache.invalidate()
+    await snapshot.save()
     expect(fs.existsSync(path.join(dir, 'iconUrls.json'))).to.equal(false)
-    expect(cache.get('pkg', '1.0.0', './icon.svg')).to.equal(undefined)
   })
 
-  it('distinguishes null from undefined (null = probed, 404)', () => {
-    const cache = createIconProbeCache(tmpDir())
-    cache.set('@signalk/foo', '1.0.0', './icon.svg', null)
-    const result = cache.get('@signalk/foo', '1.0.0', './icon.svg')
+  it('distinguishes null from undefined (null = probed, 404)', async () => {
+    const snapshot = await snapshotIn(tmpDir())
+    snapshot.set('@signalk/foo', '1.0.0', './icon.svg', null)
+    const result = snapshot.get('@signalk/foo', '1.0.0', './icon.svg')
     expect(result).to.equal(null)
     expect(result).not.to.equal(undefined)
   })
 
-  it('keys by package + version + declared path independently', () => {
-    const cache = createIconProbeCache(tmpDir())
-    cache.set('a', '1.0.0', './x', 'url-a')
-    cache.set('a', '2.0.0', './x', 'url-b')
-    cache.set('b', '1.0.0', './x', 'url-c')
-    cache.set('a', '1.0.0', './y', 'url-d')
-    expect(cache.get('a', '1.0.0', './x')).to.equal('url-a')
-    expect(cache.get('a', '2.0.0', './x')).to.equal('url-b')
-    expect(cache.get('b', '1.0.0', './x')).to.equal('url-c')
-    expect(cache.get('a', '1.0.0', './y')).to.equal('url-d')
+  it('keys by package + version + declared path independently', async () => {
+    const snapshot = await snapshotIn(tmpDir())
+    snapshot.set('a', '1.0.0', './x', 'url-a')
+    snapshot.set('a', '2.0.0', './x', 'url-b')
+    snapshot.set('b', '1.0.0', './x', 'url-c')
+    snapshot.set('a', '1.0.0', './y', 'url-d')
+    expect(snapshot.get('a', '1.0.0', './x')).to.equal('url-a')
+    expect(snapshot.get('a', '2.0.0', './x')).to.equal('url-b')
+    expect(snapshot.get('b', '1.0.0', './x')).to.equal('url-c')
+    expect(snapshot.get('a', '1.0.0', './y')).to.equal('url-d')
   })
 
-  it('invalidate() clears memo and disk file', () => {
+  it('invalidate() removes the file', async () => {
     const dir = tmpDir()
-    const cache = createIconProbeCache(dir)
-    cache.set('a', '1.0.0', './x', 'url')
-    cache.invalidate()
-    expect(cache.get('a', '1.0.0', './x')).to.equal(undefined)
-    const other = createIconProbeCache(dir)
+    const cache = createCache(dir)
+    const snapshot = await cache.read()
+    snapshot.set('a', '1.0.0', './x', 'url')
+    await snapshot.save()
+    await cache.invalidate()
+    const other = await createCache(dir).read()
     expect(other.get('a', '1.0.0', './x')).to.equal(undefined)
   })
 })
@@ -160,7 +136,7 @@ function withStubbedFetch(
 
 describe('appstore/icon-probe probeIconUrl', () => {
   it('returns the declared URL when it HEADs 200', async () => {
-    const cache = createIconProbeCache(tmpDir())
+    const cache = await snapshotIn(tmpDir())
     await withStubbedFetch(
       () => ({ ok: true }),
       async () => {
@@ -171,7 +147,7 @@ describe('appstore/icon-probe probeIconUrl', () => {
   })
 
   it('preserves subpath under ./public/ when declared path 404s (freeboard-sk case)', async () => {
-    const cache = createIconProbeCache(tmpDir())
+    const cache = await snapshotIn(tmpDir())
     const target =
       'https://unpkg.com/@signalk/freeboard-sk@2.21.0/public/assets/icons/icon-72x72.png'
     await withStubbedFetch(
@@ -189,7 +165,7 @@ describe('appstore/icon-probe probeIconUrl', () => {
   })
 
   it('falls back to basename under ./public/ for flat layouts (app-dock case)', async () => {
-    const cache = createIconProbeCache(tmpDir())
+    const cache = await snapshotIn(tmpDir())
     const target =
       'https://unpkg.com/@signalk/app-dock@1.0.0/public/app-icon.svg'
     await withStubbedFetch(
@@ -207,7 +183,7 @@ describe('appstore/icon-probe probeIconUrl', () => {
   })
 
   it('returns null when no candidate works and caches the negative', async () => {
-    const cache = createIconProbeCache(tmpDir())
+    const cache = await snapshotIn(tmpDir())
     await withStubbedFetch(
       () => ({ ok: false, status: 404 }),
       async () => {
@@ -226,7 +202,7 @@ describe('appstore/icon-probe probeIconUrl', () => {
   })
 
   it('resolves absolute URLs to null without fetching them', async () => {
-    const cache = createIconProbeCache(tmpDir())
+    const cache = await snapshotIn(tmpDir())
     let called = false
     await withStubbedFetch(
       () => {

@@ -38,34 +38,34 @@ describe('appstore/cache', () => {
     }
   })
 
-  it('writes and reads the list snapshot', () => {
+  it('writes and reads the list snapshot', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
-    cache.writeList({ available: [1, 2] })
-    const back = cache.readList<{ available: number[] }>()
+    await cache.writeList({ available: [1, 2] })
+    const back = await cache.readList<{ available: number[] }>()
     expect(back?.payload.available).to.deep.equal([1, 2])
     expect(back?.writtenAt).to.be.a('number')
   })
 
-  it('returns undefined when list cache missing', () => {
+  it('returns undefined when list cache missing', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
-    expect(cache.readList()).to.equal(undefined)
+    expect(await cache.readList()).to.equal(undefined)
   })
 
-  it('invalidates list cache', () => {
+  it('invalidates list cache', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
-    cache.writeList({ x: 1 })
-    cache.invalidateList()
-    expect(cache.readList()).to.equal(undefined)
+    await cache.writeList({ x: 1 })
+    await cache.invalidateList()
+    expect(await cache.readList()).to.equal(undefined)
   })
 
-  it('retains installed plugin detail indefinitely', () => {
+  it('retains installed plugin detail indefinitely', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
     const payload = samplePayload('signalk-example')
-    cache.writePluginDetail(payload, true)
+    await cache.writePluginDetail(payload, true)
     const file = path.join(
       dir,
       'appstore-cache',
@@ -76,15 +76,15 @@ describe('appstore/cache', () => {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
     raw.writtenAt = Date.now() - 30 * 24 * 3600 * 1000 // 30 days ago
     fs.writeFileSync(file, JSON.stringify(raw), 'utf8')
-    const back = cache.readPluginDetail('signalk-example')
+    const back = await cache.readPluginDetail('signalk-example')
     expect(back?.payload.name).to.equal('signalk-example')
   })
 
-  it('expires non-installed plugin detail after TTL', () => {
+  it('expires non-installed plugin detail after TTL', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
     const payload = samplePayload('signalk-other')
-    cache.writePluginDetail(payload, false)
+    await cache.writePluginDetail(payload, false)
     const file = path.join(
       dir,
       'appstore-cache',
@@ -95,33 +95,33 @@ describe('appstore/cache', () => {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
     raw.writtenAt = Date.now() - 10 * 60 * 60 * 1000 // 10 hours ago
     fs.writeFileSync(file, JSON.stringify(raw), 'utf8')
-    expect(cache.readPluginDetail('signalk-other')).to.equal(undefined)
+    expect(await cache.readPluginDetail('signalk-other')).to.equal(undefined)
   })
 
-  it('safely stores scoped package names', () => {
+  it('safely stores scoped package names', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
     const payload = samplePayload('@signalk/foo')
-    cache.writePluginDetail(payload, true)
-    expect(cache.readPluginDetail('@signalk/foo')?.payload.name).to.equal(
-      '@signalk/foo'
-    )
+    await cache.writePluginDetail(payload, true)
+    expect(
+      (await cache.readPluginDetail('@signalk/foo'))?.payload.name
+    ).to.equal('@signalk/foo')
   })
 
-  it('marks cached detail payloads with fromCache=true', () => {
+  it('marks cached detail payloads with fromCache=true', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
     const payload = samplePayload('x')
-    cache.writePluginDetail(payload, true)
-    const back = cache.readPluginDetail('x')
+    await cache.writePluginDetail(payload, true)
+    const back = await cache.readPluginDetail('x')
     expect(back?.payload.fromCache).to.equal(true)
   })
 
-  it('invalidates a specific plugin detail', () => {
+  it('invalidates a specific plugin detail', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
-    cache.writePluginDetail(samplePayload('x'), true)
-    cache.invalidatePluginDetail('x')
-    expect(cache.readPluginDetail('x')).to.equal(undefined)
+    await cache.writePluginDetail(samplePayload('x'), true)
+    await cache.invalidatePluginDetail('x')
+    expect(await cache.readPluginDetail('x')).to.equal(undefined)
   })
 })

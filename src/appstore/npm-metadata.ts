@@ -11,6 +11,7 @@
 import fs from 'fs'
 import path from 'path'
 import { createDebug } from '../debug'
+import { readJsonFile, writeFileAtomic } from './fs-async'
 import { safeName } from './safe-name'
 
 const debug = createDebug('signalk-server:appstore:npm-metadata')
@@ -53,7 +54,7 @@ interface CachedEntry {
 
 export interface NpmMetadataClient {
   get(name: string, version: string): Promise<NpmPackageMetadata | undefined>
-  invalidate(): void
+  invalidate(): Promise<void>
 }
 
 // 'gone' = the registry definitively says the package/version is not
@@ -95,50 +96,48 @@ async function fetchPackageMetadata(
 export function createNpmMetadataClient(cacheDir: string): NpmMetadataClient {
   const dir = path.join(cacheDir, 'npm-metadata')
 
-  function ensureDir() {
-    try {
-      fs.mkdirSync(dir, { recursive: true })
-    } catch (err) {
-      debug.enabled && debug('mkdir %s failed: %O', dir, err)
-    }
-  }
+  // Bumped by invalidate(): a read or fetch that a refresh overtook is
+  // stale and must not be served or written back.
+  let generation = 0
 
   function fileFor(name: string, version: string): string {
     return path.join(dir, `${safeName(name)}@${version}.json`)
   }
 
-  function readDiskRaw(name: string, version: string): CachedEntry | undefined {
+  async function readDiskRaw(
+    name: string,
+    version: string
+  ): Promise<CachedEntry | undefined> {
     try {
-      const file = fileFor(name, version)
-      if (!fs.existsSync(file)) return undefined
-      return JSON.parse(fs.readFileSync(file, 'utf8')) as CachedEntry
+      return await readJsonFile<CachedEntry>(fileFor(name, version))
     } catch (err) {
       debug.enabled && debug('readDisk failed: %O', err)
       return undefined
     }
   }
 
-  function readDisk(name: string, version: string): CachedEntry | undefined {
-    const entry = readDiskRaw(name, version)
+  async function readDisk(
+    name: string,
+    version: string
+  ): Promise<CachedEntry | undefined> {
+    const entry = await readDiskRaw(name, version)
     if (!entry) return undefined
     if (Date.now() - entry.writtenAt > CACHE_TTL_MS) return undefined
     return entry
   }
 
-  function writeDisk(
+  async function writeDisk(
     name: string,
     version: string,
     payload: NpmPackageMetadata
   ) {
-    ensureDir()
     try {
-      fs.writeFileSync(
+      await writeFileAtomic(
         fileFor(name, version),
         JSON.stringify({
           writtenAt: Date.now(),
           payload
-        } satisfies CachedEntry),
-        'utf8'
+        } satisfies CachedEntry)
       )
     } catch (err) {
       debug.enabled && debug('writeDisk failed: %O', err)
@@ -147,8 +146,10 @@ export function createNpmMetadataClient(cacheDir: string): NpmMetadataClient {
 
   return {
     async get(name, version) {
-      const disk = readDisk(name, version)
-      if (disk) return disk.payload
+      const readIn = generation
+      const disk = await readDisk(name, version)
+      if (disk && readIn === generation) return disk.payload
+      const fetchedIn = generation
       const fresh = await fetchPackageMetadata(name, version)
       if (fresh === 'gone') {
         // Registry definitively says this version isn't there. Don't
@@ -157,18 +158,20 @@ export function createNpmMetadataClient(cacheDir: string): NpmMetadataClient {
         return undefined
       }
       if (fresh) {
-        writeDisk(name, version, fresh)
+        if (fetchedIn === generation) await writeDisk(name, version, fresh)
         return fresh
       }
       // Transient failure (network, 5xx). A stale cache entry is
       // strictly more useful than nothing — the alternative is the
       // page degrading to "no signalk metadata" until npm comes back.
-      const stale = readDiskRaw(name, version)
-      return stale?.payload
+      const staleIn = generation
+      const stale = await readDiskRaw(name, version)
+      return staleIn === generation ? stale?.payload : undefined
     },
-    invalidate() {
+    async invalidate() {
+      generation++
       try {
-        if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
+        await fs.promises.rm(dir, { recursive: true, force: true })
       } catch (err) {
         debug.enabled && debug('invalidate failed: %O', err)
       }

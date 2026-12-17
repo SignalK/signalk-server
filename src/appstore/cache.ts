@@ -11,6 +11,7 @@
 import fs from 'fs'
 import path from 'path'
 import { createDebug } from '../debug'
+import { readJsonFile, writeFileAtomic } from './fs-async'
 import { safeName } from './safe-name'
 import { PluginDetailPayload } from './types'
 
@@ -31,14 +32,17 @@ interface CachedDetail {
 }
 
 export interface AppStoreCache {
-  readList<T>(): CachedList<T> | undefined
-  readListIgnoringTtl<T>(): CachedList<T> | undefined
-  writeList<T>(payload: T): void
-  readPluginDetail(name: string): CachedDetail | undefined
-  writePluginDetail(detail: PluginDetailPayload, installed: boolean): void
-  invalidateList(): void
-  invalidatePluginDetail(name: string): void
-  invalidateAllPluginDetail(): void
+  readList<T>(): Promise<CachedList<T> | undefined>
+  readListIgnoringTtl<T>(): Promise<CachedList<T> | undefined>
+  writeList<T>(payload: T): Promise<void>
+  readPluginDetail(name: string): Promise<CachedDetail | undefined>
+  writePluginDetail(
+    detail: PluginDetailPayload,
+    installed: boolean
+  ): Promise<void>
+  invalidateList(): Promise<void>
+  invalidatePluginDetail(name: string): Promise<void>
+  invalidateAllPluginDetail(): Promise<void>
   cacheRoot(): string
 }
 
@@ -47,17 +51,8 @@ export function createCache(configPath: string): AppStoreCache {
   const listFile = path.join(root, 'list.json')
   const pluginsDir = path.join(root, 'plugins')
 
-  function ensureRoot() {
-    try {
-      fs.mkdirSync(pluginsDir, { recursive: true })
-    } catch (err) {
-      debug.enabled &&
-        debug('failed to create cache dir %s: %O', pluginsDir, err)
-    }
-  }
-
-  function pluginDir(name: string): string {
-    return path.join(pluginsDir, safeName(name))
+  function detailFile(name: string): string {
+    return path.join(pluginsDir, safeName(name), 'detail.json')
   }
 
   function isFresh(writtenAt: number, ttl: number, installed = false): boolean {
@@ -72,20 +67,26 @@ export function createCache(configPath: string): AppStoreCache {
     return Date.now() - writtenAt < ttl
   }
 
-  function readListRaw<T>(): CachedList<T> | undefined {
+  async function readListRaw<T>(): Promise<CachedList<T> | undefined> {
     try {
-      if (!fs.existsSync(listFile)) return undefined
-      const raw = fs.readFileSync(listFile, 'utf8')
-      return JSON.parse(raw) as CachedList<T>
+      return await readJsonFile<CachedList<T>>(listFile)
     } catch (err) {
       debug.enabled && debug('readList failed: %O', err)
       return undefined
     }
   }
 
+  async function remove(target: string, what: string) {
+    try {
+      await fs.promises.rm(target, { recursive: true, force: true })
+    } catch (err) {
+      debug.enabled && debug('%s failed: %O', what, err)
+    }
+  }
+
   return {
-    readList<T>(): CachedList<T> | undefined {
-      const parsed = readListRaw<T>()
+    async readList<T>() {
+      const parsed = await readListRaw<T>()
       if (!parsed) return undefined
       if (!isFresh(parsed.writtenAt, LIST_TTL_MS)) return undefined
       return parsed
@@ -94,27 +95,26 @@ export function createCache(configPath: string): AppStoreCache {
     // Bypass the TTL — offline.ts uses this when the live store is
     // unreachable so we can still serve a stale snapshot rather than
     // empty results.
-    readListIgnoringTtl<T>(): CachedList<T> | undefined {
+    readListIgnoringTtl<T>() {
       return readListRaw<T>()
     },
 
-    writeList<T>(payload: T) {
-      ensureRoot()
+    async writeList<T>(payload: T) {
       const record: CachedList<T> = { writtenAt: Date.now(), payload }
       try {
-        fs.writeFileSync(listFile, JSON.stringify(record), 'utf8')
+        await writeFileAtomic(listFile, JSON.stringify(record))
       } catch (err) {
         debug.enabled && debug('writeList failed: %O', err)
       }
     },
 
-    readPluginDetail(name: string): CachedDetail | undefined {
+    async readPluginDetail(name: string) {
       try {
-        const file = path.join(pluginDir(name), 'detail.json')
-        if (!fs.existsSync(file)) return undefined
-        const raw = fs.readFileSync(file, 'utf8')
-        const parsed = JSON.parse(raw) as CachedDetail
-        if (!isFresh(parsed.writtenAt, DETAIL_TTL_MS, parsed.installed)) {
+        const parsed = await readJsonFile<CachedDetail>(detailFile(name))
+        if (
+          !parsed ||
+          !isFresh(parsed.writtenAt, DETAIL_TTL_MS, parsed.installed)
+        ) {
           return undefined
         }
         return parsed
@@ -124,25 +124,14 @@ export function createCache(configPath: string): AppStoreCache {
       }
     },
 
-    writePluginDetail(detail: PluginDetailPayload, installed: boolean) {
-      ensureRoot()
-      const dir = pluginDir(detail.name)
-      try {
-        fs.mkdirSync(dir, { recursive: true })
-      } catch (err) {
-        debug.enabled && debug('mkdir failed for %s: %O', dir, err)
-      }
+    async writePluginDetail(detail: PluginDetailPayload, installed: boolean) {
       const record: CachedDetail = {
         writtenAt: Date.now(),
         installed,
         payload: { ...detail, fromCache: true }
       }
       try {
-        fs.writeFileSync(
-          path.join(dir, 'detail.json'),
-          JSON.stringify(record),
-          'utf8'
-        )
+        await writeFileAtomic(detailFile(detail.name), JSON.stringify(record))
       } catch (err) {
         debug.enabled &&
           debug('writePluginDetail failed for %s: %O', detail.name, err)
@@ -150,31 +139,15 @@ export function createCache(configPath: string): AppStoreCache {
     },
 
     invalidateList() {
-      try {
-        if (fs.existsSync(listFile)) fs.unlinkSync(listFile)
-      } catch (err) {
-        debug.enabled && debug('invalidateList failed: %O', err)
-      }
+      return remove(listFile, 'invalidateList')
     },
 
     invalidatePluginDetail(name: string) {
-      try {
-        const file = path.join(pluginDir(name), 'detail.json')
-        if (fs.existsSync(file)) fs.unlinkSync(file)
-      } catch (err) {
-        debug.enabled &&
-          debug('invalidatePluginDetail failed for %s: %O', name, err)
-      }
+      return remove(detailFile(name), `invalidatePluginDetail ${name}`)
     },
 
     invalidateAllPluginDetail() {
-      try {
-        if (fs.existsSync(pluginsDir)) {
-          fs.rmSync(pluginsDir, { recursive: true, force: true })
-        }
-      } catch (err) {
-        debug.enabled && debug('invalidateAllPluginDetail failed: %O', err)
-      }
+      return remove(pluginsDir, 'invalidateAllPluginDetail')
     },
 
     cacheRoot() {

@@ -38,45 +38,45 @@ describe('appstore/installed-readme', () => {
     })
   })
 
-  it('reads README.md when the installed version matches', () => {
+  it('reads README.md when the installed version matches', async () => {
     install(configModules, '@scope/pkg', '1.2.0', '# Installed')
     expect(
-      readInstalledReadme([configModules], '@scope/pkg', '1.2.0')
+      await readInstalledReadme([configModules], '@scope/pkg', '1.2.0')
     ).to.equal('# Installed')
   })
 
-  it('returns undefined when the installed version differs', () => {
+  it('returns undefined when the installed version differs', async () => {
     install(configModules, 'pkg', '1.1.0', '# Older')
-    expect(readInstalledReadme([configModules], 'pkg', '1.2.0')).to.equal(
+    expect(await readInstalledReadme([configModules], 'pkg', '1.2.0')).to.equal(
       undefined
     )
   })
 
-  it('returns undefined when the package ships no README.md', () => {
+  it('returns undefined when the package ships no README.md', async () => {
     install(configModules, 'pkg', '1.2.0')
-    expect(readInstalledReadme([configModules], 'pkg', '1.2.0')).to.equal(
+    expect(await readInstalledReadme([configModules], 'pkg', '1.2.0')).to.equal(
       undefined
     )
   })
 
-  it('returns undefined when the package is not installed', () => {
+  it('returns undefined when the package is not installed', async () => {
     expect(
-      readInstalledReadme([configModules, appModules], 'pkg', '1.2.0')
+      await readInstalledReadme([configModules, appModules], 'pkg', '1.2.0')
     ).to.equal(undefined)
   })
 
-  it('stops at the first directory holding the package even when its version differs', () => {
+  it('stops at the first directory holding the package even when its version differs', async () => {
     install(configModules, 'pkg', '1.1.0', '# Config copy')
     install(appModules, 'pkg', '1.2.0', '# App copy')
     expect(
-      readInstalledReadme([configModules, appModules], 'pkg', '1.2.0')
+      await readInstalledReadme([configModules, appModules], 'pkg', '1.2.0')
     ).to.equal(undefined)
   })
 
-  it('falls through to a later directory when earlier ones lack it', () => {
+  it('falls through to a later directory when earlier ones lack it', async () => {
     install(appModules, 'pkg', '1.2.0', '# App copy')
     expect(
-      readInstalledReadme([configModules, appModules], 'pkg', '1.2.0')
+      await readInstalledReadme([configModules, appModules], 'pkg', '1.2.0')
     ).to.equal('# App copy')
   })
 })

@@ -26,39 +26,89 @@ describe('appstore/icon-bytes cache', () => {
     }
   })
 
-  it('returns undefined when nothing is stored', () => {
-    expect(createIconBytesCache(tmpDir()).read('signalk-foo')).to.equal(
+  it('returns undefined when nothing is stored', async () => {
+    expect(await createIconBytesCache(tmpDir()).read('signalk-foo')).to.equal(
       undefined
     )
   })
 
-  it('reports the version the stored icon was downloaded for', () => {
+  it('reports the version the stored icon was downloaded for', async () => {
     const dir = tmpDir()
     writeIcon(dir, 'signalk-foo@0.10.1.svg')
-    const stored = createIconBytesCache(dir).read('signalk-foo')
+    const stored = await createIconBytesCache(dir).read('signalk-foo')
     expect(stored?.version).to.equal('0.10.1')
     expect(stored?.contentType).to.equal('image/svg+xml')
   })
 
-  it('reports the version for scoped packages', () => {
+  it('reports the version for scoped packages', async () => {
     const dir = tmpDir()
     writeIcon(dir, '@scope__signalk-foo@1.2.3.png')
-    const stored = createIconBytesCache(dir).read('@scope/signalk-foo')
+    const stored = await createIconBytesCache(dir).read('@scope/signalk-foo')
     expect(stored?.version).to.equal('1.2.3')
   })
 
-  it('reports a prerelease version containing dots and dashes', () => {
+  it('reports a prerelease version containing dots and dashes', async () => {
     const dir = tmpDir()
     writeIcon(dir, 'signalk-foo@1.0.0-beta.2.svg')
-    expect(createIconBytesCache(dir).read('signalk-foo')?.version).to.equal(
-      '1.0.0-beta.2'
+    expect(
+      (await createIconBytesCache(dir).read('signalk-foo'))?.version
+    ).to.equal('1.0.0-beta.2')
+  })
+
+  it('does not match a different package sharing a name prefix', async () => {
+    const dir = tmpDir()
+    writeIcon(dir, 'signalk-foo-extra@1.0.0.svg')
+    expect(await createIconBytesCache(dir).read('signalk-foo')).to.equal(
+      undefined
     )
   })
 
-  it('does not match a different package sharing a name prefix', () => {
+  describe('snapshot', () => {
+    it('is empty when no icon directory exists', async () => {
+      const snapshot = await createIconBytesCache(tmpDir()).snapshot()
+      expect(snapshot.version('signalk-foo')).to.equal(undefined)
+    })
+
+    it('gives the version of each stored icon from one listing', async () => {
+      const dir = tmpDir()
+      writeIcon(dir, 'signalk-foo@0.10.1.svg')
+      writeIcon(dir, '@scope__signalk-bar@1.0.0-beta.2.png')
+      writeIcon(dir, 'signalk-foo-extra@3.0.0.svg')
+      const snapshot = await createIconBytesCache(dir).snapshot()
+      expect(snapshot.version('signalk-foo')).to.equal('0.10.1')
+      expect(snapshot.version('@scope/signalk-bar')).to.equal('1.0.0-beta.2')
+      expect(snapshot.version('signalk-foo-extra')).to.equal('3.0.0')
+      expect(snapshot.version('signalk-missing')).to.equal(undefined)
+    })
+
+    it('takes the newest file when two versions are left', async () => {
+      const dir = tmpDir()
+      writeIcon(dir, 'signalk-foo@1.0.0.svg')
+      writeIcon(dir, 'signalk-foo@2.0.0.svg')
+      const old = new Date(Date.now() - 60_000)
+      fs.utimesSync(
+        path.join(dir, 'icon-bytes', 'signalk-foo@2.0.0.svg'),
+        old,
+        old
+      )
+      const snapshot = await createIconBytesCache(dir).snapshot()
+      expect(snapshot.version('signalk-foo')).to.equal('1.0.0')
+    })
+
+    it('ignores files still being written', async () => {
+      const dir = tmpDir()
+      writeIcon(dir, '.1234.abc.tmp')
+      const snapshot = await createIconBytesCache(dir).snapshot()
+      expect(snapshot.version('.1234.abc')).to.equal(undefined)
+    })
+  })
+
+  it('invalidate removes every stored icon', async () => {
     const dir = tmpDir()
-    writeIcon(dir, 'signalk-foo-extra@1.0.0.svg')
-    expect(createIconBytesCache(dir).read('signalk-foo')).to.equal(undefined)
+    writeIcon(dir, 'signalk-foo@1.0.0.svg')
+    const cache = createIconBytesCache(dir)
+    await cache.invalidate()
+    expect(await cache.read('signalk-foo')).to.equal(undefined)
   })
 
   describe('download', () => {
@@ -77,7 +127,7 @@ describe('appstore/icon-bytes cache', () => {
           '1.0.0',
           'https://unpkg.com/signalk-foo@1.0.0/icon.svg'
         )
-        expect(cache.read('signalk-foo')?.version).to.equal('1.0.0')
+        expect((await cache.read('signalk-foo'))?.version).to.equal('1.0.0')
 
         await cache.download(
           'signalk-foo',
@@ -85,7 +135,7 @@ describe('appstore/icon-bytes cache', () => {
           'https://unpkg.com/signalk-foo@2.0.0/icon.svg'
         )
       })
-      const stored = cache.read('signalk-foo')
+      const stored = await cache.read('signalk-foo')
       expect(stored?.version).to.equal('2.0.0')
       expect(fs.readFileSync(stored!.path, 'utf8')).to.contain(
         'signalk-foo@2.0.0'
@@ -129,7 +179,7 @@ describe('appstore/icon-bytes cache', () => {
 
         expect(stored).to.equal(null)
         expect(hits).to.deep.equal([])
-        expect(cache.read('evil-plugin')).to.equal(undefined)
+        expect(await cache.read('evil-plugin')).to.equal(undefined)
       })
 
       it('does not follow a CDN redirect to it', async () => {
@@ -155,7 +205,7 @@ describe('appstore/icon-bytes cache', () => {
           expect(stored).to.equal(null)
         })
         expect(hits).to.deep.equal([])
-        expect(cache.read('evil-plugin')).to.equal(undefined)
+        expect(await cache.read('evil-plugin')).to.equal(undefined)
       })
     })
   })
