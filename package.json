@@ -84,7 +84,7 @@
     "@signalk/path-metadata": "^1.2.0",
     "@signalk/resources-provider": "^1.6.0",
     "@signalk/server-api": "^2.38.0",
-    "@signalk/signalk-schema": "1.0.x",
+    "@signalk/signalk-schema": "^1.8.6",
     "@signalk/streams": "^6.11.0",
     "api-schema-builder": "^2.0.11",
     "archiver": "^7.0.1",
