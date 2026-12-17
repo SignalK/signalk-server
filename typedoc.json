@@ -21,7 +21,8 @@
       "instance-first",
       "required-first",
       "alphabetical-ignoring-documents"
-    ]
+    ],
+    "disableSources": true
   },
   "searchInComments": true,
   "searchInDocuments": true,
