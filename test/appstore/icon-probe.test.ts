@@ -78,6 +78,17 @@ describe('appstore/icon-probe cache', () => {
     expect(fs.existsSync(path.join(dir, 'iconUrls.json'))).to.equal(false)
   })
 
+  it('removes a save still running when a refresh comes in', async () => {
+    const dir = tmpDir()
+    const cache = createCache(dir)
+    const snapshot = await cache.read()
+    snapshot.set('pkg', '1.0.0', './icon.svg', 'url')
+    const saved = snapshot.save()
+    await cache.invalidate()
+    await saved
+    expect(fs.existsSync(path.join(dir, 'iconUrls.json'))).to.equal(false)
+  })
+
   it('distinguishes null from undefined (null = probed, 404)', async () => {
     const snapshot = await snapshotIn(tmpDir())
     snapshot.set('@signalk/foo', '1.0.0', './icon.svg', null)

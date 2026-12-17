@@ -78,8 +78,9 @@ function key(pkg: string, version: string, declaredPath: string): string {
 export function createIconProbeCache(cacheDir: string): IconProbeCache {
   const file = path.join(cacheDir, 'iconUrls.json')
   let generation = 0
-  // Saves run one after another, each merging into what the previous one
-  // wrote, so two passes finishing together both keep their results.
+  // Saves and invalidations run one after another; each save merges into
+  // what the previous one wrote, so two passes finishing together both
+  // keep their results.
   let saving: Promise<void> = Promise.resolve()
 
   async function load(): Promise<ProbeFile> {
@@ -128,13 +129,17 @@ export function createIconProbeCache(cacheDir: string): IconProbeCache {
         }
       }
     },
-    async invalidate() {
+    invalidate() {
       generation++
-      try {
-        await fs.promises.rm(file, { force: true })
-      } catch (err) {
-        debug.enabled && debug('iconUrls cache invalidate failed: %O', err)
-      }
+      // Behind the saves already running, so none of them lands after it.
+      saving = saving.then(async () => {
+        try {
+          await fs.promises.rm(file, { force: true })
+        } catch (err) {
+          debug.enabled && debug('iconUrls cache invalidate failed: %O', err)
+        }
+      })
+      return saving
     }
   }
 }

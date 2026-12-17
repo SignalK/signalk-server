@@ -26,7 +26,6 @@ type FsFunction = (...args: unknown[]) => unknown
 const fsFunctions = fs as unknown as Record<string, FsFunction>
 const fsPromises = fs.promises as unknown as Record<string, FsFunction>
 
-// Calls the original, recording the first argument of each call.
 function spyOn(
   target: Record<string, FsFunction>,
   names: string[],

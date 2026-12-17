@@ -334,9 +334,12 @@ module.exports = function (app) {
             registry.getIndex().catch(() => undefined),
             readAssetSnapshot()
           ])
-          const result = await getAllModuleInfo(
+          const published = [
             withPublishedVersions(plugins, distTagsMap),
-            withPublishedVersions(webapps, distTagsMap),
+            withPublishedVersions(webapps, distTagsMap)
+          ]
+          const result = await getAllModuleInfo(
+            ...published,
             serverVersion,
             distTagsMap,
             regIndex,
@@ -351,8 +354,8 @@ module.exports = function (app) {
           // Serializing the list for the offline copy takes a while on a
           // Raspberry Pi, so it waits until the answer is on its way.
           setImmediate(() => cache.writeList(result))
-          scheduleInstalledDetailRefresh(plugins, webapps)
-          scheduleIconProbe(plugins, webapps)
+          scheduleInstalledDetailRefresh(...published)
+          scheduleIconProbe(...published)
         } catch (error) {
           console.log(error.message)
           debug.enabled && debug(error.stack)
@@ -531,8 +534,15 @@ module.exports = function (app) {
     stop: () => undefined
   }
 
-  // lists: the [plugins, webapps] a background pass already found.
-  async function loadPluginDetail(name, lists) {
+  // lists: the [plugins, webapps] a background pass already found, and
+  // passGeneration the refresh generation they were found in.
+  async function loadPluginDetail(
+    name,
+    lists,
+    passGeneration = iconProbeGeneration
+  ) {
+    // A refresh since the pass found its lists made them stale.
+    if (passGeneration !== iconProbeGeneration) return null
     const [plugins, webapps] = lists ?? (await findPluginsAndWebapps())
     const match =
       plugins.find((p) => p.package.name === name) ||
@@ -564,9 +574,8 @@ module.exports = function (app) {
     // plugin's entry as fresh indefinitely, so without it a newly
     // published release would never reach the detail page.
     // Read after the metadata: a refresh while it was fetched would
-    // otherwise leave a detail it removed to be served. A refresh still
-    // to come makes this pass stale; it then writes nothing back.
-    const refreshedIn = iconProbeGeneration
+    // otherwise leave a detail it removed to be served. A refresh since
+    // the lists were found makes this pass stale; it then writes nothing.
     const cachedDetail = await readDetailFromCache(cache, name)
     // The detail page shows the deprecation notice of the version it
     // offers, which can differ from the installed one the list entry
@@ -802,7 +811,7 @@ module.exports = function (app) {
         detail.installedScreenshotUrls = localIcons.screenshots
       }
     }
-    if (cacheable && refreshedIn === iconProbeGeneration) {
+    if (cacheable && passGeneration === iconProbeGeneration) {
       await cache.writePluginDetail(detail, isInstalled)
     }
     return detail
@@ -911,14 +920,11 @@ module.exports = function (app) {
     }
   }
 
-  // Each loadPluginDetail() rebuilds the full plugin/webapp module list
-  // before fetching readme/changelog/metrics, so calling it once per
-  // installed plugin per /appstore/available hit is expensive: with N
-  // installed plugins and overlapping list requests, this fans out to
-  // O(N) discovery passes plus their downstream I/O. Guard with an
-  // in-flight flag so concurrent triggers collapse, and a per-pass
-  // cooldown so a list endpoint that fires every few seconds doesn't
-  // re-issue a fresh refresh on each call. State lives at module scope
+  // Each loadPluginDetail() fetches readme/changelog/metrics, so calling
+  // it once per installed plugin per /appstore/available hit is
+  // expensive. Guard with an in-flight flag so concurrent triggers
+  // collapse, and a per-pass cooldown so a list endpoint that fires every
+  // few seconds doesn't re-issue a fresh refresh on each call. State lives at module scope
   // (see top of file) because this closure already returned the public
   // API by the time scheduleInstalledDetailRefresh is reachable.
   function scheduleInstalledDetailRefresh(plugins, webapps) {
@@ -939,7 +945,7 @@ module.exports = function (app) {
           installedNames,
           INSTALLED_DETAIL_REFRESH_CONCURRENCY,
           (name) =>
-            loadPluginDetail(name, [plugins, webapps]).catch(
+            loadPluginDetail(name, [plugins, webapps], generation).catch(
               (err) =>
                 debug.enabled &&
                 debug('background detail refresh for %s failed: %O', name, err)
