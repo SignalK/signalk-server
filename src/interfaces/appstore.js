@@ -1781,8 +1781,11 @@ module.exports = function (app) {
           )
       )
       .then((result) => {
-        // A refresh since the build started retired what it found.
-        if (built < appStoreEventSent || builtIn !== iconProbeGeneration) {
+        if (built < appStoreEventSent) return
+        // A refresh since the build started retired what it found; build
+        // again, so the change this event announces is still sent.
+        if (builtIn !== iconProbeGeneration) {
+          sendAppStoreChangedEvent()
           return
         }
         appStoreEventSent = built
@@ -1849,12 +1852,13 @@ module.exports = function (app) {
     // npm reports a spawn failure as both error and close; only the first
     // finishes this operation, or the second would clear its successor.
     let closed = false
-    const onClose = async (code) => {
+    const onClose = (code) => {
       if (closed) return
       closed = true
-      // A detail page built while the install ran describes the old copy;
-      // it is gone before anyone hears the install finished.
-      await cache.invalidatePluginDetail(module)
+      // A detail page built while the install ran describes the old copy.
+      // The eviction is queued behind detail writes already started, so it
+      // removes theirs too; the next operation does not wait for it.
+      cache.invalidatePluginDetail(module)
       debug.enabled && debug('close: ' + module)
       modulesInstalledSinceStartup[module].code = code
       moduleInstalling = undefined
