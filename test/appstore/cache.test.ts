@@ -37,6 +37,19 @@ function holdFirstRename() {
 
 // The second operation waits for the held one by design, so there is no
 // event to await: give it the time it would need to finish if it did not.
+// Fails instead of hanging when the write finishes without renaming.
+function renameEntered(
+  rename: { entered: Promise<void> },
+  write: Promise<void>
+) {
+  return Promise.race([
+    rename.entered,
+    write.then(() => {
+      throw new Error('write finished without renaming')
+    })
+  ])
+}
+
 function settled(operation: Promise<void>) {
   return Promise.race([
     operation,
@@ -103,12 +116,13 @@ describe('appstore/cache', () => {
     const rename = holdFirstRename()
     try {
       const write = cache.writeList({ old: true })
-      await rename.entered
+      await renameEntered(rename, write)
       const invalidate = cache.invalidateList()
       await settled(invalidate)
       rename.release()
       await Promise.all([write, invalidate])
     } finally {
+      rename.release()
       rename.restore()
     }
     expect(await cache.readList()).to.equal(undefined)
@@ -119,12 +133,13 @@ describe('appstore/cache', () => {
     const rename = holdFirstRename()
     try {
       const older = cache.writeList({ version: 'a' })
-      await rename.entered
+      await renameEntered(rename, older)
       const newer = cache.writeList({ version: 'b' })
       await settled(newer)
       rename.release()
       await Promise.all([older, newer])
     } finally {
+      rename.release()
       rename.restore()
     }
     const back = await cache.readList<{ version: string }>()
