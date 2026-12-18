@@ -127,6 +127,10 @@ module.exports = function (app) {
   let moduleInstalling
   const modulesInstalledSinceStartup = {}
   const moduleInstallQueue = []
+  // Counts changes to the install state. The offline copy is written only
+  // from a list assembled with no operation running and none since, so it
+  // never shows one that has finished.
+  let installStateVersion = 0
   const cache = createCache(app.config.configPath)
   const registry = createRegistryClient({
     cacheDir: `${app.config.configPath}/appstore-cache`
@@ -195,6 +199,7 @@ module.exports = function (app) {
                 res.json('No such webapp or plugin available:' + name)
               } else {
                 if (moduleInstalling) {
+                  installStateVersion++
                   moduleInstallQueue.push({ name: name, version: version })
                   sendAppStoreChangedEvent()
                 } else {
@@ -235,6 +240,7 @@ module.exports = function (app) {
               } else {
                 const deleteData = req.body && req.body.deleteData === true
                 if (moduleInstalling) {
+                  installStateVersion++
                   moduleInstallQueue.push({
                     name: name,
                     isRemove: true,
@@ -314,6 +320,9 @@ module.exports = function (app) {
         const installedNames = getInstalledPackageNames()
         // A refresh from here on retires the list this request builds.
         const listedIn = iconProbeGeneration
+        const installsAt = installStateVersion
+        const installsIdle =
+          !moduleInstalling && moduleInstallQueue.length === 0
         let storeAvailable = true
 
         try {
@@ -361,7 +370,12 @@ module.exports = function (app) {
             // A refresh since this answer has retired the list it carries.
             // An installed-only list would replace the last full catalogue
             // that offline answers fall back to.
-            if (storeAvailable && listedIn === iconProbeGeneration) {
+            if (
+              storeAvailable &&
+              installsIdle &&
+              listedIn === iconProbeGeneration &&
+              installsAt === installStateVersion
+            ) {
               cache.writeList(result)
             }
           })
@@ -529,6 +543,7 @@ module.exports = function (app) {
                   ? version
                   : resolveLatestVersion(pkgName, plugins, webapps)
               if (moduleInstalling) {
+                installStateVersion++
                 moduleInstallQueue.push({
                   name: pkgName,
                   version: pkgVersion
@@ -1808,6 +1823,7 @@ module.exports = function (app) {
     // screenshot URLs) that an install or removal invalidates without
     // changing the npm version loadPluginDetail matches on.
     cache.invalidatePluginDetail(module)
+    installStateVersion++
     moduleInstalling = {
       name: module,
       output: [],
@@ -1838,6 +1854,7 @@ module.exports = function (app) {
       debug.enabled && debug('close: ' + module)
       modulesInstalledSinceStartup[module].code = code
       moduleInstalling = undefined
+      installStateVersion++
       debug.enabled && debug(`child process exited with code ${code}`)
 
       if (isRemove && pluginId) {
