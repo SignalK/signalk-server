@@ -1348,6 +1348,7 @@ module.exports = function (app) {
     assets
   ) {
     assets = assets ?? (await readAssetSnapshot())
+    const installs = installStateSnapshot()
     const all = emptyAppStoreInfo()
     const regLookup = new Map()
     if (regIndex?.plugins) {
@@ -1376,13 +1377,13 @@ module.exports = function (app) {
           isWebapp: false
         }
 
-        if (moduleInstallQueue.find((p) => p.name === info.name)) {
+        if (installs.queued.has(info.name)) {
           info.isWaiting = true
           all.installing.push(info)
-        } else if (modulesInstalledSinceStartup[info.name]) {
-          if (moduleInstalling && moduleInstalling.name === info.name) {
+        } else if (installs.operations.has(info.name)) {
+          if (installs.active === info.name) {
             info.isInstalling = true
-          } else if (modulesInstalledSinceStartup[info.name].code !== 0) {
+          } else if (installs.operations.get(info.name).code !== 0) {
             info.installFailed = true
           }
           all.installing.push(info)
@@ -1397,7 +1398,8 @@ module.exports = function (app) {
       added: new Map(),
       distTagsMap,
       regLookup,
-      assets
+      assets,
+      installs
     }
     await getModulesInfo(plugins, listed.installed.plugin, all, listed)
     await getModulesInfo(webapps, listed.installed.webapp, all, listed)
@@ -1412,6 +1414,26 @@ module.exports = function (app) {
     }
 
     return all
+  }
+
+  // Assembly yields between entries, so it reads the install state once;
+  // otherwise a hand-off mid-list could show two operations running.
+  function installStateSnapshot() {
+    const queued = new Map()
+    for (const entry of moduleInstallQueue) {
+      if (!queued.has(entry.name)) queued.set(entry.name, { ...entry })
+    }
+    const operations = new Map()
+    for (const [name, operation] of Object.entries(
+      modulesInstalledSinceStartup
+    )) {
+      operations.set(name, {
+        version: operation.version,
+        isRemove: operation.isRemove,
+        code: operation.code
+      })
+    }
+    return { queued, operations, active: moduleInstalling?.name }
   }
 
   // getPlugin() and getWebApp() scan every installed module; the store
@@ -1599,34 +1621,35 @@ module.exports = function (app) {
         pluginInfo.installedVersion = installedModule.version
       }
 
-      const queued = moduleInstallQueue.find((p) => p.name === name)
+      const { installs } = listed
+      const queued = installs.queued.get(name)
       if (queued) {
         pluginInfo.isWaiting = true
         if (!queued.isRemove && typeof queued.version === 'string') {
           pluginInfo.pendingVersion = queued.version
         }
         add(result.installing, pluginInfo)
-      } else if (modulesInstalledSinceStartup[name]) {
+      } else if (installs.operations.has(name)) {
         // installedVersion comes from the running plugin registration, which
         // keeps reporting the version loaded at startup until the server is
         // restarted. Carry the version npm actually put on disk separately so
         // the UI can show what the user just installed. Removals carry a null
         // version, so only installs get the field.
-        const operation = modulesInstalledSinceStartup[name]
+        const operation = installs.operations.get(name)
         if (!operation.isRemove && typeof operation.version === 'string') {
           pluginInfo.pendingVersion = operation.version
         }
-        if (moduleInstalling && moduleInstalling.name === name) {
-          if (moduleInstalling.isRemove) {
+        if (installs.active === name) {
+          if (operation.isRemove) {
             pluginInfo.isRemoving = true
           } else {
             pluginInfo.isInstalling = true
           }
-        } else if (modulesInstalledSinceStartup[name].code !== 0) {
+        } else if (operation.code !== 0) {
           pluginInfo.installFailed = true
           add(result.available, pluginInfo)
         }
-        pluginInfo.isRemove = modulesInstalledSinceStartup[name].isRemove
+        pluginInfo.isRemove = operation.isRemove
         add(result.installing, pluginInfo)
       } else if (installedModule) {
         if (
