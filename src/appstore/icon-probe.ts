@@ -96,10 +96,12 @@ export function createIconProbeCache(cacheDir: string): IconProbeCache {
     const current = await load()
     if (readIn !== generation) return
     try {
-      await writeFileAtomic(
-        file,
-        JSON.stringify(Object.assign(current, changes))
-      )
+      // Saves can land out of the order the probes ran; the later probe wins.
+      for (const [k, entry] of Object.entries(changes)) {
+        const stored = current[k]
+        if (!stored || stored.probedAt <= entry.probedAt) current[k] = entry
+      }
+      await writeFileAtomic(file, JSON.stringify(current))
     } catch (err) {
       debug.enabled && debug('iconUrls cache write failed: %O', err)
     }

@@ -1794,7 +1794,12 @@ module.exports = function (app) {
       modulesInstalledSinceStartup[module].output.push(output)
       console.error(`stderr: ${output}`)
     }
+    // npm reports a spawn failure as both error and close; only the first
+    // finishes this operation, or the second would clear its successor.
+    let closed = false
     const onClose = async (code) => {
+      if (closed) return
+      closed = true
       // A detail page built while the install ran describes the old copy;
       // it is gone before anyone hears the install finished.
       await cache.invalidatePluginDetail(module)

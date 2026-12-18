@@ -83,6 +83,25 @@ describe('appstore/icon-probe cache', () => {
     expect(later.get('b', '1.0.0', './x')).to.equal('url-b')
   })
 
+  it('keeps the later probe when an earlier one saves last', async () => {
+    const dir = tmpDir()
+    const cache = createCache(dir)
+    const [background, detail] = await Promise.all([cache.read(), cache.read()])
+    const now = Date.now
+    try {
+      Date.now = () => now() - 1000
+      background.set('a', '1.0.0', './x', null)
+      Date.now = now
+      detail.set('a', '1.0.0', './x', 'url-a')
+    } finally {
+      Date.now = now
+    }
+    await detail.save()
+    await background.save()
+    const later = await cache.read()
+    expect(later.get('a', '1.0.0', './x')).to.equal('url-a')
+  })
+
   it('does not write back a pass that a refresh overtook', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
