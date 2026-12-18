@@ -122,6 +122,8 @@ const INSTALLED_DETAIL_REFRESH_CONCURRENCY = 2
 const ENTRIES_PER_YIELD = 100
 
 module.exports = function (app) {
+  let appStoreEventsBuilt = 0
+  let appStoreEventSent = 0
   let moduleInstalling
   const modulesInstalledSinceStartup = {}
   const moduleInstallQueue = []
@@ -310,6 +312,8 @@ module.exports = function (app) {
 
       app.get(`${SERVERROUTESPREFIX}/appstore/available/`, async (req, res) => {
         const installedNames = getInstalledPackageNames()
+        // A refresh from here on retires the list this request builds.
+        const listedIn = iconProbeGeneration
         let storeAvailable = true
 
         try {
@@ -353,12 +357,13 @@ module.exports = function (app) {
           res.json(seesInstalled(req) ? result : catalogOnly(result))
           // Serializing the list for the offline copy takes a while on a
           // Raspberry Pi, so it waits until the answer is on its way.
-          const listedIn = iconProbeGeneration
           setImmediate(() => {
             // A refresh since this answer has retired the list it carries.
             if (listedIn === iconProbeGeneration) cache.writeList(result)
           })
-          scheduleInstalledDetailRefresh(...published)
+          // Lists that fell back to the installed modules miss what npm
+          // offers; the warmup then finds its own.
+          scheduleInstalledDetailRefresh(storeAvailable ? published : undefined)
           scheduleIconProbe(...published)
         } catch (error) {
           console.log(error.message)
@@ -931,7 +936,8 @@ module.exports = function (app) {
   // few seconds doesn't re-issue a fresh refresh on each call. State lives at module scope
   // (see top of file) because this closure already returned the public
   // API by the time scheduleInstalledDetailRefresh is reachable.
-  function scheduleInstalledDetailRefresh(plugins, webapps) {
+  // lists: the [plugins, webapps] the store list found, if complete.
+  function scheduleInstalledDetailRefresh(lists) {
     if (installedDetailRefreshInFlight) return
     if (
       Date.now() - installedDetailRefreshLastRunAt <
@@ -949,7 +955,7 @@ module.exports = function (app) {
           installedNames,
           INSTALLED_DETAIL_REFRESH_CONCURRENCY,
           (name) =>
-            loadPluginDetail(name, [plugins, webapps], generation).catch(
+            loadPluginDetail(name, lists, generation).catch(
               (err) =>
                 debug.enabled &&
                 debug('background detail refresh for %s failed: %O', name, err)
@@ -1677,7 +1683,10 @@ module.exports = function (app) {
     return npm || null
   }
 
+  // The admin UI shows the last event it receives. Builds can finish out of
+  // order, so one older than the last sent stays unsent.
   function sendAppStoreChangedEvent() {
+    const built = ++appStoreEventsBuilt
     findPluginsAndWebapps()
       .then(([plugins, webapps]) =>
         // Like the store list, report modules without a server update when
@@ -1689,6 +1698,8 @@ module.exports = function (app) {
           )
       )
       .then((result) => {
+        if (built < appStoreEventSent) return
+        appStoreEventSent = built
         app.emit('serverevent', {
           type: 'APP_STORE_CHANGED',
           from: 'signalk-server',
