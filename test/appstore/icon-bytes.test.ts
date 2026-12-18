@@ -40,6 +40,28 @@ describe('appstore/icon-bytes cache', () => {
     expect(stored?.contentType).to.equal('image/svg+xml')
   })
 
+  it('finds the icon a download put in place after the listing', async () => {
+    const dir = tmpDir()
+    writeIcon(dir, 'signalk-foo@1.0.0.png')
+    const icons = path.join(dir, 'icon-bytes')
+    const stat = fs.promises.stat
+    let replaced = false
+    fs.promises.stat = (async (...args: Parameters<typeof stat>) => {
+      if (!replaced) {
+        replaced = true
+        fs.writeFileSync(path.join(icons, 'signalk-foo@1.1.0.png'), 'y')
+        fs.unlinkSync(path.join(icons, 'signalk-foo@1.0.0.png'))
+      }
+      return stat(...args)
+    }) as typeof stat
+    try {
+      const stored = await createIconBytesCache(dir).read('signalk-foo')
+      expect(stored?.version).to.equal('1.1.0')
+    } finally {
+      fs.promises.stat = stat
+    }
+  })
+
   it('reports the version for scoped packages', async () => {
     const dir = tmpDir()
     writeIcon(dir, '@scope__signalk-foo@1.2.3.png')

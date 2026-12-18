@@ -160,9 +160,13 @@ export function createIconBytesCache(cacheDir: string): IconBytesCache {
 
   async function findStored(pkgName: string): Promise<StoredIcon | undefined> {
     const pkg = safeName(pkgName)
-    const found = await newest(
+    const ofPkg = async () =>
       (await listIconFiles()).filter((f) => f.pkg === pkg)
-    )
+    const listed = await ofPkg()
+    if (listed.length === 0) return undefined
+    // Every listed file gone means a download replaced it meanwhile; its
+    // replacement is in a fresh listing.
+    const found = (await newest(listed)) ?? (await newest(await ofPkg()))
     if (!found) return undefined
     return {
       path: path.join(root, found.file.entry),

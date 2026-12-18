@@ -68,6 +68,21 @@ describe('appstore/icon-probe cache', () => {
     expect(later.get('b', '1.0.0', './x')).to.equal('url-b')
   })
 
+  it('does not replay an earlier save of a shared snapshot', async () => {
+    const dir = tmpDir()
+    const cache = createCache(dir)
+    const [shared, single] = await Promise.all([cache.read(), cache.read()])
+    shared.set('a', '1.0.0', './x', null)
+    await shared.save()
+    single.set('a', '1.0.0', './x', 'url-a')
+    await single.save()
+    shared.set('b', '1.0.0', './x', 'url-b')
+    await shared.save()
+    const later = await cache.read()
+    expect(later.get('a', '1.0.0', './x')).to.equal('url-a')
+    expect(later.get('b', '1.0.0', './x')).to.equal('url-b')
+  })
+
   it('does not write back a pass that a refresh overtook', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)

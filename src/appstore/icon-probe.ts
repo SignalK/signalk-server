@@ -109,7 +109,7 @@ export function createIconProbeCache(cacheDir: string): IconProbeCache {
     async read() {
       const readIn = generation
       const entries = await load()
-      const changes: ProbeFile = {}
+      let changes: ProbeFile = {}
       return {
         get(pkg, version, declaredPath) {
           const entry = entries[key(pkg, version, declaredPath)]
@@ -124,7 +124,11 @@ export function createIconProbeCache(cacheDir: string): IconProbeCache {
         },
         save() {
           if (Object.keys(changes).length === 0) return Promise.resolve()
-          saving = saving.then(() => merge(changes, readIn))
+          // Each save writes only what was set since the last one, so a
+          // shared snapshot never replays an older result over a newer one.
+          const pending = changes
+          changes = {}
+          saving = saving.then(() => merge(pending, readIn))
           return saving
         }
       }

@@ -367,7 +367,7 @@ module.exports = function (app) {
             storeAvailable ? published : undefined,
             listedIn
           )
-          scheduleIconProbe(...published)
+          scheduleIconProbe(published, listedIn)
         } catch (error) {
           console.log(error.message)
           debug.enabled && debug(error.stack)
@@ -1132,11 +1132,13 @@ module.exports = function (app) {
   // several generations of those arrays alive at once and re-issue probes
   // the previous pass has not yet cached. Guard with the same in-flight
   // flag plus cooldown pairing scheduleInstalledDetailRefresh uses.
-  function scheduleIconProbe(plugins, webapps) {
+  function scheduleIconProbe([plugins, webapps], listedIn) {
+    // Lists found before a refresh carry offers it retired.
+    if (listedIn !== iconProbeGeneration) return
     if (iconProbeInFlight) return
     if (Date.now() - iconProbeLastRunAt < ICON_PROBE_COOLDOWN_MS) return
     iconProbeInFlight = true
-    const generation = iconProbeGeneration
+    const generation = listedIn
     setImmediate(async () => {
       try {
         try {
