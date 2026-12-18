@@ -146,6 +146,23 @@ describe('appstore/cache', () => {
     expect(back?.payload.version).to.equal('b')
   })
 
+  it('does not bring back a detail invalidated while it was written', async () => {
+    const cache = createCache(tmpDir())
+    const rename = holdFirstRename()
+    try {
+      const write = cache.writePluginDetail(samplePayload('signalk-a'), true)
+      await renameEntered(rename, write)
+      const invalidate = cache.invalidatePluginDetail('signalk-a')
+      await settled(invalidate)
+      rename.release()
+      await Promise.all([write, invalidate])
+    } finally {
+      rename.release()
+      rename.restore()
+    }
+    expect(await cache.readPluginDetail('signalk-a')).to.equal(undefined)
+  })
+
   it('retains installed plugin detail indefinitely', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)

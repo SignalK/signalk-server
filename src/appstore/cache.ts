@@ -59,6 +59,13 @@ export function createCache(configPath: string): AppStoreCache {
     listChange = listChange.then(change)
     return listChange
   }
+  // The same for plugin details, so an invalidation is not undone by a
+  // write that started before it.
+  let detailChange: Promise<void> = Promise.resolve()
+  function queueDetailChange(change: () => Promise<void>): Promise<void> {
+    detailChange = detailChange.then(change)
+    return detailChange
+  }
 
   function detailFile(name: string): string {
     return path.join(pluginsDir, safeName(name), 'detail.json')
@@ -135,18 +142,20 @@ export function createCache(configPath: string): AppStoreCache {
       }
     },
 
-    async writePluginDetail(detail: PluginDetailPayload, installed: boolean) {
+    writePluginDetail(detail: PluginDetailPayload, installed: boolean) {
       const record: CachedDetail = {
         writtenAt: Date.now(),
         installed,
         payload: { ...detail, fromCache: true }
       }
-      try {
-        await writeFileAtomic(detailFile(detail.name), JSON.stringify(record))
-      } catch (err) {
-        debug.enabled &&
-          debug('writePluginDetail failed for %s: %O', detail.name, err)
-      }
+      return queueDetailChange(async () => {
+        try {
+          await writeFileAtomic(detailFile(detail.name), JSON.stringify(record))
+        } catch (err) {
+          debug.enabled &&
+            debug('writePluginDetail failed for %s: %O', detail.name, err)
+        }
+      })
     },
 
     invalidateList() {
@@ -154,11 +163,15 @@ export function createCache(configPath: string): AppStoreCache {
     },
 
     invalidatePluginDetail(name: string) {
-      return remove(detailFile(name), `invalidatePluginDetail ${name}`)
+      return queueDetailChange(() =>
+        remove(detailFile(name), `invalidatePluginDetail ${name}`)
+      )
     },
 
     invalidateAllPluginDetail() {
-      return remove(pluginsDir, 'invalidateAllPluginDetail')
+      return queueDetailChange(() =>
+        remove(pluginsDir, 'invalidateAllPluginDetail')
+      )
     },
 
     cacheRoot() {

@@ -1769,6 +1769,7 @@ module.exports = function (app) {
   // order, so one older than the last sent stays unsent.
   function sendAppStoreChangedEvent() {
     const built = ++appStoreEventsBuilt
+    const builtIn = iconProbeGeneration
     findPluginsAndWebapps()
       .then(([plugins, webapps]) =>
         // Like the store list, report modules without a server update when
@@ -1780,7 +1781,10 @@ module.exports = function (app) {
           )
       )
       .then((result) => {
-        if (built < appStoreEventSent) return
+        // A refresh since the build started retired what it found.
+        if (built < appStoreEventSent || builtIn !== iconProbeGeneration) {
+          return
+        }
         appStoreEventSent = built
         app.emit('serverevent', {
           type: 'APP_STORE_CHANGED',
