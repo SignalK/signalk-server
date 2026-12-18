@@ -627,6 +627,7 @@ module.exports = function (app) {
     // whose npm deprecation notice is no longer the current one.
     if (
       cachedDetail &&
+      installsAt === installStateVersion &&
       cachedDetail.version === pkg.version &&
       typeof cachedDetail.isWasm === 'boolean' &&
       !(
@@ -853,12 +854,17 @@ module.exports = function (app) {
         detail.installedScreenshotUrls = localIcons.screenshots
       }
     }
+    if (
+      cacheable &&
+      passGeneration === iconProbeGeneration &&
+      installsAt === installStateVersion
+    ) {
+      await cache.writePluginDetail(detail, isInstalled)
+    }
     if (installsAt !== installStateVersion) {
       // The local copy these links point at may be gone; the CDN ones stay.
       delete detail.installedIconUrl
       delete detail.installedScreenshotUrls
-    } else if (cacheable && passGeneration === iconProbeGeneration) {
-      await cache.writePluginDetail(detail, isInstalled)
     }
     return detail
   }
