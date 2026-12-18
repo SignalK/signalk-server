@@ -53,6 +53,8 @@ export interface StoredIcon {
 export interface IconSnapshot {
   /** Version of the stored icon for the package, if any. */
   version(pkgName: string): string | undefined
+  /** Note an icon this pass downloaded, without reading the directory. */
+  record(pkgName: string, version: string): void
 }
 
 export interface IconBytesCache {
@@ -190,6 +192,9 @@ export function createIconBytesCache(cacheDir: string): IconBytesCache {
     return {
       version(pkgName) {
         return versions.get(safeName(pkgName))
+      },
+      record(pkgName, version) {
+        versions.set(safeName(pkgName), version)
       }
     }
   }

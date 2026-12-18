@@ -363,7 +363,10 @@ module.exports = function (app) {
           })
           // Lists that fell back to the installed modules miss what npm
           // offers; the warmup then looks again.
-          scheduleInstalledDetailRefresh(storeAvailable ? published : undefined)
+          scheduleInstalledDetailRefresh(
+            storeAvailable ? published : undefined,
+            listedIn
+          )
           scheduleIconProbe(...published)
         } catch (error) {
           console.log(error.message)
@@ -543,12 +546,14 @@ module.exports = function (app) {
     stop: () => undefined
   }
 
-  // lists: the [plugins, webapps] a background pass already found, and
-  // passGeneration the refresh generation they were found in.
+  // lists: the [plugins, webapps] a background pass already found,
+  // passGeneration the refresh generation they were found in, and pass the
+  // cache snapshot and registry entries the pass read once for all loads.
   async function loadPluginDetail(
     name,
     lists,
-    passGeneration = iconProbeGeneration
+    passGeneration = iconProbeGeneration,
+    pass
   ) {
     // A refresh since the pass found its lists made them stale.
     if (passGeneration !== iconProbeGeneration) return null
@@ -612,7 +617,7 @@ module.exports = function (app) {
     ) {
       return cachedDetail
     }
-    const assets = await readAssetSnapshot()
+    const assets = pass?.assets ?? (await readAssetSnapshot())
     let pkgForEnrichment = registryMeta
       ? { ...pkg, deprecated: registryMeta.deprecated }
       : pkg
@@ -666,8 +671,12 @@ module.exports = function (app) {
                     // not just presence — otherwise a plugin that changes its
                     // icon keeps serving the one cached for an older release.
                     if (assets.icons.version(pkg.name) !== pkg.version) {
-                      await iconBytes.download(pkg.name, pkg.version, resolved)
-                      assets.icons = await iconBytes.snapshot()
+                      const stored = await iconBytes.download(
+                        pkg.name,
+                        pkg.version,
+                        resolved
+                      )
+                      if (stored) assets.icons.record(pkg.name, pkg.version)
                     }
                   }
                 } catch (err) {
@@ -728,7 +737,9 @@ module.exports = function (app) {
         },
         resolver
       ),
-      registry.getIndexEntry(name).catch(() => undefined),
+      pass
+        ? pass.registryEntries.get(name)
+        : registry.getIndexEntry(name).catch(() => undefined),
       rawMetrics.get(pkg.name, ext.githubUrl).catch(() => undefined)
     ])
     const { detail, cacheable } = built
@@ -937,7 +948,8 @@ module.exports = function (app) {
   // (see top of file) because this closure already returned the public
   // API by the time scheduleInstalledDetailRefresh is reachable.
   // lists: the [plugins, webapps] the store list found, if complete.
-  function scheduleInstalledDetailRefresh(lists) {
+  // listedIn: the refresh generation the lists were found in.
+  function scheduleInstalledDetailRefresh(lists, listedIn) {
     if (installedDetailRefreshInFlight) return
     if (
       Date.now() - installedDetailRefreshLastRunAt <
@@ -952,13 +964,28 @@ module.exports = function (app) {
     setImmediate(async () => {
       let ran = false
       try {
-        const found = lists ?? (await findPluginsAndWebapps())
+        // Lists found before a refresh may offer versions it replaced.
+        const found =
+          lists && listedIn === generation
+            ? lists
+            : await findPluginsAndWebapps()
         ran = true
+        // One read of the caches and the registry index for the whole pass.
+        const [assets, regIndex] = await Promise.all([
+          readAssetSnapshot(),
+          registry.getIndex().catch(() => undefined)
+        ])
+        const pass = {
+          assets,
+          registryEntries: new Map(
+            (regIndex?.plugins ?? []).map((entry) => [entry.name, entry])
+          )
+        }
         await runPool(
           installedNames,
           INSTALLED_DETAIL_REFRESH_CONCURRENCY,
           (name) =>
-            loadPluginDetail(name, found, generation).catch(
+            loadPluginDetail(name, found, generation, pass).catch(
               (err) =>
                 debug.enabled &&
                 debug('background detail refresh for %s failed: %O', name, err)
@@ -1041,7 +1068,8 @@ module.exports = function (app) {
         // Screenshots stay remote (larger + only viewed on detail).
         if (resolved && t.kind === 'icon') {
           if (assets.icons.version(t.name) !== t.version) {
-            await iconBytes.download(t.name, t.version, resolved)
+            const stored = await iconBytes.download(t.name, t.version, resolved)
+            if (stored) assets.icons.record(t.name, t.version)
           }
         }
       } catch (err) {

@@ -95,6 +95,13 @@ describe('appstore/icon-bytes cache', () => {
       expect(snapshot.version('signalk-foo')).to.equal('1.0.0')
     })
 
+    it('records a download without reading the directory again', async () => {
+      const dir = tmpDir()
+      const snapshot = await createIconBytesCache(dir).snapshot()
+      snapshot.record('@scope/signalk-foo', '2.0.0')
+      expect(snapshot.version('@scope/signalk-foo')).to.equal('2.0.0')
+    })
+
     it('ignores files still being written', async () => {
       const dir = tmpDir()
       writeIcon(dir, '.1234.abc.tmp')
