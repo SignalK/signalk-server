@@ -1084,6 +1084,9 @@ module.exports = function (app) {
     async function worker() {
       while (i < items.length) {
         await work(items[i++])
+        // Work that settles at once (a fetch failing straight away) would
+        // otherwise run the whole pass without letting timers and I/O in.
+        await yieldToEventLoop()
       }
     }
     await Promise.all(Array.from({ length: concurrency }, () => worker()))

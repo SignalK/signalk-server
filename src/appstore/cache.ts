@@ -51,6 +51,15 @@ export function createCache(configPath: string): AppStoreCache {
   const listFile = path.join(root, 'list.json')
   const pluginsDir = path.join(root, 'plugins')
 
+  // List writes and invalidations run one after another in call order, so
+  // a slow write can neither bring back an invalidated list nor replace a
+  // newer one.
+  let listChange: Promise<void> = Promise.resolve()
+  function queueListChange(change: () => Promise<void>): Promise<void> {
+    listChange = listChange.then(change)
+    return listChange
+  }
+
   function detailFile(name: string): string {
     return path.join(pluginsDir, safeName(name), 'detail.json')
   }
@@ -99,13 +108,15 @@ export function createCache(configPath: string): AppStoreCache {
       return readListRaw<T>()
     },
 
-    async writeList<T>(payload: T) {
+    writeList<T>(payload: T) {
       const record: CachedList<T> = { writtenAt: Date.now(), payload }
-      try {
-        await writeFileAtomic(listFile, JSON.stringify(record))
-      } catch (err) {
-        debug.enabled && debug('writeList failed: %O', err)
-      }
+      return queueListChange(async () => {
+        try {
+          await writeFileAtomic(listFile, JSON.stringify(record))
+        } catch (err) {
+          debug.enabled && debug('writeList failed: %O', err)
+        }
+      })
     },
 
     async readPluginDetail(name: string) {
@@ -139,7 +150,7 @@ export function createCache(configPath: string): AppStoreCache {
     },
 
     invalidateList() {
-      return remove(listFile, 'invalidateList')
+      return queueListChange(() => remove(listFile, 'invalidateList'))
     },
 
     invalidatePluginDetail(name: string) {

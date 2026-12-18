@@ -6,6 +6,33 @@ import { createCache } from '../../dist/appstore/cache.js'
 import type { PluginDetailPayload } from '../../dist/appstore/types.js'
 
 const tmpDirs: string[] = []
+
+// Holds the first rename until release() is called.
+function holdFirstRename() {
+  const rename = fs.promises.rename
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let held = false
+  fs.promises.rename = (async (...args: Parameters<typeof rename>) => {
+    if (!held) {
+      held = true
+      await released
+    }
+    return rename(...args)
+  }) as typeof rename
+  return {
+    release,
+    restore: () => {
+      fs.promises.rename = rename
+    }
+  }
+}
+
+function settle() {
+  return new Promise((resolve) => setTimeout(resolve, 20))
+}
 function tmpDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appstore-cache-test-'))
   tmpDirs.push(dir)
@@ -59,6 +86,39 @@ describe('appstore/cache', () => {
     await cache.writeList({ x: 1 })
     await cache.invalidateList()
     expect(await cache.readList()).to.equal(undefined)
+  })
+
+  it('does not bring back a list invalidated while it was written', async () => {
+    const cache = createCache(tmpDir())
+    const rename = holdFirstRename()
+    try {
+      const write = cache.writeList({ old: true })
+      await settle()
+      const invalidate = cache.invalidateList()
+      await settle()
+      rename.release()
+      await Promise.all([write, invalidate])
+    } finally {
+      rename.restore()
+    }
+    expect(await cache.readList()).to.equal(undefined)
+  })
+
+  it('does not replace a newer list with an older write', async () => {
+    const cache = createCache(tmpDir())
+    const rename = holdFirstRename()
+    try {
+      const older = cache.writeList({ version: 'a' })
+      await settle()
+      const newer = cache.writeList({ version: 'b' })
+      await settle()
+      rename.release()
+      await Promise.all([older, newer])
+    } finally {
+      rename.restore()
+    }
+    const back = await cache.readList<{ version: string }>()
+    expect(back?.payload.version).to.equal('b')
   })
 
   it('retains installed plugin detail indefinitely', async () => {

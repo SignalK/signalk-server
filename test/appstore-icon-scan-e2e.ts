@@ -19,8 +19,10 @@ const MAX_EVENT_LOOP_DELAY_MS = 1000
 const NS_PER_MS = 1e6
 const AFTER_RESPONSE_MS = 1000
 const REQUESTS = 2
-// One snapshot per request, one for the background icon probe pass.
-const MAX_ICON_DIR_READS = REQUESTS + 1
+// One snapshot per request, plus one for each background pass that runs
+// after it: the installed-detail warmup and the icon probe. Each pass is
+// held back by its cooldown, so it runs at most once here.
+const MAX_ICON_DIR_READS = REQUESTS + 2
 
 type FsFunction = (...args: unknown[]) => unknown
 const fsFunctions = fs as unknown as Record<string, FsFunction>
