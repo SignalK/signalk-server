@@ -7,22 +7,27 @@ import type { PluginDetailPayload } from '../../dist/appstore/types.js'
 
 const tmpDirs: string[] = []
 
-// Holds the first rename until release() is called.
 function holdFirstRename() {
   const rename = fs.promises.rename
   let release = () => {}
   const released = new Promise<void>((resolve) => {
     release = resolve
   })
+  let enter = () => {}
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve
+  })
   let held = false
   fs.promises.rename = (async (...args: Parameters<typeof rename>) => {
     if (!held) {
       held = true
+      enter()
       await released
     }
     return rename(...args)
   }) as typeof rename
   return {
+    entered,
     release,
     restore: () => {
       fs.promises.rename = rename
@@ -30,8 +35,13 @@ function holdFirstRename() {
   }
 }
 
-function settle() {
-  return new Promise((resolve) => setTimeout(resolve, 20))
+// The second operation waits for the held one by design, so there is no
+// event to await: give it the time it would need to finish if it did not.
+function settled(operation: Promise<void>) {
+  return Promise.race([
+    operation,
+    new Promise((resolve) => setTimeout(resolve, 20))
+  ])
 }
 function tmpDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'appstore-cache-test-'))
@@ -93,9 +103,9 @@ describe('appstore/cache', () => {
     const rename = holdFirstRename()
     try {
       const write = cache.writeList({ old: true })
-      await settle()
+      await rename.entered
       const invalidate = cache.invalidateList()
-      await settle()
+      await settled(invalidate)
       rename.release()
       await Promise.all([write, invalidate])
     } finally {
@@ -109,9 +119,9 @@ describe('appstore/cache', () => {
     const rename = holdFirstRename()
     try {
       const older = cache.writeList({ version: 'a' })
-      await settle()
+      await rename.entered
       const newer = cache.writeList({ version: 'b' })
-      await settle()
+      await settled(newer)
       rename.release()
       await Promise.all([older, newer])
     } finally {

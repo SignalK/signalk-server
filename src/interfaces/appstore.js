@@ -359,7 +359,11 @@ module.exports = function (app) {
           // Raspberry Pi, so it waits until the answer is on its way.
           setImmediate(() => {
             // A refresh since this answer has retired the list it carries.
-            if (listedIn === iconProbeGeneration) cache.writeList(result)
+            // An installed-only list would replace the last full catalogue
+            // that offline answers fall back to.
+            if (storeAvailable && listedIn === iconProbeGeneration) {
+              cache.writeList(result)
+            }
           })
           // Lists that fell back to the installed modules miss what npm
           // offers; the warmup then looks again.
@@ -1053,8 +1057,10 @@ module.exports = function (app) {
     return tasks
   }
 
-  async function runIconProbeTasks(tasks, assets) {
+  async function runIconProbeTasks(tasks, assets, generation) {
     await runPool(tasks, ICON_PROBE_CONCURRENCY, async (t) => {
+      // A refresh retired the list these tasks came from.
+      if (generation !== iconProbeGeneration) return
       try {
         const resolved = await probeIconUrl(
           t.name,
@@ -1157,7 +1163,7 @@ module.exports = function (app) {
         const tasks = collectIconProbeTasks(plugins, webapps, assets)
         if (tasks.length === 0) return
         debug.enabled && debug('scheduling %d icon probes', tasks.length)
-        await runIconProbeTasks(tasks, assets).catch(
+        await runIconProbeTasks(tasks, assets, generation).catch(
           (err) => debug.enabled && debug('icon probe run failed: %O', err)
         )
       } finally {
