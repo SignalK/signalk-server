@@ -28,7 +28,7 @@ module.exports = defineConfig([
 
   // TypeScript options
   {
-    files: ['**/*.ts'],
+    files: ['**/*.ts', '**/*.mts'],
     extends: [common('@typescript-eslint/'), tseslint.configs.recommended],
     languageOptions: {
       parser: tseslint.parser,
