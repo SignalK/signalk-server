@@ -353,7 +353,11 @@ module.exports = function (app) {
           res.json(seesInstalled(req) ? result : catalogOnly(result))
           // Serializing the list for the offline copy takes a while on a
           // Raspberry Pi, so it waits until the answer is on its way.
-          setImmediate(() => cache.writeList(result))
+          const listedIn = iconProbeGeneration
+          setImmediate(() => {
+            // A refresh since this answer has retired the list it carries.
+            if (listedIn === iconProbeGeneration) cache.writeList(result)
+          })
           scheduleInstalledDetailRefresh(...published)
           scheduleIconProbe(...published)
         } catch (error) {
@@ -1744,9 +1748,10 @@ module.exports = function (app) {
       modulesInstalledSinceStartup[module].output.push(output)
       console.error(`stderr: ${output}`)
     }
-    const onClose = (code) => {
-      // A detail page built while the install ran describes the old copy.
-      cache.invalidatePluginDetail(module)
+    const onClose = async (code) => {
+      // A detail page built while the install ran describes the old copy;
+      // it is gone before anyone hears the install finished.
+      await cache.invalidatePluginDetail(module)
       debug.enabled && debug('close: ' + module)
       modulesInstalledSinceStartup[module].code = code
       moduleInstalling = undefined

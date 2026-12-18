@@ -83,9 +83,27 @@ describe('appstore/icon-probe cache', () => {
     const cache = createCache(dir)
     const snapshot = await cache.read()
     snapshot.set('pkg', '1.0.0', './icon.svg', 'url')
-    const saved = snapshot.save()
-    await cache.invalidate()
-    await saved
+    const realRename = fs.promises.rename
+    let renaming: () => void = () => undefined
+    const renameStarted = new Promise<void>((started) => {
+      fs.promises.rename = (async (...args: Parameters<typeof realRename>) => {
+        started()
+        // Hold the save between its generation check and its publication.
+        await new Promise<void>((release) => {
+          renaming = release
+        })
+        return realRename(...args)
+      }) as typeof realRename
+    })
+    try {
+      const saved = snapshot.save()
+      await renameStarted
+      const invalidated = cache.invalidate()
+      renaming()
+      await Promise.all([saved, invalidated])
+    } finally {
+      fs.promises.rename = realRename
+    }
     expect(fs.existsSync(path.join(dir, 'iconUrls.json'))).to.equal(false)
   })
 
