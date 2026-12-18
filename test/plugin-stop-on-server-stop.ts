@@ -43,7 +43,7 @@ describe('Plugin shutdown', () => {
   })
   it('stops running plugins when the server stops', async () => {
     const port = await freeport()
-    const server = new Server({ config: { settings: { port } } })
+    const server = new Server({ config: { settings: { port, mdns: false } } })
     running = server
     await server.start()
 
@@ -63,7 +63,7 @@ describe('Plugin shutdown', () => {
 
   it('does not stop plugins that never started', async () => {
     const port = await freeport()
-    const server = new Server({ config: { settings: { port } } })
+    const server = new Server({ config: { settings: { port, mdns: false } } })
     running = server
     await server.start()
 
@@ -84,7 +84,7 @@ describe('Plugin shutdown', () => {
 
   it('stops the plugins and the server when another interface fails to stop', async () => {
     const port = await freeport()
-    const server = new Server({ config: { settings: { port } } })
+    const server = new Server({ config: { settings: { port, mdns: false } } })
     running = server
     await server.start()
 
@@ -105,7 +105,7 @@ describe('Plugin shutdown', () => {
 
   it('stops the server when an interface never finishes stopping', async () => {
     const port = await freeport()
-    const server = new Server({ config: { settings: { port } } })
+    const server = new Server({ config: { settings: { port, mdns: false } } })
     running = server
     await server.start()
 

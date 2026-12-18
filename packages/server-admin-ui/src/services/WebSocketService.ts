@@ -239,6 +239,11 @@ export class WebSocketService {
           serverStatistics: data
         } as Partial<SignalKStore>)
         break
+      case 'WEBSOCKET_CLIENTS':
+        this.zustandSetState({
+          websocketClients: msg.data ?? null
+        } as Partial<SignalKStore>)
+        break
       case 'PROVIDERSTATUS':
         this.zustandSetState({ providerStatus: data } as Partial<SignalKStore>)
         break

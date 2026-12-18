@@ -62,7 +62,7 @@
   ],
   "license": "Apache-2.0",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "workspaces": [
     "packages/server-admin-ui-dependencies",
@@ -77,8 +77,8 @@
   ],
   "dependencies": {
     "@assemblyscript/loader": "^0.28.19",
-    "@astronautlabs/mdns": "^1.0.10",
     "@signalk/course-provider": "^1.5.1",
+    "@signalk/mdns": "^2.0.1",
     "@signalk/n2k-signalk": "^4.7.0",
     "@signalk/nmea0183-signalk": "^3.20.0",
     "@signalk/path-metadata": "^1.2.0",
@@ -106,7 +106,6 @@
     "express": "^4.22.2",
     "express-rate-limit": "^8.5.2",
     "express-static-gzip": "^3.0.1",
-    "file-timestamp-stream": "^2.2.4",
     "geolib": "^3.3.14",
     "get-folder-size": "^5.0.0",
     "helmet": "^8.2.0",

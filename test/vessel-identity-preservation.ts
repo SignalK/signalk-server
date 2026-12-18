@@ -21,7 +21,9 @@ describe('Vessel identity: retaining the UUID alongside MMSI', function () {
   this.timeout(SERVER_START_TIMEOUT)
   for (const legacy of [false, true]) {
     it(`retains and restores the UUID with ${legacy ? 'defaults.json' : 'baseDeltas.json'}`, async () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-vessel-identity-'))
+      const dir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'sk-vessel-identity-'))
+      )
       const previousConfigDir = process.env.SIGNALK_NODE_CONFIG_DIR
       const previousDisableUpdates = process.env.SIGNALK_DISABLE_SERVER_UPDATES
       let host = ''

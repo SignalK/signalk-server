@@ -159,6 +159,38 @@ describe('StalenessEnforcer', () => {
     })
   })
 
+  it('applies a 75 s default when no defaultTimeout is configured', () => {
+    // A frozen clock, so a slow runner cannot age the 74 s value past 75 s.
+    const realDateNow = Date.now
+    const frozen = realDateNow()
+    Date.now = () => frozen
+    try {
+      const app = makeMockApp()
+      seedLeaf(
+        app,
+        SELF_CONTEXT,
+        'navigation.speedOverGround',
+        'gps.1',
+        isoSecondsAgo(74),
+        5.5
+      )
+      seedLeaf(
+        app,
+        SELF_CONTEXT,
+        'navigation.courseOverGroundTrue',
+        'gps.1',
+        isoSecondsAgo(76),
+        1.2
+      )
+      runTick(makeEnforcer(app))
+      expect(app.captured.map((m) => m.path)).to.deep.equal([
+        'navigation.courseOverGroundTrue'
+      ])
+    } finally {
+      Date.now = realDateNow
+    }
+  })
+
   it('does not re-emit on subsequent ticks while still stale', () => {
     const app = makeMockApp({ defaultTimeout: 60 })
     seedLeaf(

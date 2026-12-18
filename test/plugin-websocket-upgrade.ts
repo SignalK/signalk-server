@@ -84,7 +84,9 @@ describe('plugin WebSocket endpoints', () => {
     process.env.SIGNALK_NODE_CONFIG_DIR = CONFIG_DIR
     writeUpgradePluginConfig(true)
     port = await freeport()
-    server = new Server({ config: { settings: { port } } }) as ServerHandle
+    server = new Server({
+      config: { settings: { port, mdns: false } }
+    }) as ServerHandle
     await server.start()
   })
 

@@ -28,9 +28,9 @@ cd example-anchor-watch-rust
 
 ```toml
 [package]
-name = "anchor_watch_rust"
+name = "my_rust_plugin"
 version = "0.1.0"
-edition = "2021"
+edition = "2021"        # the code below does not compile with edition 2024 as is
 
 [lib]
 crate-type = ["cdylib"]
@@ -44,6 +44,8 @@ opt-level = "z"     # Optimize for size
 lto = true          # Link-time optimization
 strip = true        # Strip symbols
 ```
+
+> **Edition 2024**: the code in Step 3 is written for edition 2021. Edition 2024 rejects it with `extern blocks must be unsafe` and `unsafe attribute used without unsafe`. To use 2024, write `unsafe extern "C" {` for the import block and `#[unsafe(no_mangle)]` instead of `#[no_mangle]`; both forms also compile with 2021 on Rust 1.82 or newer.
 
 ## Step 3: Implement Plugin (src/lib.rs)
 
@@ -221,14 +223,17 @@ pub extern "C" fn plugin_stop() -> i32 {
 // Helper Functions
 // =============================================================================
 
-/// Write string to output buffer, return bytes written
+/// Write string to output buffer and return bytes written, or the negated
+/// size needed when it does not fit (see Output Buffers below)
 fn write_string(s: &str, ptr: *mut u8, max_len: usize) -> i32 {
     let bytes = s.as_bytes();
-    let len = bytes.len().min(max_len);
-    unsafe {
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, len);
+    if bytes.len() > max_len {
+        return -(bytes.len() as i32);
     }
-    len as i32
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+    }
+    bytes.len() as i32
 }
 ```
 
@@ -261,19 +266,40 @@ fn write_string(s: &str, ptr: *mut u8, max_len: usize) -> i32 {
 # Build with WASI Preview 1 target (required for Signal K)
 cargo build --release --target wasm32-wasip1
 
-# Copy to plugin.wasm
+# Copy to plugin.wasm, next to package.json
 cp target/wasm32-wasip1/release/my_rust_plugin.wasm plugin.wasm
 ```
+
+Cargo names the file after the `name` in `Cargo.toml`, with `-` turned into `_`. `plugin.wasm` is not a required name: the server loads whatever file `wasmManifest` in `package.json` names, relative to the directory that holds `package.json`. During development you can skip the copy and point it at the build output instead:
+
+```json
+"wasmManifest": "target/wasm32-wasip1/release/my_rust_plugin.wasm"
+```
+
+A published package must include that file, so list it in `files` or copy it to a path outside `target/` before `npm pack`.
 
 > **Important**: Use `wasm32-wasip1` target, NOT `wasm32-wasi`. Signal K requires WASI Preview 1.
 
 ## Step 6: Install
 
+The server finds plugins in the `node_modules` directory of its configuration directory (`~/.signalk` by default). Each plugin is a directory there that holds its `package.json` and the file `wasmManifest` names.
+
 **Option 1: Symlink (Recommended for Development)**
 
 ```bash
+# /path/to/your/my-rust-wasm-plugin is the directory that holds package.json
+mkdir -p ~/.signalk/node_modules
 cd ~/.signalk/node_modules
 ln -s /path/to/your/my-rust-wasm-plugin my-rust-wasm-plugin
+```
+
+The link must resolve where the server runs. A server in a container sees only the directories mounted into it, usually `~/.signalk` alone, so a link to a project elsewhere in your home directory points nowhere inside the container, and the server skips the plugin without a message. Keep the project inside `~/.signalk` and use a relative link, which works on the host and in the container alike:
+
+```bash
+mkdir -p ~/.signalk/dev
+mv /path/to/your/my-rust-wasm-plugin ~/.signalk/dev/
+cd ~/.signalk/node_modules
+ln -sfn ../dev/my-rust-wasm-plugin my-rust-wasm-plugin  # replaces an existing link
 ```
 
 After a rebuild, disable and re-enable the plugin in **Plugin Config** to load the new `plugin.wasm`; the server keeps running.
@@ -285,17 +311,22 @@ mkdir -p ~/.signalk/node_modules/my-rust-wasm-plugin
 cp plugin.wasm package.json ~/.signalk/node_modules/my-rust-wasm-plugin/
 ```
 
+This copies `plugin.wasm`, so keep the copy from Step 5 and `"wasmManifest": "plugin.wasm"`. A `wasmManifest` that points into `target/` only suits the symlink, which brings the whole project along.
+
 **Option 3: NPM Package Install**
 
 ```bash
 npm pack
-npm install -g ./my-rust-wasm-plugin-0.1.0.tgz
+cd ~/.signalk
+npm install /path/to/your/my-rust-wasm-plugin/my-rust-wasm-plugin-0.1.0.tgz
 ```
+
+The server does not look in the global `node_modules`, so `npm install -g` does not install a plugin.
 
 ## Step 7: Enable in Admin UI
 
 1. Navigate to **Server** → **Plugin Config**
-2. Find "My Rust Plugin"
+2. Find "My Rust Plugin" (the name `plugin_name` returns). If it is missing after a restart, check the server log: a missing WASM file is logged as `Failed to register WASM plugin`, while a plugin whose `package.json` the server cannot read is skipped without a message
 3. Click **Enable**
 4. Configure settings
 5. Click **Submit**
@@ -340,6 +371,12 @@ Your plugin MUST export:
 | `plugin_stop`   | `() -> status`                       | Stop plugin        |
 | `allocate`      | `(size) -> ptr`                      | Allocate memory    |
 | `deallocate`    | `(ptr, size)`                        | Free memory        |
+
+### Output Buffers
+
+Exports that return a string share one convention: the server allocates an output buffer in plugin memory, passes `(out_ptr, max_len)` (after the request's `(ptr, len)` where there is one), and the export returns the number of bytes it wrote. HTTP handlers and provider calls start with a larger buffer than plugin metadata, `http_endpoints` and PUT handlers.
+
+When the output does not fit, the export returns the number of bytes it needs, negated, without writing anything. The server allocates a buffer of that size and calls the export once more with the same request, so such an export must produce the same output on the second call. Growth is bounded: a request above the server's limit, or a second negative return, fails the call. The initial sizes and the limit are defined in `src/wasm/utils/buffer-abi.ts`.
 
 ## Optional Plugin Exports
 

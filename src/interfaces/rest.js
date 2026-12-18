@@ -21,6 +21,7 @@ const { getMetadata } = require('@signalk/path-metadata')
 const ports = require('../ports')
 const { serveStaticFiles } = require('../staticfiles')
 const { resolvePathDisplayUnits } = require('../unitpreferences')
+const { hostWithoutPort } = require('../hostHeader')
 
 // An editor needs to tell a path-specific display unit override from the
 // preset's setting; nothing else does, so the answer comes only when asked for.
@@ -283,7 +284,6 @@ module.exports = function (app) {
 
       app.get(pathPrefix, function (req, res) {
         const host = req.headers.host
-        const splitHost = host.split(':')
 
         let httpProtocol = 'http://'
         let wsProtocol = 'ws://'
@@ -300,7 +300,7 @@ module.exports = function (app) {
 
         if (app.interfaces.tcp?.data) {
           services['signalk-tcp'] =
-            `tcp://${splitHost[0]}:${app.interfaces.tcp.data.port}`
+            `tcp://${hostWithoutPort(host)}:${app.interfaces.tcp.data.port}`
         }
 
         res.json({

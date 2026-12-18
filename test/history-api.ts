@@ -111,7 +111,7 @@ describe('History API v2', () => {
       api = `http://localhost:${port}/signalk/v2/api`
 
       server = new Server({
-        config: { settings: { port } }
+        config: { settings: { port, mdns: false } }
       })
       await server.start()
     })

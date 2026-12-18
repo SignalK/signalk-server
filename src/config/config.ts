@@ -122,6 +122,8 @@ export interface Config {
     port?: number
     keepMostRecentLogsOnly?: boolean
     logCountToKeep?: number
+    /** Compress rotated data log files to `<name>.gz`. Default true. */
+    compressOldLogs?: boolean
     enablePluginLogging?: boolean
     loggingDirectory?: string
     /** Master switch for the staleness enforcer */
@@ -131,7 +133,7 @@ export interface Config {
      * true; combined with `enforceDataTimeouts`, every periodic path
      * on the self vessel is monitored out of the box. */
     useDefaultTimeouts?: boolean
-    /** Global fallback timeout in seconds. Default 60. */
+    /** Global fallback timeout in seconds. Default 75. */
     defaultTimeout?: number
     /** Enforcer poll interval in ms. Default 1000. */
     staleCheckIntervalMs?: number

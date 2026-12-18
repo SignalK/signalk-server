@@ -181,6 +181,43 @@ export interface ResourceProvider {
   methods: ResourceProviderMethods
 }
 
+/**
+ * Thrown by {@link ResourceProviderMethods.setResource} or
+ * {@link ResourceProviderMethods.deleteResource} to refuse a write.
+ *
+ * The server returns `message` to the client, so it should say why the write
+ * was refused, and answers with `statusCode` when it is a whole number from
+ * 400 to 599, otherwise 400.
+ *
+ * The server reads these properties from whatever the provider throws, so an
+ * ordinary `Error` is answered 400 with its message, and a provider that
+ * resolves its own copy of `@signalk/server-api` is answered the same way.
+ *
+ * @example
+ * ```javascript
+ * setResource(id, value) {
+ *   if (!value.name) {
+ *     throw new ResourceProviderError('name is required')
+ *   }
+ *   if (isLocked(id)) {
+ *     throw new ResourceProviderError(`${id} is locked`, 409)
+ *   }
+ *   ...
+ * }
+ * ```
+ *
+ * @category  Resources API
+ */
+export class ResourceProviderError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode = 400
+  ) {
+    super(message)
+    this.name = 'ResourceProviderError'
+  }
+}
+
 /** @category  Resources API */
 export interface ResourceProviderMethods {
   /**
@@ -362,6 +399,8 @@ export interface ResourceProviderMethods {
    * );
    * ```
    *
+   * @throws {@link ResourceProviderError} to refuse the write, with a message
+   * for the client.
    */
   setResource(id: string, value: Record<string, unknown>): Promise<void>
 
@@ -382,6 +421,9 @@ export interface ResourceProviderMethods {
    *   '07894aba-f151-4099-aa4f-5e5773734b99'
    * );
    * ```
+   *
+   * @throws {@link ResourceProviderError} to refuse the delete, with a message
+   * for the client.
    */
   deleteResource(id: string): Promise<void>
 }

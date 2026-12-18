@@ -4,7 +4,8 @@ export type {
   RouteDestination,
   ActiveRoute,
   NextPreviousPoint,
-  CourseInfo
+  CourseInfo,
+  AutoAdvance
 } from './typebox/course-schemas'
 
 import type {

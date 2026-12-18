@@ -27,7 +27,7 @@ interface StalenessSettings {
 }
 
 // The server's values when the settings leave them unset (src/staleness.ts)
-const SERVER_DEFAULT_TIMEOUT_SECONDS = 60
+const SERVER_DEFAULT_TIMEOUT_SECONDS = 75
 
 const STALENESS_DOCS_URL =
   '/admin/#/documentation/Configuration/Stale_Data_Detection.html'

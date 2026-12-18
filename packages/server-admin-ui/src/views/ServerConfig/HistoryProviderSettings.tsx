@@ -72,14 +72,7 @@ const HistoryProviderSettings: React.FC = () => {
 
   const configuredButUnavailable = useHistoryProviderUnavailable()
 
-  // The choice only matters when there is something to choose between:
-  // stay hidden for zero or one registered provider, unless the
-  // persisted choice points at an unavailable provider (worth a
-  // warning).
-  const visible =
-    providers !== null && (providers.ids.length > 1 || configuredButUnavailable)
-
-  if (!visible) {
+  if (providers === null) {
     return null
   }
 
@@ -108,6 +101,9 @@ const HistoryProviderSettings: React.FC = () => {
               <>
                 <Form.Select
                   value={providers.defaultId ?? ''}
+                  disabled={
+                    providers.ids.length === 1 && !configuredButUnavailable
+                  }
                   onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
                     handleChange(e.target.value)
                   }

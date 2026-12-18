@@ -20,6 +20,7 @@ import {
   ActiveRoute,
   RouteDestination,
   CourseInfo,
+  AutoAdvance,
   COURSE_POINT_TYPES,
   Delta,
   hasValues,
@@ -70,10 +71,22 @@ interface CommandSource {
   msg?: string
   path?: string
 }
+const AUTO_ADVANCE_MODES: ReadonlySet<unknown> = new Set<AutoAdvance>([
+  'off',
+  'arrivalCircle',
+  'perpendicular',
+  'either'
+])
+const DEFAULT_AUTO_ADVANCE: AutoAdvance = 'either'
+
+const isAutoAdvance = (value: unknown): value is AutoAdvance =>
+  AUTO_ADVANCE_MODES.has(value)
+
 const NO_COURSE_INFO: CourseInfo = {
   startTime: null,
   targetArrivalTime: null,
   arrivalCircle: 0,
+  autoAdvance: DEFAULT_AUTO_ADVANCE,
   activeRoute: null,
   nextPoint: null,
   previousPoint: null
@@ -131,11 +144,32 @@ const orderExternalNavigationValues = (values: PathValue[]) => [
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
 
+class CourseChangedError extends Error {
+  constructor() {
+    super('The course changed while this request was pending')
+  }
+}
+
+const ignoreCourseChange = (err: unknown): undefined => {
+  if (err instanceof CourseChangedError) {
+    return undefined
+  }
+  throw err
+}
+
 export class CourseApi {
-  private courseInfo = NO_COURSE_INFO
+  private courseInfo: CourseInfo = { ...NO_COURSE_INFO }
 
   private store: Store
+  private courseWrites: Promise<void> = Promise.resolve()
+  private stopped = false
+  private restored: Promise<void> = Promise.resolve()
   private cmdSource: CommandSource | null = null // source which set the destination
+  // Course commands are numbered as they start; the course in effect is the
+  // one set by the command numbered lastCommitted. A command that waited for
+  // a resource applies only if no later-started command has applied meanwhile.
+  private lastStarted = 0
+  private lastCommitted = 0
   private unsubscribes: Unsubscribes = []
   private externalNavTimer: ReturnType<typeof setTimeout> | null = null
   private externalNavLastUpdate = 0
@@ -153,21 +187,8 @@ export class CourseApi {
     return new Promise<void>(async (resolve) => {
       this.initCourseRoutes()
 
-      let storeData
-      try {
-        storeData = await this.store.read()
-        debug('Found persisted course data')
-        this.courseInfo = await this.validateCourseInfo(storeData)
-        this.cmdSource = this.courseInfo.nextPoint ? API_CMD_SRC : null
-      } catch (_error) {
-        debug('No persisted course data (using default)')
-      }
-      debug(
-        '** courseInfo **',
-        this.courseInfo,
-        '** cmdSource **',
-        this.cmdSource
-      )
+      this.restored = this.restoreCourse()
+      await this.restored
       if (this.courseInfo.nextPoint) {
         this.emitCourseInfo(true)
       }
@@ -212,7 +233,8 @@ export class CourseApi {
           console.log(`Course API: Subscribe failed: ${err}`)
         },
         (msg: Delta) => {
-          this.processResourceDeltas(msg)
+          // A newer course leaves the rest of the delta about a stale destination
+          this.processResourceDeltas(msg).catch(ignoreCourseChange)
         }
       )
       resolve()
@@ -243,8 +265,9 @@ export class CourseApi {
           if (ref === pathValue.path) {
             if (refType === 'routes') {
               if (this.courseInfo.activeRoute) {
-                const rte = await this.getRoute(
-                  this.courseInfo.activeRoute.href
+                const href = this.courseInfo.activeRoute.href
+                const rte = await this.assertCourseUnchanged(() =>
+                  this.getRoute(href)
                 )
                 if (rte) {
                   this.courseInfo.activeRoute.name = rte.name as string
@@ -291,11 +314,17 @@ export class CourseApi {
                 }
               }
             } else {
-              const r: any = await this.resourcesApi.getResource(
-                refType as SignalKResourceType,
-                h[2]
-              )
-              if (r && isValidCoordinate(r.feature.geometry.coordinates)) {
+              const r: any = await this.assertCourseUnchanged(async () => {
+                const res: any = await this.resourcesApi.getResource(
+                  refType as SignalKResourceType,
+                  h[2]
+                )
+                return res &&
+                  isValidCoordinate(res.feature.geometry.coordinates)
+                  ? res
+                  : undefined
+              })
+              if (r) {
                 ;(this.courseInfo.nextPoint as NextPreviousPoint).position = {
                   latitude: r.feature.geometry.coordinates[1],
                   longitude: r.feature.geometry.coordinates[0]
@@ -468,13 +497,15 @@ export class CourseApi {
     }
   }
 
-  // Server.stop() runs this before a restart in the same process; a timer
-  // or subscription left behind would clear or rewrite the course of the
-  // Course API that the restart creates.
-  stop() {
+  // Server.stop() runs this before a restart in the same process; a timer,
+  // subscription or queued write left behind would clear or rewrite the
+  // course of the Course API that the restart creates.
+  async stop() {
+    this.stopped = true
     this.unsubscribes.forEach((unsubscribe) => unsubscribe())
     this.unsubscribes.length = 0
     this.clearExternalNavigationState()
+    await this.courseWrites
   }
 
   private markExternalNavigationUpdate() {
@@ -603,6 +634,7 @@ export class CourseApi {
     }
     this.courseInfo.activeRoute = null
     this.courseInfo.startTime = new Date().toISOString()
+    this.markCourseChanged()
     this.emitCourseInfo(true, 'activeRoute', 'nextPoint', 'previousPoint')
   }
 
@@ -617,13 +649,46 @@ export class CourseApi {
    * the REST DELETE, and an unsaved clear brings the old course back on restart
    */
   async clearDestination(persistState = true): Promise<void> {
+    this.resetCourse(persistState)
+    this.markCourseChanged()
+  }
+
+  private resetCourse(persistState: boolean) {
     this.clearExternalNavigationState()
     this.courseInfo = {
       ...NO_COURSE_INFO,
-      arrivalCircle: this.courseInfo.arrivalCircle
+      arrivalCircle: this.courseInfo.arrivalCircle,
+      autoAdvance: this.courseInfo.autoAdvance
     }
     this.cmdSource = null
     this.emitCourseInfo(!persistState)
+  }
+
+  private markCourseChanged() {
+    this.lastCommitted = ++this.lastStarted
+  }
+
+  /**
+   * Awaits a lookup outside the Course API for a course command and fails
+   * when a command started after it has changed the course meanwhile, so the
+   * command started last wins. A lookup that passes applies for its caller
+   * at once: the caller resumes a microtask later, and an earlier-started
+   * lookup finishing in the same turn must not pass as well. A lookup that
+   * finds nothing usable (`fn` resolves to undefined or throws) changes no
+   * course, so it does not count against commands started before it.
+   */
+  private async assertCourseUnchanged<T>(
+    fn: () => Promise<T | undefined>
+  ): Promise<T | undefined> {
+    const command = ++this.lastStarted
+    const result = await fn()
+    if (command < this.lastCommitted) {
+      throw new CourseChangedError()
+    }
+    if (result !== undefined) {
+      this.lastCommitted = command
+    }
+    return result
   }
 
   /** Start the current leg at the vessel position (exposed to plugins) */
@@ -680,6 +745,33 @@ export class CourseApi {
     return _.get((this.app.signalk as any).self, 'navigation.position')
   }
 
+  private async restoreCourse() {
+    try {
+      const storeData = await this.store.read()
+      debug('Found persisted course data')
+      // The settings hold whether or not a course was saved with them.
+      const course = await this.validateCourseInfo(storeData)
+      this.courseInfo = {
+        ...course,
+        arrivalCircle: this.isValidArrivalCircle(storeData.arrivalCircle)
+          ? storeData.arrivalCircle
+          : course.arrivalCircle,
+        autoAdvance: isAutoAdvance(storeData.autoAdvance)
+          ? storeData.autoAdvance
+          : DEFAULT_AUTO_ADVANCE
+      }
+      this.cmdSource = this.courseInfo.nextPoint ? API_CMD_SRC : null
+    } catch (_error) {
+      debug('No persisted course data (using default)')
+    }
+    debug(
+      '** courseInfo **',
+      this.courseInfo,
+      '** cmdSource **',
+      this.cmdSource
+    )
+  }
+
   private async validateCourseInfo(info: CourseInfo) {
     if (
       !hasAllProperties(info, ['activeRoute', 'nextPoint', 'previousPoint'])
@@ -731,11 +823,15 @@ export class CourseApi {
     if (!parsedHref) {
       return false
     }
-    const wpt = (await this.resourcesApi.getResource(
-      parsedHref.type,
-      parsedHref.id
-    )) as Waypoint
-    return wpt?.feature !== undefined
+    try {
+      const wpt = (await this.resourcesApi.getResource(
+        parsedHref.type,
+        parsedHref.id
+      )) as Waypoint
+      return wpt?.feature !== undefined
+    } catch (_error) {
+      return false
+    }
   }
 
   private updateAllowed(request: Request): boolean {
@@ -843,6 +939,55 @@ export class CourseApi {
           res.status(200).json(Responses.ok)
         } else {
           res.status(400).json(Responses.invalid)
+        }
+      }
+    )
+
+    this.app.put(
+      `${COURSE_API_PATH}/autoAdvance`,
+      async (req: Request, res: Response) => {
+        debug(`** ${req.method} ${req.path}`)
+        if (!this.updateAllowed(req)) {
+          res.status(403).json(Responses.unauthorised)
+          return
+        }
+        if (!isAutoAdvance(req.body.value)) {
+          res.status(400).json(Responses.invalid)
+          return
+        }
+        // The mode takes effect only once it is saved, so neither the course
+        // provider nor a later course write sees a mode that fails to save.
+        const value = req.body.value
+        // The route opens before the saved course is restored; a setting
+        // saved before then would save over that course.
+        await this.restored
+        const save = this.writeCourse(
+          () =>
+            // A destination from an NMEA source is never saved, so it does
+            // not come back as the course after a restart.
+            this.isAPICmdSource()
+              ? { ...this.courseInfo, autoAdvance: value }
+              : {
+                  ...NO_COURSE_INFO,
+                  arrivalCircle: this.courseInfo.arrivalCircle,
+                  autoAdvance: value
+                },
+          () => {
+            this.courseInfo.autoAdvance = value
+            // Already saved with the setting.
+            this.emitCourseInfo(true, 'autoAdvance')
+          }
+        )
+        try {
+          await save
+          res.status(200).json(Responses.ok)
+        } catch (error) {
+          debug(error)
+          res.status(500).json({
+            state: 'FAILED',
+            statusCode: 500,
+            message: 'Unable to save the setting.'
+          })
         }
       }
     )
@@ -975,7 +1120,21 @@ export class CourseApi {
           res.status(400).json(Responses.invalid)
           return
         }
-        const rte = await this.getRoute(this.courseInfo.activeRoute.href)
+        const href = this.courseInfo.activeRoute.href
+        let rte: Route | undefined
+        try {
+          rte = await this.assertCourseUnchanged(() => this.getRoute(href))
+        } catch (err) {
+          if (!(err instanceof CourseChangedError)) {
+            throw err
+          }
+          res.status(400).json({
+            state: 'FAILED',
+            statusCode: 400,
+            message: err.message
+          })
+          return
+        }
         if (!rte) {
           res.status(400).json(Responses.invalid)
           return
@@ -1113,15 +1272,18 @@ export class CourseApi {
     let rte: any
 
     if (href) {
-      rte = await this.getRoute(href)
-      if (!rte) {
-        throw new Error(
-          `** Could not retrieve route information for ${route.href}`
-        )
-      }
-      if (!Array.isArray(rte.feature?.geometry?.coordinates)) {
-        throw new Error(`Invalid route coordinate data! (${route.href})`)
-      }
+      rte = await this.assertCourseUnchanged(async () => {
+        const r = await this.getRoute(href)
+        if (!r) {
+          throw new Error(
+            `** Could not retrieve route information for ${route.href}`
+          )
+        }
+        if (!Array.isArray(r.feature?.geometry?.coordinates)) {
+          throw new Error(`Invalid route coordinate data! (${route.href})`)
+        }
+        return r
+      })
     } else {
       throw new Error('Route information not supplied!')
     }
@@ -1180,7 +1342,7 @@ export class CourseApi {
     }
 
     if (this.isSourceChange(src)) {
-      this.clearDestination(true)
+      this.resetCourse(true)
     }
     this.courseInfo = newCourse
     this.cmdSource = src
@@ -1206,25 +1368,32 @@ export class CourseApi {
         debug.enabled && debug(`fetching ${JSON.stringify(typedHref)}`)
         // fetch waypoint resource details
         try {
-          const r = (await this.resourcesApi.getResource(
-            typedHref.type,
-            typedHref.id
-          )) as Waypoint
-          if (isValidCoordinate(r.feature.geometry.coordinates)) {
-            newCourse.nextPoint = {
-              position: {
-                latitude: r.feature.geometry.coordinates[1],
-                longitude: r.feature.geometry.coordinates[0]
-              },
-              href: dest.href,
-              type: (r.type as CoursePointType) ?? 'Waypoint',
-              name: r.name ?? 'WP1'
+          const r = (await this.assertCourseUnchanged(async () => {
+            const wpt = (await this.resourcesApi.getResource(
+              typedHref.type,
+              typedHref.id
+            )) as Waypoint
+            if (!isValidCoordinate(wpt.feature.geometry.coordinates)) {
+              throw new Error(
+                `Invalid waypoint coordinate data! (${dest.href})`
+              )
             }
-            newCourse.activeRoute = null
-          } else {
-            throw new Error(`Invalid waypoint coordinate data! (${dest.href})`)
+            return wpt
+          })) as Waypoint
+          newCourse.nextPoint = {
+            position: {
+              latitude: r.feature.geometry.coordinates[1],
+              longitude: r.feature.geometry.coordinates[0]
+            },
+            href: dest.href,
+            type: (r.type as CoursePointType) ?? 'Waypoint',
+            name: r.name ?? 'WP1'
           }
-        } catch (_err) {
+          newCourse.activeRoute = null
+        } catch (err) {
+          if (err instanceof CourseChangedError) {
+            throw err
+          }
           throw new Error(`Error retrieving and validating ${dest.href}`)
         }
       } else {
@@ -1266,8 +1435,13 @@ export class CourseApi {
     }
 
     if (this.isSourceChange(src)) {
-      this.clearDestination(true)
+      this.resetCourse(true)
     }
+    if (!('href' in dest)) {
+      this.markCourseChanged()
+    }
+    // An autoAdvance change made while the waypoint lookup was pending stands
+    newCourse.autoAdvance = this.courseInfo.autoAdvance
     this.courseInfo = newCourse
     this.cmdSource = src
     this.clearExternalNavigationState()
@@ -1426,6 +1600,13 @@ export class CourseApi {
       })
     }
 
+    if (paths.length === 0 || (paths && paths.includes('autoAdvance'))) {
+      values.push({
+        path: `${navPath}.autoAdvance`,
+        value: this.courseInfo.autoAdvance
+      })
+    }
+
     if (paths.length === 0 || (paths && paths.includes('previousPoint'))) {
       values.push({
         path: `${navPath}.previousPoint`,
@@ -1556,11 +1737,38 @@ export class CourseApi {
     const p = typeof noSave === 'undefined' ? this.isAPICmdSource() : !noSave
     if (p) {
       debug('*** persisting state **')
-      this.store.write(this.courseInfo).catch((error) => {
+      // The route action moves activeRoute.pointIndex in place
+      const course = {
+        ...this.courseInfo,
+        activeRoute: this.courseInfo.activeRoute && {
+          ...this.courseInfo.activeRoute
+        }
+      }
+      this.writeCourse(() => ({
+        ...course,
+        autoAdvance: this.courseInfo.autoAdvance
+      })).catch((error) => {
         console.log('Course API: Unable to persist destination details!')
         debug(error)
       })
     }
+  }
+
+  // Course writes run one at a time and take autoAdvance as it is when they
+  // run, so an older write never saves over a newer mode.
+  private writeCourse(
+    snapshot: () => CourseInfo,
+    onSaved?: () => void
+  ): Promise<void> {
+    if (this.stopped) {
+      return Promise.reject(new Error('Course API stopped'))
+    }
+    const write = this.courseWrites.then(async () => {
+      await this.store.write(snapshot())
+      onSaved?.()
+    })
+    this.courseWrites = write.catch(() => undefined)
+    return write
   }
 
   private isAPICmdSource = () => this.cmdSource?.type === API_CMD_SRC.type

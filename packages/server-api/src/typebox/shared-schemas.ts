@@ -50,9 +50,8 @@ export const SignalKUuidSchema = Type.String({
  */
 export const MmsiSchema = Type.String({
   $id: 'Mmsi',
-  pattern: '^[2-7][0-9]{8}$',
-  description:
-    'Maritime Mobile Service Identity (MMSI). 9 digits, first digit 2-7.',
+  pattern: '^[0-9]{9}$',
+  description: 'Maritime Mobile Service Identity (MMSI). 9 digits.',
   examples: ['503123456']
 })
 

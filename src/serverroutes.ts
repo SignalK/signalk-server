@@ -16,7 +16,7 @@
 
 import * as http from 'http'
 import * as https from 'https'
-import { assertAllowedHost, ssrfSafeLookup } from './ssrfGuard'
+import { allowedHostname, ssrfSafeLookup } from './ssrfGuard'
 import {
   CheckAccessRequestBody,
   checkAccessRequestSchema,
@@ -75,16 +75,25 @@ import { StreamBundle } from './streambundle'
 import { WithWrappedEmitter } from './events'
 import { getAISShipTypeName, metadataRegistry } from '@signalk/path-metadata'
 import availableInterfaces from './interfaces'
+import type { WsApi } from './interfaces/ws'
 import redirects from './redirects.json'
 import rateLimit from 'express-rate-limit'
 import { execSync } from 'child_process'
+import { randomBytes, timingSafeEqual } from 'crypto'
+import { isInternetAddress } from './internetAddress'
+import { isIP } from 'net'
 import {
   recommendedVersion as recommendedNodeVersion,
   testedNodeVersions
 } from './version'
 import { Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
-import { HullTypeSchema, type HullType } from '@signalk/server-api/typebox'
+import {
+  HullTypeSchema,
+  MmsiSchema,
+  SignalKUuidSchema,
+  type HullType
+} from '@signalk/server-api/typebox'
 import { ManufacturerCodeValues } from '@canboat/ts-pgns'
 
 const MAX_RATE_LIMIT_WINDOW_MS = 2 ** 31 - 1
@@ -223,6 +232,7 @@ const MAX_STALE_CHECK_INTERVAL_MS = 60 * 1000
 const MIN_AUTO_TIMEOUT_SAMPLES = 2
 const MAX_AUTO_TIMEOUT_SAMPLES = 1000
 const MAX_AUTO_TIMEOUT_WARMUP_SECONDS = 3600
+const SETUP_CODE_BYTES = 6
 
 const stalenessSettingsSchema = Type.Object({
   enforceDataTimeouts: Type.Optional(Type.Boolean()),
@@ -361,6 +371,7 @@ interface App
   }
   activateSourcePriorities: () => void
   streambundle: StreamBundle
+  interfaces: { ws?: Pick<WsApi, 'getClients'> }
 }
 
 interface ModuleInfo {
@@ -550,12 +561,52 @@ module.exports = function (
     process.env.DISABLE_SECURITY_ACTIVATION === '1' ||
     process.env.DISABLE_SECURITY_ACTIVATION === 'true'
 
+  // Whoever creates the first admin account owns the server, so on a server
+  // reachable from the internet that must be someone who can read its log.
+  let firstAdminSetupCode: string | undefined
+  // Every hop counts, whether or not the proxy settings trust it: a client
+  // can add made-up local addresses to X-Forwarded-For, but cannot remove
+  // the real ones its own connection or a proxy put there. A port some
+  // proxies add is dropped, and a hop that still is no address counts as the
+  // internet, so a format not recognised here never skips the code.
+  const hopAddress = (hop: string) =>
+    /^\[([^\]]+)\](?::\d+)?$/.exec(hop)?.[1] ??
+    /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(hop)?.[1] ??
+    hop
+  const isInternetHop = (hop: string) => {
+    const address = hopAddress(hop)
+    return isIP(address) === 0 || isInternetAddress(address)
+  }
+  const crossesInternet = (req: Request) => {
+    const forwarded = req.headers['x-forwarded-for']
+    const hops = (Array.isArray(forwarded) ? forwarded : [forwarded ?? ''])
+      .flatMap((value) => value.split(','))
+      .map((hop) => hop.trim())
+      .filter((hop) => hop.length > 0)
+    return (
+      isInternetAddress(req.socket.remoteAddress) || hops.some(isInternetHop)
+    )
+  }
+  const needsSetupCode = (req: Request) =>
+    firstAdminSetupCode !== undefined && crossesInternet(req)
+  const matchesSetupCode = (code: unknown) => {
+    if (firstAdminSetupCode === undefined || typeof code !== 'string') {
+      return false
+    }
+    const expected = Buffer.from(firstAdminSetupCode)
+    const given = Buffer.from(code.trim().toLowerCase())
+    return given.length === expected.length && timingSafeEqual(given, expected)
+  }
+
   const getLoginStatus = (req: Request, res: Response) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const result: any = app.securityStrategy.getLoginStatus(req)
     result.securityWasEnabled = securityWasEnabled
     if (securityActivationDisabled) {
       delete result.noUsers
+    }
+    if (needsSetupCode(req)) {
+      result.securitySetupCodeRequired = true
     }
 
     setNoCache(res)
@@ -915,6 +966,7 @@ module.exports = function (
         isUndefined(app.config.settings.keepMostRecentLogsOnly) ||
         app.config.settings.keepMostRecentLogsOnly,
       logCountToKeep: app.config.settings.logCountToKeep || 24,
+      compressOldLogs: app.config.settings.compressOldLogs !== false,
       runFromSystemd: process.env.RUN_FROM_SYSTEMD === 'true',
       courseApi: {
         apiOnly: app.config.settings.courseApi?.apiOnly || false
@@ -957,6 +1009,13 @@ module.exports = function (
         }
       )
     } else {
+      firstAdminSetupCode = randomBytes(SETUP_CODE_BYTES).toString('hex')
+      // Straight to the process output: console output also lands in the
+      // server log, which the Admin UI shows to anyone while security is off.
+      fs.writeSync(
+        process.stdout.fd,
+        `To create the first admin account from an internet address, enter the setup code ${firstAdminSetupCode}\n`
+      )
       app.post(
         `${SERVERROUTESPREFIX}/enableSecurity`,
         (req: Request, res: Response) => {
@@ -1023,6 +1082,7 @@ module.exports = function (
                         return
                       }
                       securityWasEnabled = true
+                      firstAdminSetupCode = undefined
                       res.send('Security restored, please restart the server')
                     }
                   )
@@ -1032,6 +1092,14 @@ module.exports = function (
                 }
               }
             )
+            return
+          }
+          if (needsSetupCode(req) && !matchesSetupCode(req.body.setupCode)) {
+            res
+              .status(403)
+              .send(
+                'Enter the setup code the server printed to its console output when it started'
+              )
             return
           }
           if (app.securityStrategy.isDummy()) {
@@ -1098,6 +1166,7 @@ module.exports = function (
                     )
                   } else {
                     securityWasEnabled = true
+                    firstAdminSetupCode = undefined
                     response.send('Security enabled')
                   }
                 })
@@ -1263,6 +1332,10 @@ module.exports = function (
       updatedSettings.logCountToKeep = Number(settings.logCountToKeep)
     }
 
+    if (!isUndefined(settings.compressOldLogs)) {
+      updatedSettings.compressOldLogs = Boolean(settings.compressOldLogs)
+    }
+
     if (settings.staleness !== undefined) {
       const r = validateAgainst(
         stalenessSettingsSchema,
@@ -1359,7 +1432,11 @@ module.exports = function (
     res.json(json)
   })
 
-  function writeOldDefaults(req: Request, res: Response) {
+  function writeOldDefaults(
+    req: Request,
+    res: Response,
+    uuid: string | undefined
+  ) {
     let self
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let data: any
@@ -1403,8 +1480,8 @@ module.exports = function (
     setString('name', newVessel.name)
     setString('mmsi', newVessel.mmsi)
 
-    if (newVessel.uuid) {
-      setString('uuid', newVessel.uuid)
+    if (uuid) {
+      setString('uuid', uuid)
     } else {
       delete self.uuid
     }
@@ -1468,6 +1545,37 @@ module.exports = function (
     // Checked before any field is set, so a refused request leaves the
     // vessel as it was.
     if (
+      !isUndefined(vessel.mmsi) &&
+      vessel.mmsi !== null &&
+      vessel.mmsi !== '' &&
+      (typeof vessel.mmsi !== 'string' || !Value.Check(MmsiSchema, vessel.mmsi))
+    ) {
+      res.status(400).type('text/plain').send('MMSI must be nine digits')
+      return
+    }
+    const submittedUuid: unknown = vessel.uuid
+    let uuid: string | undefined
+    if (
+      submittedUuid !== undefined &&
+      submittedUuid !== null &&
+      submittedUuid !== ''
+    ) {
+      const trimmed =
+        typeof submittedUuid === 'string' ? submittedUuid.trim() : ''
+      const prefix = 'urn:mrn:signalk:uuid:'
+      const normalized = trimmed.startsWith(prefix)
+        ? trimmed
+        : `${prefix}${trimmed}`
+      if (!Value.Check(SignalKUuidSchema, normalized)) {
+        res
+          .status(400)
+          .type('text/plain')
+          .send('UUID must have the form urn:mrn:signalk:uuid:<UUID v4>')
+        return
+      }
+      uuid = normalized
+    }
+    if (
       !isUndefined(vessel.hullType) &&
       vessel.hullType !== null &&
       vessel.hullType !== '' &&
@@ -1486,9 +1594,9 @@ module.exports = function (
     app.config.vesselName = vessel.name
     de.setSelfValue('mmsi', vessel.mmsi)
     app.config.vesselMMSI = vessel.mmsi
-    if (vessel.uuid) {
-      de.setSelfValue('uuid', vessel.uuid)
-      app.config.vesselUUID = vessel.uuid
+    if (uuid) {
+      de.setSelfValue('uuid', uuid)
+      app.config.vesselUUID = uuid
     } else {
       de.removeSelfValue('uuid')
       delete app.config.vesselUUID
@@ -1561,7 +1669,7 @@ module.exports = function (
     }
 
     if (app.config.hasOldDefaults) {
-      writeOldDefaults(req, res)
+      writeOldDefaults(req, res, uuid)
     } else {
       writeBaseDeltasFile(app)
         .then(() => {
@@ -1639,6 +1747,16 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/eventsRoutingData`,
     (req: Request, res: Response) => {
       res.json(app.wrappedEmitter.getEventRoutingData())
+    }
+  )
+
+  app.securityStrategy.addAdminMiddleware(
+    `${SERVERROUTESPREFIX}/websocketClients`
+  )
+  app.get(
+    `${SERVERROUTESPREFIX}/websocketClients`,
+    (req: Request, res: Response) => {
+      res.json(app.interfaces.ws?.getClients() ?? [])
     }
   )
 
@@ -2572,6 +2690,7 @@ module.exports = function (
               (file === 'node_modules' &&
                 req.query.includePlugins === 'true')) &&
             !file.endsWith('.log') &&
+            !file.endsWith('.log.gz') &&
             file !== 'signalk-server' &&
             file !== '.npmrc'
           )
@@ -2803,14 +2922,15 @@ function makeRemoteRequest(
 ): Promise<{ status: number | undefined; data: string }> {
   const protocol = useTLS ? https : http
   return new Promise((resolve, reject) => {
+    let hostname: string
     try {
-      assertAllowedHost(host)
+      hostname = allowedHostname(host)
     } catch (err) {
       reject(err)
       return
     }
     const options = {
-      hostname: host,
+      hostname,
       port,
       path,
       method: method || 'GET',

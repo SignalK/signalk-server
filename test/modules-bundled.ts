@@ -25,7 +25,9 @@ describe('modulesWithKeyword with the server installed as a dependency', () => {
   let config: Config
 
   beforeEach(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), '_skservertest_modules'))
+    tempDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), '_skservertest_modules'))
+    )
     nodeModules = path.join(tempDir, 'node_modules')
     writePackage(nodeModules, 'signalk-server', {
       dependencies: {

@@ -15,6 +15,7 @@
  */
 
 import { BlockList, isIP } from 'node:net'
+import { networkInterfaces, NetworkInterfaceInfo } from 'node:os'
 
 // Addresses a request can come from without crossing the internet: this
 // host, the boat's LAN, and the shared address space VPNs such as Tailscale
@@ -32,9 +33,49 @@ localRanges.addAddress('::1', 'ipv6')
 localRanges.addSubnet('fc00::', 7, 'ipv6')
 localRanges.addSubnet('fe80::', 10, 'ipv6')
 
+// On IPv6 the boat's LAN usually has a global prefix, so its devices are
+// only recognisable as local by sharing a subnet with one of this host's
+// interfaces.
+export function subnetsOf(
+  interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>
+): BlockList {
+  const subnets = new BlockList()
+  for (const infos of Object.values(interfaces)) {
+    for (const { cidr, family } of infos ?? []) {
+      if (cidr) {
+        const [network, prefix] = cidr.split('/')
+        subnets.addSubnet(
+          network,
+          Number(prefix),
+          family === 'IPv4' ? 'ipv4' : 'ipv6'
+        )
+      }
+    }
+  }
+  return subnets
+}
+
+// Every unsecured HTTP request is checked, so the interfaces are read at
+// most once a minute.
+const OWN_SUBNETS_MAX_AGE_MS = 60 * 1000
+let ownSubnets: BlockList | undefined
+let ownSubnetsReadAt = -Infinity
+
+function currentOwnSubnets(): BlockList {
+  const now = Date.now()
+  if (!ownSubnets || now - ownSubnetsReadAt > OWN_SUBNETS_MAX_AGE_MS) {
+    ownSubnets = subnetsOf(networkInterfaces())
+    ownSubnetsReadAt = now
+  }
+  return ownSubnets
+}
+
 // IPv4-mapped IPv6 forms (::ffff:a.b.c.d) are checked against the IPv4
 // ranges by BlockList.check.
-export function isInternetAddress(address: string | undefined): boolean {
+export function isInternetAddress(
+  address: string | undefined,
+  ownSubnetsList?: BlockList
+): boolean {
   if (address === undefined) {
     return false
   }
@@ -42,5 +83,9 @@ export function isInternetAddress(address: string | undefined): boolean {
   if (family === 0) {
     return false
   }
-  return !localRanges.check(address, family === 4 ? 'ipv4' : 'ipv6')
+  const type = family === 4 ? 'ipv4' : 'ipv6'
+  if (localRanges.check(address, type)) {
+    return false
+  }
+  return !(ownSubnetsList ?? currentOwnSubnets()).check(address, type)
 }

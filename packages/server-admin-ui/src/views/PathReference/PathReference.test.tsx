@@ -260,7 +260,7 @@ describe('PathReference timeouts', () => {
     renderReference({ enforceDataTimeouts: true })
     await waitFor(() => {
       expect(timeoutCell('Speed over ground').textContent).to.equal(
-        '60 s (global fallback)'
+        '75 s (global fallback)'
       )
     })
   })
