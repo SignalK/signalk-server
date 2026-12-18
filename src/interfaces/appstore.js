@@ -1857,8 +1857,9 @@ module.exports = function (app) {
       closed = true
       // A detail page built while the install ran describes the old copy.
       // The eviction is queued behind detail writes already started, so it
-      // removes theirs too; the next operation does not wait for it.
-      cache.invalidatePluginDetail(module)
+      // removes theirs too; the next operation does not wait for it, but
+      // the change event does, so a client refetching on it gets new detail.
+      const evicted = cache.invalidatePluginDetail(module)
       debug.enabled && debug('close: ' + module)
       modulesInstalledSinceStartup[module].code = code
       moduleInstalling = undefined
@@ -1878,7 +1879,7 @@ module.exports = function (app) {
         }
       }
 
-      sendAppStoreChangedEvent()
+      evicted.then(sendAppStoreChangedEvent)
     }
 
     if (isRemove) {
