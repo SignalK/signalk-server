@@ -576,6 +576,9 @@ module.exports = function (app) {
   ) {
     // A refresh since the pass found its lists made them stale.
     if (passGeneration !== iconProbeGeneration) return null
+    // An install or removal finishing during the build changes what it
+    // read about the installed copy, and evicts the cached detail.
+    const installsAt = installStateVersion
     const [plugins, webapps] = lists ?? (await findPluginsAndWebapps())
     const match =
       plugins.find((p) => p.package.name === name) ||
@@ -850,7 +853,11 @@ module.exports = function (app) {
         detail.installedScreenshotUrls = localIcons.screenshots
       }
     }
-    if (cacheable && passGeneration === iconProbeGeneration) {
+    if (
+      cacheable &&
+      passGeneration === iconProbeGeneration &&
+      installsAt === installStateVersion
+    ) {
       await cache.writePluginDetail(detail, isInstalled)
     }
     return detail
