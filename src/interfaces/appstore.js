@@ -362,7 +362,7 @@ module.exports = function (app) {
             if (listedIn === iconProbeGeneration) cache.writeList(result)
           })
           // Lists that fell back to the installed modules miss what npm
-          // offers; the warmup then finds its own.
+          // offers; the warmup then looks again.
           scheduleInstalledDetailRefresh(storeAvailable ? published : undefined)
           scheduleIconProbe(...published)
         } catch (error) {
@@ -950,22 +950,27 @@ module.exports = function (app) {
     installedDetailRefreshInFlight = true
     const generation = iconProbeGeneration
     setImmediate(async () => {
+      let ran = false
       try {
+        const found = lists ?? (await findPluginsAndWebapps())
+        ran = true
         await runPool(
           installedNames,
           INSTALLED_DETAIL_REFRESH_CONCURRENCY,
           (name) =>
-            loadPluginDetail(name, lists, generation).catch(
+            loadPluginDetail(name, found, generation).catch(
               (err) =>
                 debug.enabled &&
                 debug('background detail refresh for %s failed: %O', name, err)
             )
         )
+      } catch (err) {
+        debug.enabled && debug('background detail refresh failed: %O', err)
       } finally {
         installedDetailRefreshInFlight = false
-        // A refresh during this pass emptied what it wrote, so leave the
-        // cooldown open for the next request.
-        if (generation === iconProbeGeneration) {
+        // A pass that could not list the modules, or that a refresh
+        // emptied, leaves the cooldown open for the next request.
+        if (ran && generation === iconProbeGeneration) {
           installedDetailRefreshLastRunAt = Date.now()
         }
       }
