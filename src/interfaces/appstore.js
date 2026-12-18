@@ -853,11 +853,11 @@ module.exports = function (app) {
         detail.installedScreenshotUrls = localIcons.screenshots
       }
     }
-    if (
-      cacheable &&
-      passGeneration === iconProbeGeneration &&
-      installsAt === installStateVersion
-    ) {
+    if (installsAt !== installStateVersion) {
+      // The local copy these links point at may be gone; the CDN ones stay.
+      delete detail.installedIconUrl
+      delete detail.installedScreenshotUrls
+    } else if (cacheable && passGeneration === iconProbeGeneration) {
       await cache.writePluginDetail(detail, isInstalled)
     }
     return detail
