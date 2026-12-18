@@ -102,6 +102,46 @@ describe('appstore/icon-probe cache', () => {
     expect(later.get('a', '1.0.0', './x')).to.equal('url-a')
   })
 
+  it('keeps the later probe recorded in the same millisecond', async () => {
+    const dir = tmpDir()
+    const cache = createCache(dir)
+    const [background, detail] = await Promise.all([cache.read(), cache.read()])
+    const now = Date.now
+    const fixed = now()
+    Date.now = () => fixed
+    try {
+      background.set('a', '1.0.0', './x', null)
+      detail.set('a', '1.0.0', './x', 'url-a')
+    } finally {
+      Date.now = now
+    }
+    await detail.save()
+    await background.save()
+    const later = await cache.read()
+    expect(later.get('a', '1.0.0', './x')).to.equal('url-a')
+  })
+
+  it('keeps stored entries when a save cannot read the file', async () => {
+    const dir = tmpDir()
+    const cache = createCache(dir)
+    const first = await cache.read()
+    first.set('a', '1.0.0', './x', 'url-a')
+    await first.save()
+    const second = await cache.read()
+    second.set('b', '1.0.0', './x', 'url-b')
+    const readFile = fs.promises.readFile
+    fs.promises.readFile = (async () => {
+      throw Object.assign(new Error('EIO'), { code: 'EIO' })
+    }) as typeof readFile
+    try {
+      await second.save()
+    } finally {
+      fs.promises.readFile = readFile
+    }
+    const later = await cache.read()
+    expect(later.get('a', '1.0.0', './x')).to.equal('url-a')
+  })
+
   it('does not write back a pass that a refresh overtook', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)

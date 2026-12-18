@@ -82,24 +82,32 @@ export function createIconProbeCache(cacheDir: string): IconProbeCache {
   // what the previous one wrote, so two passes finishing together both
   // keep their results.
   let saving: Promise<void> = Promise.resolve()
+  // Probe times strictly increase, so two results recorded in the same
+  // millisecond still keep the order they were recorded in.
+  let lastProbedAt = 0
 
+  // A corrupt file reads as empty; any other read error is passed on, so
+  // a save does not replace entries it could not read.
   async function load(): Promise<ProbeFile> {
     try {
       return (await readJsonFile<ProbeFile>(file)) ?? {}
     } catch (err) {
-      debug.enabled && debug('iconUrls cache load failed: %O', err)
-      return {}
+      if (err instanceof SyntaxError) {
+        debug.enabled && debug('iconUrls cache unreadable: %O', err)
+        return {}
+      }
+      throw err
     }
   }
 
   async function merge(changes: ProbeFile, readIn: number) {
-    const current = await load()
-    if (readIn !== generation) return
     try {
+      const current = await load()
+      if (readIn !== generation) return
       // Saves can land out of the order the probes ran; the later probe wins.
       for (const [k, entry] of Object.entries(changes)) {
         const stored = current[k]
-        if (!stored || stored.probedAt <= entry.probedAt) current[k] = entry
+        if (!stored || stored.probedAt < entry.probedAt) current[k] = entry
       }
       await writeFileAtomic(file, JSON.stringify(current))
     } catch (err) {
@@ -110,7 +118,13 @@ export function createIconProbeCache(cacheDir: string): IconProbeCache {
   return {
     async read() {
       const readIn = generation
-      const entries = await load()
+      let entries: ProbeFile
+      try {
+        entries = await load()
+      } catch (err) {
+        debug.enabled && debug('iconUrls cache load failed: %O', err)
+        entries = {}
+      }
       let changes: ProbeFile = {}
       return {
         get(pkg, version, declaredPath) {
@@ -122,7 +136,8 @@ export function createIconProbeCache(cacheDir: string): IconProbeCache {
         },
         set(pkg, version, declaredPath, resolved) {
           const k = key(pkg, version, declaredPath)
-          entries[k] = changes[k] = { resolved, probedAt: Date.now() }
+          lastProbedAt = Math.max(Date.now(), lastProbedAt + 1)
+          entries[k] = changes[k] = { resolved, probedAt: lastProbedAt }
         },
         save() {
           if (Object.keys(changes).length === 0) return Promise.resolve()
