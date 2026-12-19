@@ -553,6 +553,7 @@ export default function (app: ServerAPI): Plugin {
       ticksSinceVariation = VARIATION_EVERY_TICKS
       startedAt = Date.now()
       autopilotChangedAt = Date.now()
+      stalledPoint = ''
       gustedAt = Date.now()
       app.registerDeltaInputHandler(letTheWindGust)
       depthGrid = loadDepthGrid(app.getDataDirPath())

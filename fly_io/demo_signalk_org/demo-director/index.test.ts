@@ -291,6 +291,24 @@ describe('demo director', () => {
       assert.deepEqual(activated, [])
     })
 
+    it('starts the wait again after a restart', async () => {
+      const { app, activated } = fakeApp(
+        { pointIndex: 2, pointTotal: 5, reverse: false },
+        FAR_FROM_FINAL,
+        ON_ROUTE
+      )
+      await runFor(app, STALL - TICK)
+      plugin?.stop()
+      await plugin?.start({}, () => {})
+      for (let t = 0; t < 2 * TICK; t += TICK) {
+        mock.timers.tick(TICK)
+        for (let i = 0; i < 3; i++) {
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+      }
+      assert.deepEqual(activated, [])
+    })
+
     it('leaves the route alone without an arrival', async () => {
       const { app, activated } = fakeApp(
         { pointIndex: 2, pointTotal: 5, reverse: false },
