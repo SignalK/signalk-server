@@ -46,9 +46,10 @@ jobs:
           fi
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # The demo config on the default branch, also for a release cut from a
+        # maintenance branch, which carries an older demo folder; a manual run
+        # takes the branch it runs on.
         with:
-          # the release's own demo config; a manual run takes the branch it runs on
-          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
           persist-credentials: false
       - name: Setup flyctl
         uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
