@@ -12,6 +12,7 @@ import fs from 'fs'
 import path from 'path'
 import { createDebug } from '../debug'
 import { fetchFromCdn, isAbsoluteUrl, resolveScreenshotUrl } from './cdn'
+import { readJsonFile, writeFileAtomic } from './fs-async'
 
 const debug = createDebug('signalk-server:appstore:icon-probe')
 
@@ -40,7 +41,11 @@ interface ProbedEntry {
   probedAt: number
 }
 
-export interface IconProbeCache {
+/**
+ * The probe results on disk at one moment, for one request or probe pass.
+ * Not kept beyond it: the file stays the only record.
+ */
+export interface IconProbeSnapshot {
   get(
     pkg: string,
     version: string,
@@ -52,118 +57,110 @@ export interface IconProbeCache {
     declaredPath: string,
     resolved: string | null
   ): void
-  flush(): void
-  invalidate(): void
+  /** Write what set() recorded, unless a refresh came in since the read. */
+  save(): Promise<void>
 }
 
-// A probe pass resolves many icons in quick succession, and serializing
-// the whole memo on every result costs O(entries) per probe. Coalesce
-// writes onto a timer so a pass produces one write instead of one per
-// icon; flush() forces the pending write out for callers that need the
-// file on disk immediately.
-const PERSIST_DEBOUNCE_MS = 1_000
+export interface IconProbeCache {
+  read(): Promise<IconProbeSnapshot>
+  invalidate(): Promise<void>
+}
+
+type ProbeFile = Record<string, ProbedEntry>
+
+function key(pkg: string, version: string, declaredPath: string): string {
+  // Scoped packages start with '@' (e.g. '@signalk/foo'), so '@' as a
+  // delimiter is ambiguous. Use NUL, which cannot appear in any
+  // component (npm names, semver, file paths all reject it).
+  return `${pkg}\0${version}\0${declaredPath}`
+}
 
 export function createIconProbeCache(cacheDir: string): IconProbeCache {
   const file = path.join(cacheDir, 'iconUrls.json')
-  let memo: Record<string, ProbedEntry> = {}
-  let loaded = false
-  let persistTimer: ReturnType<typeof setTimeout> | undefined
+  let generation = 0
+  // Saves and invalidations run one after another; each save merges into
+  // what the previous one wrote, so two passes finishing together both
+  // keep their results.
+  let saving: Promise<void> = Promise.resolve()
+  // Probe times strictly increase, so two results recorded in the same
+  // millisecond still keep the order they were recorded in.
+  let lastProbedAt = 0
 
-  function load() {
-    if (loaded) return
-    loaded = true
+  // A corrupt file reads as empty; any other read error is passed on, so
+  // a save does not replace entries it could not read.
+  async function load(): Promise<ProbeFile> {
     try {
-      if (fs.existsSync(file)) {
-        memo = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<
-          string,
-          ProbedEntry
-        >
+      return (await readJsonFile<ProbeFile>(file)) ?? {}
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        debug.enabled && debug('iconUrls cache unreadable: %O', err)
+        return {}
       }
-    } catch (err) {
-      debug.enabled && debug('iconUrls cache load failed: %O', err)
-      memo = {}
+      throw err
     }
   }
 
-  function schedulePersist() {
-    if (persistTimer) return
-    persistTimer = setTimeout(() => {
-      persistTimer = undefined
-      persist()
-    }, PERSIST_DEBOUNCE_MS)
-    // Never hold the event loop open just to flush an icon-URL cache.
-    persistTimer.unref?.()
-  }
-
-  function persist() {
+  async function merge(changes: ProbeFile, readIn: number) {
     try {
-      fs.mkdirSync(cacheDir, { recursive: true })
-    } catch (err) {
-      debug.enabled && debug('iconUrls cache mkdir failed: %O', err)
-      return
-    }
-    // Write to a sibling tempfile then rename so a crash mid-write
-    // can't leave a half-serialized JSON blob that the next load()
-    // throws on. rename within the same directory is atomic on POSIX
-    // and best-effort atomic on Windows.
-    const tmp = `${file}.${process.pid}.tmp`
-    try {
-      fs.writeFileSync(tmp, JSON.stringify(memo), 'utf8')
-      fs.renameSync(tmp, file)
+      const current = await load()
+      if (readIn !== generation) return
+      // Saves can land out of the order the probes ran; the later probe wins.
+      for (const [k, entry] of Object.entries(changes)) {
+        const stored = current[k]
+        if (!stored || stored.probedAt < entry.probedAt) current[k] = entry
+      }
+      await writeFileAtomic(file, JSON.stringify(current))
     } catch (err) {
       debug.enabled && debug('iconUrls cache write failed: %O', err)
-      try {
-        fs.rmSync(tmp, { force: true })
-      } catch {
-        /* leave the partial tmpfile alone */
-      }
     }
-  }
-
-  function key(pkg: string, version: string, declaredPath: string): string {
-    // Scoped packages start with '@' (e.g. '@signalk/foo'), so '@' as a
-    // delimiter is ambiguous. Use NUL, which cannot appear in any
-    // component (npm names, semver, file paths all reject it).
-    return `${pkg}\0${version}\0${declaredPath}`
   }
 
   return {
-    get(pkg, version, declaredPath) {
-      load()
-      const entry = memo[key(pkg, version, declaredPath)]
-      if (!entry) return undefined
-      const ttl = entry.resolved === null ? CACHE_NEG_TTL_MS : CACHE_TTL_MS
-      if (Date.now() - entry.probedAt > ttl) return undefined
-      return entry.resolved
-    },
-    set(pkg, version, declaredPath, resolved) {
-      load()
-      memo[key(pkg, version, declaredPath)] = {
-        resolved,
-        probedAt: Date.now()
+    async read() {
+      const readIn = generation
+      let entries: ProbeFile
+      try {
+        entries = await load()
+      } catch (err) {
+        debug.enabled && debug('iconUrls cache load failed: %O', err)
+        entries = {}
       }
-      schedulePersist()
-    },
-    flush() {
-      if (!persistTimer) return
-      clearTimeout(persistTimer)
-      persistTimer = undefined
-      persist()
+      let changes: ProbeFile = {}
+      return {
+        get(pkg, version, declaredPath) {
+          const entry = entries[key(pkg, version, declaredPath)]
+          if (!entry) return undefined
+          const ttl = entry.resolved === null ? CACHE_NEG_TTL_MS : CACHE_TTL_MS
+          if (Date.now() - entry.probedAt > ttl) return undefined
+          return entry.resolved
+        },
+        set(pkg, version, declaredPath, resolved) {
+          const k = key(pkg, version, declaredPath)
+          lastProbedAt = Math.max(Date.now(), lastProbedAt + 1)
+          entries[k] = changes[k] = { resolved, probedAt: lastProbedAt }
+        },
+        save() {
+          if (Object.keys(changes).length === 0) return Promise.resolve()
+          // Each save writes only what was set since the last one, so a
+          // shared snapshot never replays an older result over a newer one.
+          const pending = changes
+          changes = {}
+          saving = saving.then(() => merge(pending, readIn))
+          return saving
+        }
+      }
     },
     invalidate() {
-      // Drop any pending write first, or it would rewrite the entries
-      // this call is removing.
-      if (persistTimer) {
-        clearTimeout(persistTimer)
-        persistTimer = undefined
-      }
-      memo = {}
-      loaded = true
-      try {
-        if (fs.existsSync(file)) fs.unlinkSync(file)
-      } catch (err) {
-        debug.enabled && debug('iconUrls cache invalidate failed: %O', err)
-      }
+      generation++
+      // Behind the saves already running, so none of them lands after it.
+      saving = saving.then(async () => {
+        try {
+          await fs.promises.rm(file, { force: true })
+        } catch (err) {
+          debug.enabled && debug('iconUrls cache invalidate failed: %O', err)
+        }
+      })
+      return saving
     }
   }
 }
@@ -222,7 +219,7 @@ export async function probeIconUrl(
   pkg: string,
   version: string,
   declaredPath: string,
-  cache: IconProbeCache
+  cache: IconProbeSnapshot
 ): Promise<string | null> {
   if (isAbsoluteUrl(declaredPath)) return null
 

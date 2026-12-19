@@ -19,24 +19,24 @@ import path from 'path'
  * installed modules. Any other version, or no README.md, yields undefined
  * so the caller falls back to the CDN for the version it is showing.
  */
-export function readInstalledReadme(
+export async function readInstalledReadme(
   moduleDirs: string[],
   name: string,
   version: string
-): string | undefined {
+): Promise<string | undefined> {
   for (const dir of moduleDirs) {
     const pkgDir = path.join(dir, name)
     let installedVersion: unknown
     try {
       installedVersion = JSON.parse(
-        fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')
+        await fs.promises.readFile(path.join(pkgDir, 'package.json'), 'utf8')
       ).version
     } catch {
       continue
     }
     if (installedVersion !== version) return undefined
     try {
-      return fs.readFileSync(path.join(pkgDir, 'README.md'), 'utf8')
+      return await fs.promises.readFile(path.join(pkgDir, 'README.md'), 'utf8')
     } catch {
       return undefined
     }

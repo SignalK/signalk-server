@@ -94,7 +94,8 @@ const {
   isWasmPackage,
   installedModuleKeywords,
   NODE_PLUGIN_KEYWORD,
-  withPublishedVersions
+  withPublishedVersions,
+  yieldToEventLoop
 } = require('../appstore')
 
 const bundledAdminUIs = ['@signalk/server-admin-ui']
@@ -112,13 +113,24 @@ const npmServerInstallLocations = [
 // (slightly heavier, but still fine at modest concurrency) and only runs
 // for plugins whose npm-search entry was missing signalk.* — typically
 // dozens at a time, not the full list.
-const ICON_PROBE_CONCURRENCY = 6
-const METADATA_HYDRATE_CONCURRENCY = 8
+// Each worker reads cache files too, so together they stay within
+// libuv's default pool of four threads.
+const ICON_PROBE_CONCURRENCY = 4
+const METADATA_HYDRATE_CONCURRENCY = 4
+const INSTALLED_DETAIL_REFRESH_CONCURRENCY = 2
+// Entries assembled between two yields to the event loop in the store list.
+const ENTRIES_PER_YIELD = 100
 
 module.exports = function (app) {
+  let appStoreEventsBuilt = 0
+  let appStoreEventSent = 0
   let moduleInstalling
   const modulesInstalledSinceStartup = {}
   const moduleInstallQueue = []
+  // Counts changes to the install state. The offline copy is written only
+  // from a list assembled with no operation running and none since, so it
+  // never shows one that has finished.
+  let installStateVersion = 0
   const cache = createCache(app.config.configPath)
   const registry = createRegistryClient({
     cacheDir: `${app.config.configPath}/appstore-cache`
@@ -135,15 +147,23 @@ module.exports = function (app) {
   const rawMetrics = createRawMetricsClient(
     `${app.config.configPath}/appstore-cache`
   )
-  const iconUrlLookup = (pkg, version, declaredPath) =>
-    iconProbe.get(pkg, version, declaredPath)
-  // npm's search API does not surface the signalk.* key from package.json,
-  // so plugins discovered via findModulesWithKeyword never have appIcon /
-  // screenshots / displayName on the ModuleInfo object. For INSTALLED
-  // plugins the real package.json is available locally — overlay it when
-  // enriching so installed plugins get their declared signalk.* data even
-  // though npm search omits it.
-  const installedMetadataCache = new Map()
+
+  // What one request or background pass reads from the icon caches, read
+  // once and dropped with it: the files on disk stay the only record.
+  // installedMeta holds the installed package.json files the pass has read.
+  async function readAssetSnapshot() {
+    const [icons, probes] = await Promise.all([
+      iconBytes.snapshot(),
+      iconProbe.read()
+    ])
+    return {
+      icons,
+      probes,
+      installedMeta: new Map(),
+      iconUrlLookup: (pkg, version, declaredPath) =>
+        probes.get(pkg, version, declaredPath)
+    }
+  }
 
   return {
     start: function () {
@@ -179,6 +199,7 @@ module.exports = function (app) {
                 res.json('No such webapp or plugin available:' + name)
               } else {
                 if (moduleInstalling) {
+                  installStateVersion++
                   moduleInstallQueue.push({ name: name, version: version })
                   sendAppStoreChangedEvent()
                 } else {
@@ -219,6 +240,7 @@ module.exports = function (app) {
               } else {
                 const deleteData = req.body && req.body.deleteData === true
                 if (moduleInstalling) {
+                  installStateVersion++
                   moduleInstallQueue.push({
                     name: name,
                     isRemove: true,
@@ -294,57 +316,82 @@ module.exports = function (app) {
         }
       )
 
-      app.get(`${SERVERROUTESPREFIX}/appstore/available/`, (req, res) => {
+      app.get(`${SERVERROUTESPREFIX}/appstore/available/`, async (req, res) => {
         const installedNames = getInstalledPackageNames()
+        // A refresh from here on retires the list this request builds.
+        const listedIn = iconProbeGeneration
+        const installsAt = installStateVersion
+        const installsIdle =
+          !moduleInstalling && moduleInstallQueue.length === 0
         let storeAvailable = true
 
-        Promise.all([
-          findPluginsAndWebapps().catch((err) => {
-            console.error(`findPluginsAndWebapps failed: ${err.message}`)
-            debug.enabled && debug(err.stack)
-            storeAvailable = false
-            return [
-              getInstalledAsPackageEntries(NODE_PLUGIN_KEYWORD),
-              getInstalledAsPackageEntries('signalk-webapp')
-            ]
-          }),
-          getLatestServerVersion(app.config.version).catch(() => '0.0.0'),
-          fetchDistTagsForPackages(installedNames).catch(() => ({})),
-          registry.getIndex().catch(() => undefined)
-        ])
-          .then(
-            ([[plugins, webapps], serverVersion, distTagsMap, regIndex]) => {
-              const result = getAllModuleInfo(
-                withPublishedVersions(plugins, distTagsMap),
-                withPublishedVersions(webapps, distTagsMap),
-                serverVersion,
-                distTagsMap,
-                regIndex
-              )
-              result.storeAvailable = storeAvailable
-              if (!storeAvailable) {
-                result.available = []
-                result.updates = []
-              }
-              return { result, plugins, webapps }
-            }
+        try {
+          const [
+            [plugins, webapps],
+            serverVersion,
+            distTagsMap,
+            regIndex,
+            assets
+          ] = await Promise.all([
+            findPluginsAndWebapps().catch((err) => {
+              console.error(`findPluginsAndWebapps failed: ${err.message}`)
+              debug.enabled && debug(err.stack)
+              storeAvailable = false
+              return [
+                getInstalledAsPackageEntries(NODE_PLUGIN_KEYWORD),
+                getInstalledAsPackageEntries('signalk-webapp')
+              ]
+            }),
+            getLatestServerVersion(app.config.version).catch(() => '0.0.0'),
+            fetchDistTagsForPackages(installedNames).catch(() => ({})),
+            registry.getIndex().catch(() => undefined),
+            readAssetSnapshot()
+          ])
+          const published = [
+            withPublishedVersions(plugins, distTagsMap),
+            withPublishedVersions(webapps, distTagsMap)
+          ]
+          const result = await getAllModuleInfo(
+            ...published,
+            serverVersion,
+            distTagsMap,
+            regIndex,
+            assets
           )
-          .then(({ result, plugins, webapps }) => {
-            try {
+          result.storeAvailable = storeAvailable
+          if (!storeAvailable) {
+            result.available = []
+            result.updates = []
+          }
+          res.json(seesInstalled(req) ? result : catalogOnly(result))
+          // Serializing the list for the offline copy takes a while on a
+          // Raspberry Pi, so it waits until the answer is on its way.
+          setImmediate(() => {
+            // A refresh since this answer has retired the list it carries.
+            // An installed-only list would replace the last full catalogue
+            // that offline answers fall back to.
+            if (
+              storeAvailable &&
+              installsIdle &&
+              listedIn === iconProbeGeneration &&
+              installsAt === installStateVersion
+            ) {
               cache.writeList(result)
-            } catch (err) {
-              debug.enabled && debug('writeList failed: %O', err)
             }
-            scheduleInstalledDetailRefresh()
-            scheduleIconProbe(plugins, webapps)
-            res.json(seesInstalled(req) ? result : catalogOnly(result))
           })
-          .catch((error) => {
-            console.log(error.message)
-            debug.enabled && debug(error.stack)
-            const offline = buildOfflineResponse(app, cache)
-            res.json(seesInstalled(req) ? offline : catalogOnly(offline))
-          })
+          // Lists that fell back to the installed modules miss what npm
+          // offers; the warmup then looks again.
+          scheduleInstalledDetailRefresh(
+            storeAvailable ? published : undefined,
+            listedIn
+          )
+          scheduleIconProbe(published, listedIn)
+        } catch (error) {
+          console.log(error.message)
+          debug.enabled && debug(error.stack)
+          const offline = await buildOfflineResponse(app, cache)
+          res.json(seesInstalled(req) ? offline : catalogOnly(offline))
+        }
       })
 
       app.get(
@@ -381,7 +428,7 @@ module.exports = function (app) {
             const cached =
               publicOnly && (getPlugin(name) || getWebApp(name))
                 ? undefined
-                : readDetailFromCache(cache, name)
+                : await readDetailFromCache(cache, name)
             if (cached) {
               const offline = {
                 ...cached,
@@ -408,12 +455,12 @@ module.exports = function (app) {
           `${SERVERROUTESPREFIX}/appstore/icon/:name`,
           `${SERVERROUTESPREFIX}/appstore/icon/:org/:name`
         ],
-        (req, res) => {
+        async (req, res) => {
           let name = req.params.name
           if (req.params.org) {
             name = req.params.org + '/' + name
           }
-          const stored = iconBytes.read(name)
+          const stored = await iconBytes.read(name)
           if (!stored) {
             res.status(404).json({ error: 'Icon not cached', name })
             return
@@ -425,22 +472,23 @@ module.exports = function (app) {
         }
       )
 
-      app.post(`${SERVERROUTESPREFIX}/appstore/refresh`, (req, res) => {
-        cache.invalidateList()
-        cache.invalidateAllPluginDetail()
-        registry.invalidate()
-        iconProbe.invalidate()
-        iconBytes.invalidate()
-        npmMetadata.invalidate()
-        rawMetrics.invalidate()
-        installedMetadataCache.clear()
+      app.post(`${SERVERROUTESPREFIX}/appstore/refresh`, async (req, res) => {
+        iconProbeGeneration++
+        await Promise.all([
+          cache.invalidateList(),
+          cache.invalidateAllPluginDetail(),
+          registry.invalidate(),
+          iconProbe.invalidate(),
+          iconBytes.invalidate(),
+          npmMetadata.invalidate(),
+          rawMetrics.invalidate()
+        ])
         // A manual refresh should bypass the warmup cooldown, otherwise
         // the next /appstore/available will skip the installed-detail
         // warmup and the user sees stale icons immediately after asking
         // the server to refresh.
         installedDetailRefreshLastRunAt = 0
         iconProbeLastRunAt = 0
-        iconProbeGeneration++
         res.json({ ok: true })
       })
 
@@ -481,7 +529,7 @@ module.exports = function (app) {
                 ? detail.requires
                     .map((d) => (typeof d === 'string' ? d : d.name))
                     .filter(Boolean)
-                : enrichEntry(match.package, { iconUrlLookup }).requires) || []
+                : enrichEntry(match.package).requires) || []
             const toInstall = []
             for (const dep of required) {
               if (!getPlugin(dep) && !getWebApp(dep)) {
@@ -495,6 +543,7 @@ module.exports = function (app) {
                   ? version
                   : resolveLatestVersion(pkgName, plugins, webapps)
               if (moduleInstalling) {
+                installStateVersion++
                 moduleInstallQueue.push({
                   name: pkgName,
                   version: pkgVersion
@@ -516,25 +565,30 @@ module.exports = function (app) {
     stop: () => undefined
   }
 
-  async function loadPluginDetail(name) {
-    const [plugins, webapps] = await findPluginsAndWebapps()
+  // lists: the [plugins, webapps] a background pass already found,
+  // passGeneration the refresh generation they were found in, and pass the
+  // cache snapshot and registry entries the pass read once for all loads.
+  async function loadPluginDetail(
+    name,
+    lists,
+    passGeneration = iconProbeGeneration,
+    pass
+  ) {
+    // A refresh since the pass found its lists made them stale.
+    if (passGeneration !== iconProbeGeneration) return null
+    // An install or removal finishing during the build changes what it
+    // read about the installed copy, and evicts the cached detail.
+    const installsAt = installStateVersion
+    const [plugins, webapps] = lists ?? (await findPluginsAndWebapps())
     const match =
       plugins.find((p) => p.package.name === name) ||
       webapps.find((w) => w.package.name === name)
     if (!match) {
-      const cached = readDetailFromCache(cache, name)
+      const cached = await readDetailFromCache(cache, name)
       return cached || null
     }
     const pkg = match.package
     const isInstalled = !!getPlugin(name) || !!getWebApp(name)
-    // Serve a cached detail when it was built for the version npm is
-    // currently offering. Rebuilding costs a readme, changelog, metrics
-    // and icon-probe round trip, and the background refresh calls this
-    // once per installed plugin. The version check is what keeps the
-    // short-circuit honest: cache.readPluginDetail() treats an installed
-    // plugin's entry as fresh indefinitely, so without it a newly
-    // published release would never reach the detail page.
-    const cachedDetail = readDetailFromCache(cache, name)
     // Always try the npm registry first — it has the signalk.* key for
     // the LATEST available version, which is what the detail page
     // represents (header version, Update button target, changelog entries).
@@ -548,6 +602,17 @@ module.exports = function (app) {
     } catch (err) {
       debug.enabled && debug('npm metadata fetch for %s failed: %O', name, err)
     }
+    // Serve a cached detail when it was built for the version npm is
+    // currently offering. Rebuilding costs a readme, changelog, metrics
+    // and icon-probe round trip, and the background refresh calls this
+    // once per installed plugin. The version check is what keeps the
+    // short-circuit honest: cache.readPluginDetail() treats an installed
+    // plugin's entry as fresh indefinitely, so without it a newly
+    // published release would never reach the detail page.
+    // Read after the metadata: a refresh while it was fetched would
+    // otherwise leave a detail it removed to be served. A refresh since
+    // the lists were found makes this pass stale; it then writes nothing.
+    const cachedDetail = await readDetailFromCache(cache, name)
     // The detail page shows the deprecation notice of the version it
     // offers, which can differ from the installed one the list entry
     // carries.
@@ -567,20 +632,23 @@ module.exports = function (app) {
       !(
         isInstalled &&
         !cachedDetail.readme &&
-        installedReadmeFor(pkg)?.trim()
+        (await installedReadmeFor(pkg))?.trim()
       ) &&
       (npmNotice === undefined ||
-        (cachedDetail.deprecationMessage ?? '') === npmNotice)
+        (cachedDetail.deprecationMessage ?? '') === npmNotice) &&
+      // Checked last: the README read above can span an install's end.
+      installsAt === installStateVersion
     ) {
       return cachedDetail
     }
+    const assets = pass?.assets ?? (await readAssetSnapshot())
     let pkgForEnrichment = registryMeta
       ? { ...pkg, deprecated: registryMeta.deprecated }
       : pkg
     if (registryMeta && registryMeta.signalk) {
       pkgForEnrichment = { ...pkgForEnrichment, signalk: registryMeta.signalk }
     } else if (isInstalled) {
-      const installedMeta = getInstalledPackageMetadata(name)
+      const installedMeta = await getInstalledPackageMetadata(name, assets)
       if (installedMeta && installedMeta.signalk) {
         pkgForEnrichment = {
           ...pkgForEnrichment,
@@ -598,8 +666,8 @@ module.exports = function (app) {
           // Actively probe declared asset paths on the CDN so plugins that
           // publish paths relative to their webapp root (e.g.
           // @signalk/charts-plugin's "./logo.svg" that lives at /public/logo.svg
-          // in the tarball) get a working URL in the enriched payload. Cached
-          // results are consumed by enrichEntry via iconUrlLookup.
+          // in the tarball) get a working URL in the enriched payload. The
+          // results reach enrichEntry through the snapshot's iconUrlLookup.
           const signalk = registryMeta.signalk
           const toProbe = []
           if (typeof signalk.appIcon === 'string' && signalk.appIcon.trim()) {
@@ -620,15 +688,19 @@ module.exports = function (app) {
                     pkg.name,
                     pkg.version,
                     t.declaredPath,
-                    iconProbe
+                    assets.probes
                   )
                   if (resolved && t.kind === 'icon') {
                     // Icons are cached per version, so check the version and
                     // not just presence — otherwise a plugin that changes its
                     // icon keeps serving the one cached for an older release.
-                    const stored = iconBytes.read(pkg.name)
-                    if (!stored || stored.version !== pkg.version) {
-                      await iconBytes.download(pkg.name, pkg.version, resolved)
+                    if (assets.icons.version(pkg.name) !== pkg.version) {
+                      const stored = await iconBytes.download(
+                        pkg.name,
+                        pkg.version,
+                        resolved
+                      )
+                      if (stored) assets.icons.record(pkg.name, pkg.version)
                     }
                   }
                 } catch (err) {
@@ -642,6 +714,7 @@ module.exports = function (app) {
                 }
               })
             )
+            await assets.probes.save()
           }
         }
       } catch (err) {
@@ -651,16 +724,23 @@ module.exports = function (app) {
     }
     const ext = enrichEntry(pkgForEnrichment, {
       includeIndicators: true,
-      iconUrlLookup
+      iconUrlLookup: assets.iconUrlLookup
     })
-    const resolver = buildDependencyResolver(plugins, webapps)
+    const resolver = buildDependencyResolver(plugins, webapps, assets)
+    const npmReadme =
+      pkg.readme || (isInstalled ? await installedReadmeFor(pkg) : undefined)
     const [built, regIndexEntry, metricsSample] = await Promise.all([
       buildPluginDetail(
         {
           name: pkg.name,
           version: pkg.version,
           displayName: ext.displayName,
-          appIcon: appIconUrlFor(pkg.name, ext.appIcon, pkg.version),
+          appIcon: appIconUrlFor(
+            pkg.name,
+            ext.appIcon,
+            pkg.version,
+            assets.icons
+          ),
           screenshots: ext.screenshots || [],
           official: ext.official,
           deprecated: ext.deprecated,
@@ -673,8 +753,7 @@ module.exports = function (app) {
           isWasm: isWasmPackage(pkg.keywords),
           isWebapp: (pkg.keywords || []).some((v) => v === 'signalk-webapp'),
           keywords: pkg.keywords || [],
-          npmReadme:
-            pkg.readme || (isInstalled ? installedReadmeFor(pkg) : undefined),
+          npmReadme,
           githubUrl: ext.githubUrl,
           lastReleaseDate: pkg.date,
           requires: ext.requires,
@@ -682,7 +761,9 @@ module.exports = function (app) {
         },
         resolver
       ),
-      registry.getIndexEntry(name).catch(() => undefined),
+      pass
+        ? pass.registryEntries.get(name)
+        : registry.getIndexEntry(name).catch(() => undefined),
       rawMetrics.get(pkg.name, ext.githubUrl).catch(() => undefined)
     ])
     const { detail, cacheable } = built
@@ -759,10 +840,10 @@ module.exports = function (app) {
       // displayed version. For icons specifically we can be more
       // permissive — the appIcon path rarely changes between versions
       // and the installed copy on disk is what the server serves today.
-      const installedMeta = getInstalledPackageMetadata(name)
+      const installedMeta = await getInstalledPackageMetadata(name, assets)
       const localIcons =
-        buildLocalAssetUrls(pkg.name, installedMeta) ||
-        buildLocalAssetUrls(pkg.name, pkgForEnrichment)
+        (await buildLocalAssetUrls(pkg.name, installedMeta)) ||
+        (await buildLocalAssetUrls(pkg.name, pkgForEnrichment))
       if (localIcons?.appIcon) detail.installedIconUrl = localIcons.appIcon
       const installedVersion =
         getPlugin(name)?.version || getWebApp(name)?.version
@@ -774,7 +855,18 @@ module.exports = function (app) {
         detail.installedScreenshotUrls = localIcons.screenshots
       }
     }
-    if (cacheable) cache.writePluginDetail(detail, isInstalled)
+    if (
+      cacheable &&
+      passGeneration === iconProbeGeneration &&
+      installsAt === installStateVersion
+    ) {
+      await cache.writePluginDetail(detail, isInstalled)
+    }
+    if (installsAt !== installStateVersion) {
+      // The local copy these links point at may be gone; the CDN ones stay.
+      delete detail.installedIconUrl
+      delete detail.installedScreenshotUrls
+    }
     return detail
   }
 
@@ -786,14 +878,26 @@ module.exports = function (app) {
     )
   }
 
-  function getInstalledPackageMetadata(name) {
-    if (installedMetadataCache.has(name)) {
-      return installedMetadataCache.get(name)
+  // npm's search API does not surface the signalk.* key from package.json,
+  // so plugins discovered via findModulesWithKeyword never have appIcon /
+  // screenshots / displayName on the ModuleInfo object. For INSTALLED
+  // plugins the real package.json is available locally — overlay it when
+  // enriching so installed plugins get their declared signalk.* data even
+  // though npm search omits it. Each pass reads a package.json at most
+  // once, through assets.installedMeta.
+  function getInstalledPackageMetadata(name, assets) {
+    let read = assets.installedMeta.get(name)
+    if (!read) {
+      read = readInstalledPackageMetadata(name)
+      assets.installedMeta.set(name, read)
     }
+    return read
+  }
+
+  async function readInstalledPackageMetadata(name) {
     const webapp = getWebApp(name)
     // app.webapps[i] is already the full package.json metadata
     if (webapp && typeof webapp === 'object' && webapp.signalk) {
-      installedMetadataCache.set(name, webapp)
       return webapp
     }
     const plugin = getPlugin(name)
@@ -804,23 +908,17 @@ module.exports = function (app) {
         // require() caches by absolute path indefinitely — after a
         // plugin install/update, a subsequent require() for the same
         // path returns the pre-update package.json until the process
-        // restarts, even after we clear installedMetadataCache.
+        // restarts.
         const pkgPath = `${plugin.packageLocation}/${name}/package.json`
-        const metadata = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
-        installedMetadataCache.set(name, metadata)
-        return metadata
+        return JSON.parse(await fs.promises.readFile(pkgPath, 'utf8'))
       } catch (err) {
         debug.enabled &&
           debug('failed to read installed package.json for %s: %O', name, err)
       }
     }
     if (webapp && typeof webapp === 'object') {
-      installedMetadataCache.set(name, webapp)
       return webapp
     }
-    // Don't cache the negative result. If we did, an install/update
-    // happening later in the same per-request lifetime wouldn't be
-    // visible until the next /appstore/refresh.
     return undefined
   }
 
@@ -833,9 +931,9 @@ module.exports = function (app) {
   // goes in the query string: without it a browser holds the old icon for up
   // to an hour after the bytes are replaced. Bytes cached for some other
   // version fall through to the CDN rather than render the wrong icon.
-  function appIconUrlFor(pkgName, cdnUrl, version) {
+  function appIconUrlFor(pkgName, cdnUrl, version, icons) {
     if (!pkgName) return cdnUrl
-    if (iconBytes.read(pkgName)?.version === version) {
+    if (icons.version(pkgName) === version) {
       return `${SERVERROUTESPREFIX}/appstore/icon/${pkgName}?v=${version}`
     }
     return cdnUrl
@@ -856,7 +954,7 @@ module.exports = function (app) {
     return match ? match.package.version : undefined
   }
 
-  function buildDependencyResolver(plugins, webapps) {
+  function buildDependencyResolver(plugins, webapps, assets) {
     const byName = new Map()
     for (const p of plugins) byName.set(p.package.name, p.package)
     for (const w of webapps) byName.set(w.package.name, w.package)
@@ -866,26 +964,25 @@ module.exports = function (app) {
       if (!pkg) {
         return { installed }
       }
-      const ext = enrichEntry(pkg, { iconUrlLookup })
+      const ext = enrichEntry(pkg, { iconUrlLookup: assets.iconUrlLookup })
       return {
         displayName: ext.displayName,
-        appIcon: appIconUrlFor(name, ext.appIcon, pkg.version),
+        appIcon: appIconUrlFor(name, ext.appIcon, pkg.version, assets.icons),
         installed
       }
     }
   }
 
-  // Each loadPluginDetail() rebuilds the full plugin/webapp module list
-  // before fetching readme/changelog/metrics, so calling it once per
-  // installed plugin per /appstore/available hit is expensive: with N
-  // installed plugins and overlapping list requests, this fans out to
-  // O(N) discovery passes plus their downstream I/O. Guard with an
-  // in-flight flag so concurrent triggers collapse, and a per-pass
-  // cooldown so a list endpoint that fires every few seconds doesn't
-  // re-issue a fresh refresh on each call. State lives at module scope
+  // Each loadPluginDetail() fetches readme/changelog/metrics, so calling
+  // it once per installed plugin per /appstore/available hit is
+  // expensive. Guard with an in-flight flag so concurrent triggers
+  // collapse, and a per-pass cooldown so a list endpoint that fires every
+  // few seconds doesn't re-issue a fresh refresh on each call. State lives at module scope
   // (see top of file) because this closure already returned the public
   // API by the time scheduleInstalledDetailRefresh is reachable.
-  function scheduleInstalledDetailRefresh() {
+  // lists: the [plugins, webapps] the store list found, if complete.
+  // listedIn: the refresh generation the lists were found in.
+  function scheduleInstalledDetailRefresh(lists, listedIn) {
     if (installedDetailRefreshInFlight) return
     if (
       Date.now() - installedDetailRefreshLastRunAt <
@@ -896,25 +993,51 @@ module.exports = function (app) {
     const installedNames = getInstalledPackageNames()
     if (installedNames.length === 0) return
     installedDetailRefreshInFlight = true
+    const generation = iconProbeGeneration
     setImmediate(async () => {
+      let ran = false
       try {
-        await Promise.all(
-          installedNames.map((name) =>
-            loadPluginDetail(name).catch(
+        // Lists found before a refresh may offer versions it replaced.
+        const found =
+          lists && listedIn === generation
+            ? lists
+            : await findPluginsAndWebapps()
+        ran = true
+        // One read of the caches and the registry index for the whole pass.
+        const [assets, regIndex] = await Promise.all([
+          readAssetSnapshot(),
+          registry.getIndex().catch(() => undefined)
+        ])
+        const pass = {
+          assets,
+          registryEntries: new Map(
+            (regIndex?.plugins ?? []).map((entry) => [entry.name, entry])
+          )
+        }
+        await runPool(
+          installedNames,
+          INSTALLED_DETAIL_REFRESH_CONCURRENCY,
+          (name) =>
+            loadPluginDetail(name, found, generation, pass).catch(
               (err) =>
                 debug.enabled &&
                 debug('background detail refresh for %s failed: %O', name, err)
             )
-          )
         )
+      } catch (err) {
+        debug.enabled && debug('background detail refresh failed: %O', err)
       } finally {
         installedDetailRefreshInFlight = false
-        installedDetailRefreshLastRunAt = Date.now()
+        // A pass that could not list the modules, or that a refresh
+        // emptied, leaves the cooldown open for the next request.
+        if (ran && generation === iconProbeGeneration) {
+          installedDetailRefreshLastRunAt = Date.now()
+        }
       }
     })
   }
 
-  function collectIconProbeTasks(plugins, webapps) {
+  function collectIconProbeTasks(plugins, webapps, assets) {
     const tasks = []
     const queuedKey = new Set()
     for (const list of [plugins, webapps]) {
@@ -936,7 +1059,7 @@ module.exports = function (app) {
         for (const entry of entries) {
           const key = `${pkg.name}@${pkg.version}@${entry.declaredPath}`
           if (queuedKey.has(key)) continue
-          const probed = iconProbe.get(
+          const probed = assets.probes.get(
             pkg.name,
             pkg.version,
             entry.declaredPath
@@ -948,7 +1071,7 @@ module.exports = function (app) {
           const bytesMissing =
             entry.kind === 'icon' &&
             typeof probed === 'string' &&
-            iconBytes.read(pkg.name)?.version !== pkg.version
+            assets.icons.version(pkg.name) !== pkg.version
           if (probed !== undefined && !bytesMissing) continue
           queuedKey.add(key)
           tasks.push({
@@ -963,41 +1086,45 @@ module.exports = function (app) {
     return tasks
   }
 
-  async function runIconProbeTasks(tasks) {
+  async function runIconProbeTasks(tasks, assets, generation) {
+    await runPool(tasks, ICON_PROBE_CONCURRENCY, async (t) => {
+      // A refresh retired the list these tasks came from.
+      if (generation !== iconProbeGeneration) return
+      try {
+        const resolved = await probeIconUrl(
+          t.name,
+          t.version,
+          t.declaredPath,
+          assets.probes
+        )
+        // Persist the icon bytes locally so the grid renders from the
+        // server's own origin — fast, offline-friendly, and the
+        // plugin-author CDN URL never goes to the user's browser.
+        // Screenshots stay remote (larger + only viewed on detail).
+        if (resolved && t.kind === 'icon') {
+          if (assets.icons.version(t.name) !== t.version) {
+            const stored = await iconBytes.download(t.name, t.version, resolved)
+            if (stored) assets.icons.record(t.name, t.version)
+          }
+        }
+      } catch (err) {
+        debug.enabled && debug('icon probe %s failed: %O', t.name, err)
+      }
+    })
+    await assets.probes.save()
+  }
+
+  async function runPool(items, concurrency, work) {
     let i = 0
     async function worker() {
-      while (true) {
-        const idx = i++
-        if (idx >= tasks.length) return
-        const t = tasks[idx]
-        try {
-          const resolved = await probeIconUrl(
-            t.name,
-            t.version,
-            t.declaredPath,
-            iconProbe
-          )
-          // Persist the icon bytes locally so the grid renders from the
-          // server's own origin — fast, offline-friendly, and the
-          // plugin-author CDN URL never goes to the user's browser.
-          // Screenshots stay remote (larger + only viewed on detail).
-          if (resolved && t.kind === 'icon') {
-            const existing = iconBytes.read(t.name)
-            if (!existing || existing.version !== t.version) {
-              await iconBytes.download(t.name, t.version, resolved)
-            }
-          }
-        } catch (err) {
-          debug.enabled && debug('icon probe %s failed: %O', t.name, err)
-        }
+      while (i < items.length) {
+        await work(items[i++])
+        // Work that settles at once (a fetch failing straight away) would
+        // otherwise run the whole pass without letting timers and I/O in.
+        await yieldToEventLoop()
       }
     }
-    await Promise.all(
-      Array.from({ length: ICON_PROBE_CONCURRENCY }, () => worker())
-    )
-    // The cache coalesces writes on a timer; force the batch out now that
-    // the pass is done rather than leaving it to an unref'd timeout.
-    iconProbe.flush()
+    await Promise.all(Array.from({ length: concurrency }, () => worker()))
   }
 
   // For non-installed plugins whose npm-search entry lacks signalk.* (because
@@ -1019,31 +1146,22 @@ module.exports = function (app) {
     if (queue.length === 0) return
     debug.enabled &&
       debug('hydrating %d non-installed npm metadata records', queue.length)
-    let i = 0
-    async function worker() {
-      while (true) {
-        const idx = i++
-        if (idx >= queue.length) return
-        const mod = queue[idx]
-        const pkg = mod.package
-        try {
-          const meta = await npmMetadata.get(pkg.name, pkg.version)
-          if (
-            meta &&
-            meta.signalk &&
-            typeof meta.signalk === 'object' &&
-            !pkg.signalk
-          ) {
-            pkg.signalk = meta.signalk
-          }
-        } catch (err) {
-          debug.enabled && debug('hydrate %s failed: %O', pkg.name, err)
+    await runPool(queue, METADATA_HYDRATE_CONCURRENCY, async (mod) => {
+      const pkg = mod.package
+      try {
+        const meta = await npmMetadata.get(pkg.name, pkg.version)
+        if (
+          meta &&
+          meta.signalk &&
+          typeof meta.signalk === 'object' &&
+          !pkg.signalk
+        ) {
+          pkg.signalk = meta.signalk
         }
+      } catch (err) {
+        debug.enabled && debug('hydrate %s failed: %O', pkg.name, err)
       }
-    }
-    await Promise.all(
-      Array.from({ length: METADATA_HYDRATE_CONCURRENCY }, () => worker())
-    )
+    })
   }
 
   // Hydration and probing both capture the full plugin/webapp arrays for
@@ -1052,11 +1170,13 @@ module.exports = function (app) {
   // several generations of those arrays alive at once and re-issue probes
   // the previous pass has not yet cached. Guard with the same in-flight
   // flag plus cooldown pairing scheduleInstalledDetailRefresh uses.
-  function scheduleIconProbe(plugins, webapps) {
+  function scheduleIconProbe([plugins, webapps], listedIn) {
+    // Lists found before a refresh carry offers it retired.
+    if (listedIn !== iconProbeGeneration) return
     if (iconProbeInFlight) return
     if (Date.now() - iconProbeLastRunAt < ICON_PROBE_COOLDOWN_MS) return
     iconProbeInFlight = true
-    const generation = iconProbeGeneration
+    const generation = listedIn
     setImmediate(async () => {
       try {
         try {
@@ -1068,10 +1188,11 @@ module.exports = function (app) {
         // pass was built from, so stop before spending the probe I/O;
         // the next request rebuilds from the refreshed list.
         if (generation !== iconProbeGeneration) return
-        const tasks = collectIconProbeTasks(plugins, webapps)
+        const assets = await readAssetSnapshot()
+        const tasks = collectIconProbeTasks(plugins, webapps, assets)
         if (tasks.length === 0) return
         debug.enabled && debug('scheduling %d icon probes', tasks.length)
-        await runIconProbeTasks(tasks).catch(
+        await runIconProbeTasks(tasks, assets, generation).catch(
           (err) => debug.enabled && debug('icon probe run failed: %O', err)
         )
       } finally {
@@ -1247,13 +1368,16 @@ module.exports = function (app) {
     }
   }
 
-  function getAllModuleInfo(
+  async function getAllModuleInfo(
     plugins,
     webapps,
     serverVersion,
     distTagsMap = {},
-    regIndex
+    regIndex,
+    assets
   ) {
+    assets = assets ?? (await readAssetSnapshot())
+    const installs = installStateSnapshot()
     const all = emptyAppStoreInfo()
     const regLookup = new Map()
     if (regIndex?.plugins) {
@@ -1282,13 +1406,13 @@ module.exports = function (app) {
           isWebapp: false
         }
 
-        if (moduleInstallQueue.find((p) => p.name === info.name)) {
+        if (installs.queued.has(info.name)) {
           info.isWaiting = true
           all.installing.push(info)
-        } else if (modulesInstalledSinceStartup[info.name]) {
-          if (moduleInstalling && moduleInstalling.name === info.name) {
+        } else if (installs.operations.has(info.name)) {
+          if (installs.active === info.name) {
             info.isInstalling = true
-          } else if (modulesInstalledSinceStartup[info.name].code !== 0) {
+          } else if (installs.operations.get(info.name).code !== 0) {
             info.installFailed = true
           }
           all.installing.push(info)
@@ -1298,8 +1422,16 @@ module.exports = function (app) {
       all.canUpdateServer = false
     }
 
-    getModulesInfo(plugins, getPlugin, all, distTagsMap, regLookup)
-    getModulesInfo(webapps, getWebApp, all, distTagsMap, regLookup)
+    const listed = {
+      installed: installedByName(),
+      added: new Map(),
+      distTagsMap,
+      regLookup,
+      assets,
+      installs
+    }
+    await getModulesInfo(plugins, listed.installed.plugin, all, listed)
+    await getModulesInfo(webapps, listed.installed.webapp, all, listed)
 
     if (process.env.PLUGINS_WITH_UPDATE_DISABLED) {
       const disabled = process.env.PLUGINS_WITH_UPDATE_DISABLED.split(',')
@@ -1313,8 +1445,60 @@ module.exports = function (app) {
     return all
   }
 
-  function getModulesInfo(modules, existing, result, distTagsMap, regLookup) {
-    modules.forEach((plugin) => {
+  // Assembly yields between entries, so it reads the install state once;
+  // otherwise a hand-off mid-list could show two operations running.
+  function installStateSnapshot() {
+    const queued = new Map()
+    for (const entry of moduleInstallQueue) {
+      if (!queued.has(entry.name)) queued.set(entry.name, { ...entry })
+    }
+    const operations = new Map()
+    for (const [name, operation] of Object.entries(
+      modulesInstalledSinceStartup
+    )) {
+      operations.set(name, {
+        version: operation.version,
+        isRemove: operation.isRemove,
+        code: operation.code
+      })
+    }
+    return { queued, operations, active: moduleInstalling?.name }
+  }
+
+  // getPlugin() and getWebApp() scan every installed module; the store
+  // list asks once per catalogue entry, so it looks them up by name.
+  function installedByName() {
+    const plugins = new Map()
+    for (const plugin of app.plugins || []) {
+      if (!plugins.has(plugin.packageName)) {
+        plugins.set(plugin.packageName, plugin)
+      }
+    }
+    const webapps = new Map()
+    for (const list of [app.webapps, app.addons, app.embeddablewebapps]) {
+      for (const webapp of list || []) {
+        if (!webapps.has(webapp.name)) webapps.set(webapp.name, webapp)
+      }
+    }
+    return {
+      plugin: (name) => plugins.get(name),
+      webapp: (name) => webapps.get(name)
+    }
+  }
+
+  async function getModulesInfo(modules, existing, result, listed) {
+    const { installed, distTagsMap, regLookup, assets } = listed
+    const add = (list, info) => addIfNotDuplicate(list, info, listed.added)
+    let sinceYield = 0
+    for (const plugin of modules) {
+      if (++sinceYield >= ENTRIES_PER_YIELD) {
+        sinceYield = 0
+        await yieldToEventLoop()
+      }
+      await addModuleInfo(plugin)
+    }
+
+    async function addModuleInfo(plugin) {
       const name = plugin.package.name
       const version = plugin.package.version
 
@@ -1327,7 +1511,7 @@ module.exports = function (app) {
       }
 
       const installedLocally =
-        !!getPlugin(name) || !!getWebApp(name) || !!existing(name)
+        !!installed.plugin(name) || !!installed.webapp(name) || !!existing(name)
       // Prefer the latest-version signalk.* (populated on plugin.package by
       // the background npm-metadata hydrator). For installed plugins, fall
       // back to on-disk metadata when hydration hasn't run yet — this keeps
@@ -1339,7 +1523,7 @@ module.exports = function (app) {
       let packageForEnrichment = plugin.package
       let localIcons
       if (installedLocally) {
-        const installedMeta = getInstalledPackageMetadata(name)
+        const installedMeta = await getInstalledPackageMetadata(name, assets)
         if (!plugin.package.signalk && installedMeta && installedMeta.signalk) {
           packageForEnrichment = {
             ...plugin.package,
@@ -1347,10 +1531,12 @@ module.exports = function (app) {
           }
         }
         localIcons =
-          buildLocalAssetUrls(name, installedMeta) ||
-          buildLocalAssetUrls(name, plugin.package)
+          (await buildLocalAssetUrls(name, installedMeta)) ||
+          (await buildLocalAssetUrls(name, plugin.package))
       }
-      const ext = enrichEntry(packageForEnrichment, { iconUrlLookup })
+      const ext = enrichEntry(packageForEnrichment, {
+        iconUrlLookup: assets.iconUrlLookup
+      })
       const pluginInfo = {
         name: name,
         version: version,
@@ -1369,7 +1555,12 @@ module.exports = function (app) {
           (v) => v === 'signalk-embeddable-webapp'
         ),
         displayName: ext.displayName,
-        appIcon: appIconUrlFor(name, ext.appIcon, plugin.package.version),
+        appIcon: appIconUrlFor(
+          name,
+          ext.appIcon,
+          plugin.package.version,
+          assets.icons
+        ),
         installedIconUrl: localIcons?.appIcon,
         screenshots: ext.screenshots,
         // Only advertise installedScreenshotUrls when the installed version
@@ -1377,7 +1568,8 @@ module.exports = function (app) {
         // 404s on screenshots that only exist in the newer tarball.
         installedScreenshotUrls:
           installedLocally &&
-          (getPlugin(name)?.version || getWebApp(name)?.version) === version
+          (installed.plugin(name)?.version ||
+            installed.webapp(name)?.version) === version
             ? localIcons?.screenshots
             : undefined,
         official: ext.official,
@@ -1458,53 +1650,52 @@ module.exports = function (app) {
         pluginInfo.installedVersion = installedModule.version
       }
 
-      const queued = moduleInstallQueue.find((p) => p.name === name)
+      const { installs } = listed
+      const queued = installs.queued.get(name)
       if (queued) {
         pluginInfo.isWaiting = true
         if (!queued.isRemove && typeof queued.version === 'string') {
           pluginInfo.pendingVersion = queued.version
         }
-        addIfNotDuplicate(result.installing, pluginInfo)
-      } else if (modulesInstalledSinceStartup[name]) {
+        add(result.installing, pluginInfo)
+      } else if (installs.operations.has(name)) {
         // installedVersion comes from the running plugin registration, which
         // keeps reporting the version loaded at startup until the server is
         // restarted. Carry the version npm actually put on disk separately so
         // the UI can show what the user just installed. Removals carry a null
         // version, so only installs get the field.
-        const operation = modulesInstalledSinceStartup[name]
+        const operation = installs.operations.get(name)
         if (!operation.isRemove && typeof operation.version === 'string') {
           pluginInfo.pendingVersion = operation.version
         }
-        if (moduleInstalling && moduleInstalling.name === name) {
-          if (moduleInstalling.isRemove) {
+        if (installs.active === name) {
+          if (operation.isRemove) {
             pluginInfo.isRemoving = true
           } else {
             pluginInfo.isInstalling = true
           }
-        } else if (modulesInstalledSinceStartup[name].code !== 0) {
+        } else if (operation.code !== 0) {
           pluginInfo.installFailed = true
-          addIfNotDuplicate(result.available, pluginInfo)
+          add(result.available, pluginInfo)
         }
-        pluginInfo.isRemove = modulesInstalledSinceStartup[name].isRemove
-        addIfNotDuplicate(result.installing, pluginInfo)
+        pluginInfo.isRemove = operation.isRemove
+        add(result.installing, pluginInfo)
       } else if (installedModule) {
         if (
           semver.valid(installedModule.version) &&
           gt(version, installedModule.version)
         ) {
-          addIfNotDuplicate(result.updates, pluginInfo)
+          add(result.updates, pluginInfo)
         } else if (!semver.valid(installedModule.version)) {
           console.warn(
             `Installed module ${name} has invalid semver version '${installedModule.version}'. ` +
               `Please inform the plugin developer.`
           )
         }
-        addIfNotDuplicate(result.installed, pluginInfo)
+        add(result.installed, pluginInfo)
       }
-      addIfNotDuplicate(result.available, pluginInfo)
-
-      return result
-    })
+      add(result.available, pluginInfo)
+    }
   }
 
   // Which plugins run here, and at which version, tells an attacker
@@ -1569,8 +1760,16 @@ module.exports = function (app) {
     return catalog
   }
 
-  function addIfNotDuplicate(theArray, moduleInfo) {
-    if (!theArray.find((p) => p.name === moduleInfo.name)) {
+  // added: the names already in each list, so that a catalogue of
+  // hundreds of entries is not searched once per entry.
+  function addIfNotDuplicate(theArray, moduleInfo, added) {
+    let names = added.get(theArray)
+    if (!names) {
+      names = new Set(theArray.map((p) => p.name))
+      added.set(theArray, names)
+    }
+    if (!names.has(moduleInfo.name)) {
+      names.add(moduleInfo.name)
       theArray.push(moduleInfo)
     }
   }
@@ -1580,7 +1779,11 @@ module.exports = function (app) {
     return npm || null
   }
 
+  // The admin UI shows the last event it receives. Builds can finish out of
+  // order, so one older than the last sent stays unsent.
   function sendAppStoreChangedEvent() {
+    const built = ++appStoreEventsBuilt
+    const builtIn = iconProbeGeneration
     findPluginsAndWebapps()
       .then(([plugins, webapps]) =>
         // Like the store list, report modules without a server update when
@@ -1592,6 +1795,14 @@ module.exports = function (app) {
           )
       )
       .then((result) => {
+        if (built < appStoreEventSent) return
+        // A refresh since the build started retired what it found; build
+        // again, so the change this event announces is still sent.
+        if (builtIn !== iconProbeGeneration) {
+          sendAppStoreChangedEvent()
+          return
+        }
+        appStoreEventSent = built
         app.emit('serverevent', {
           type: 'APP_STORE_CHANGED',
           from: 'signalk-server',
@@ -1629,15 +1840,11 @@ module.exports = function (app) {
   }
 
   function updateSKModule(module, version, isRemove, pluginId, deleteData) {
-    // Drop the metadata cache entry up front so any read that comes in
-    // while the install is in flight (status pings, refresh requests)
-    // re-reads from disk and reflects the in-progress version, not the
-    // pre-change one. Cleared again on completion below.
-    installedMetadataCache.delete(module)
     // The cached detail carries installed-only fields (local icon and
     // screenshot URLs) that an install or removal invalidates without
     // changing the npm version loadPluginDetail matches on.
     cache.invalidatePluginDetail(module)
+    installStateVersion++
     moduleInstalling = {
       name: module,
       output: [],
@@ -1656,14 +1863,21 @@ module.exports = function (app) {
       modulesInstalledSinceStartup[module].output.push(output)
       console.error(`stderr: ${output}`)
     }
+    // npm reports a spawn failure as both error and close; only the first
+    // finishes this operation, or the second would clear its successor.
+    let closed = false
     const onClose = (code) => {
-      // Re-evict in case anything cached a stale read between the
-      // initial delete and the install completing.
-      installedMetadataCache.delete(module)
-      cache.invalidatePluginDetail(module)
+      if (closed) return
+      closed = true
+      // A detail page built while the install ran describes the old copy.
+      // The eviction is queued behind detail writes already started, so it
+      // removes theirs too; the next operation does not wait for it, but
+      // the change event does, so a client refetching on it gets new detail.
+      const evicted = cache.invalidatePluginDetail(module)
       debug.enabled && debug('close: ' + module)
       modulesInstalledSinceStartup[module].code = code
       moduleInstalling = undefined
+      installStateVersion++
       debug.enabled && debug(`child process exited with code ${code}`)
 
       if (isRemove && pluginId) {
@@ -1679,7 +1893,7 @@ module.exports = function (app) {
         }
       }
 
-      sendAppStoreChangedEvent()
+      evicted.then(sendAppStoreChangedEvent)
     }
 
     if (isRemove) {

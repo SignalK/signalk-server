@@ -40,10 +40,10 @@ interface PackageWithSignalK {
  * value carried on the plugin/webapp record); `undefined` means the
  * package is not installed locally and no served root exists.
  */
-export function getInstalledServedRoot(
+export async function getInstalledServedRoot(
   pkgName: string,
   packageLocation: string | undefined
-): string | undefined {
+): Promise<string | undefined> {
   if (!packageLocation) return undefined
   const base = path.join(packageLocation, pkgName)
   const publicDir = path.join(base, 'public')
@@ -51,12 +51,12 @@ export function getInstalledServedRoot(
   // trailing slash, which a regular file named `public` fails. Matching
   // on existence alone would pick a served root the mount never uses and
   // drop every asset that does resolve.
-  return isDirectory(publicDir) ? publicDir : base
+  return (await isDirectory(publicDir)) ? publicDir : base
 }
 
-function isDirectory(candidate: string): boolean {
+async function isDirectory(candidate: string): Promise<boolean> {
   try {
-    return fs.statSync(candidate).isDirectory()
+    return (await fs.promises.stat(candidate)).isDirectory()
   } catch {
     return false
   }
@@ -119,18 +119,21 @@ function isAbsoluteOrDataUrl(declaredPath: string): boolean {
  * dropped too: the mount would 404 them anyway, and falling back to the
  * CDN URL beats shipping a broken `<img>`.
  */
-export function buildLocalAssetUrl(
+export async function buildLocalAssetUrl(
   pkgName: string,
   declaredPath: unknown,
   servedRoot: string | undefined
-): string | undefined {
+): Promise<string | undefined> {
   if (!declaredPath || typeof declaredPath !== 'string') return undefined
   if (isAbsoluteOrDataUrl(declaredPath)) return declaredPath
   const cleaned = declaredPath.replace(/^\.\//, '')
   if (!isContainedRelativePath(cleaned)) return undefined
   if (servedRoot) {
-    const onDisk = path.join(servedRoot, cleaned)
-    if (!fs.existsSync(onDisk)) return undefined
+    try {
+      await fs.promises.access(path.join(servedRoot, cleaned))
+    } catch {
+      return undefined
+    }
   }
   return `/${pkgName}/${cleaned}`
 }
@@ -140,29 +143,31 @@ export function buildLocalAssetUrl(
  * installed package, or `undefined` when the package declares neither
  * usable asset or the server does not mount it.
  */
-export function buildLocalAssetUrls(
+export async function buildLocalAssetUrls(
   pkgName: string,
   pkg: PackageWithSignalK | undefined,
   packageLocation: string | undefined
-): LocalAssetUrls | undefined {
+): Promise<LocalAssetUrls | undefined> {
   const signalk = pkg?.signalk
   if (!signalk || typeof signalk !== 'object') return undefined
   if (!hasWebMount(pkg.keywords)) return undefined
-  const servedRoot = getInstalledServedRoot(pkgName, packageLocation)
+  const servedRoot = await getInstalledServedRoot(pkgName, packageLocation)
   const declaredIcon =
     typeof signalk.appIcon === 'string' ? signalk.appIcon.trim() : ''
   // appIcon is package-relative, unlike screenshots: an absolute URL here
   // would point the admin's browser at a host the plugin author chose.
   const appIcon =
     declaredIcon && !isAbsoluteOrDataUrl(declaredIcon)
-      ? buildLocalAssetUrl(pkgName, declaredIcon, servedRoot)
+      ? await buildLocalAssetUrl(pkgName, declaredIcon, servedRoot)
       : undefined
   let screenshots: string[] | undefined
   if (Array.isArray(signalk.screenshots)) {
-    screenshots = signalk.screenshots
-      .filter((s): s is string => typeof s === 'string' && !!s.trim())
-      .map((s) => buildLocalAssetUrl(pkgName, s.trim(), servedRoot))
-      .filter((s): s is string => !!s)
+    const urls = await Promise.all(
+      signalk.screenshots
+        .filter((s): s is string => typeof s === 'string' && !!s.trim())
+        .map((s) => buildLocalAssetUrl(pkgName, s.trim(), servedRoot))
+    )
+    screenshots = urls.filter((s): s is string => !!s)
   }
   if (!appIcon && (!screenshots || screenshots.length === 0)) return undefined
   return { appIcon, screenshots }

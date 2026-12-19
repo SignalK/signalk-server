@@ -20,18 +20,18 @@ describe('appstore/offline', () => {
     }
   })
 
-  it('returns cached list when available and marks storeAvailable=false', () => {
+  it('returns cached list when available and marks storeAvailable=false', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
-    cache.writeList({ available: [{ name: 'pkg' }], installed: [] })
+    await cache.writeList({ available: [{ name: 'pkg' }], installed: [] })
     const app = { plugins: [] }
-    const r = buildOfflineResponse(app, cache)
+    const r = await buildOfflineResponse(app, cache)
     expect(r.storeAvailable).to.equal(false)
     expect(r.fromCache).to.equal(true)
     expect(r.available).to.deep.equal([{ name: 'pkg' }])
   })
 
-  it('builds a minimal response from local plugins when no cache exists', () => {
+  it('builds a minimal response from local plugins when no cache exists', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
     const app = {
@@ -41,7 +41,10 @@ describe('appstore/offline', () => {
       ],
       webapps: [{ name: 'signalk-web', version: '3.0.0' }]
     }
-    const r = buildOfflineResponse(app, cache) as Record<string, unknown>
+    const r = (await buildOfflineResponse(app, cache)) as Record<
+      string,
+      unknown
+    >
     expect(r.storeAvailable).to.equal(false)
     expect(r.fromCache).to.equal(false)
     const installed = r.installed as Array<{ name: string; isPlugin: boolean }>
@@ -54,7 +57,7 @@ describe('appstore/offline', () => {
     )
   })
 
-  it('marks installed WASM plugins as plugins and as WASM', () => {
+  it('marks installed WASM plugins as plugins and as WASM', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
     const app = {
@@ -68,7 +71,10 @@ describe('appstore/offline', () => {
         }
       ]
     }
-    const r = buildOfflineResponse(app, cache) as Record<string, unknown>
+    const r = (await buildOfflineResponse(app, cache)) as Record<
+      string,
+      unknown
+    >
     const installed = r.installed as Array<{
       name: string
       isPlugin: boolean
@@ -82,24 +88,30 @@ describe('appstore/offline', () => {
     )
   })
 
-  it('deduplicates across plugins/webapps/addons', () => {
+  it('deduplicates across plugins/webapps/addons', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
     const app = {
       plugins: [{ packageName: 'same', version: '1.0.0' }],
       addons: [{ name: 'same', version: '1.0.0' }]
     }
-    const r = buildOfflineResponse(app, cache) as Record<string, unknown>
+    const r = (await buildOfflineResponse(app, cache)) as Record<
+      string,
+      unknown
+    >
     expect((r.installed as unknown[]).length).to.equal(1)
   })
 
-  it('skips entries with no name', () => {
+  it('skips entries with no name', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
     const app = {
       plugins: [{ version: '1.0.0' }]
     }
-    const r = buildOfflineResponse(app, cache) as Record<string, unknown>
+    const r = (await buildOfflineResponse(app, cache)) as Record<
+      string,
+      unknown
+    >
     expect((r.installed as unknown[]).length).to.equal(0)
   })
 })

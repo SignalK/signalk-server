@@ -68,14 +68,14 @@ function installedAsEntries(app: AppLike): Record<string, unknown>[] {
   return entries
 }
 
-export function buildOfflineResponse(
+export async function buildOfflineResponse(
   app: AppLike,
   cache: AppStoreCache
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const installed = installedAsEntries(app)
   // The TTL doesn't apply when we're already offline — a stale cached
   // list is strictly better than an empty fallback.
-  const cachedList = cache.readListIgnoringTtl<Record<string, unknown>>()
+  const cachedList = await cache.readListIgnoringTtl<Record<string, unknown>>()
 
   if (cachedList?.payload) {
     debug.enabled &&

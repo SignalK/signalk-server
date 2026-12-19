@@ -194,10 +194,10 @@ export async function buildPluginDetail(
   return { detail, cacheable }
 }
 
-export function readDetailFromCache(
+export async function readDetailFromCache(
   cache: AppStoreCache,
   name: string
-): PluginDetailPayload | undefined {
-  const cached = cache.readPluginDetail(name)
+): Promise<PluginDetailPayload | undefined> {
+  const cached = await cache.readPluginDetail(name)
   return cached?.payload
 }
