@@ -627,7 +627,6 @@ module.exports = function (app) {
     // whose npm deprecation notice is no longer the current one.
     if (
       cachedDetail &&
-      installsAt === installStateVersion &&
       cachedDetail.version === pkg.version &&
       typeof cachedDetail.isWasm === 'boolean' &&
       !(
@@ -636,7 +635,9 @@ module.exports = function (app) {
         (await installedReadmeFor(pkg))?.trim()
       ) &&
       (npmNotice === undefined ||
-        (cachedDetail.deprecationMessage ?? '') === npmNotice)
+        (cachedDetail.deprecationMessage ?? '') === npmNotice) &&
+      // Checked last: the README read above can span an install's end.
+      installsAt === installStateVersion
     ) {
       return cachedDetail
     }
