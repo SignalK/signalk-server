@@ -21,6 +21,14 @@ const VARIATION_EVERY_TICKS = 60
 // Turn round a little before the final waypoint so the boat never reaches the
 // harbour wall, and the autopilot's own arrival handling never ends the route.
 const TURN_ROUND_DISTANCE_M = 250
+// The autopilot advances only on a newly raised arrival notification, so one
+// raised while a visitor steered stays up and holds the route on a passed point.
+const ROUTE_STALL_MS = 30 * 1000
+const ARRIVAL_PATHS = [
+  'notifications.navigation.course.perpendicularPassed',
+  'notifications.navigation.course.arrivalCircleEntered'
+]
+const ARRIVAL_STATES = new Set(['alert', 'warn', 'alarm', 'emergency'])
 const MS_PER_HOUR = 3600 * 1000
 // The demo runs on Fly, not on a Raspberry Pi, so the system health tile and
 // RPI Manager are fed what a Pi 4 on a boat typically reads; values wander
@@ -193,6 +201,9 @@ export default function (app: ServerAPI): Plugin {
   let autopilotSetting = ''
   let autopilotChangedAt = Date.now()
   let resuming = false
+  let stalledPoint = ''
+  let stalledSince = 0
+  let advancing = false
   let nightSince: number | undefined
   let historyTimer: ReturnType<typeof setInterval> | undefined
   let historyStart: ReturnType<typeof setTimeout> | undefined
@@ -388,6 +399,44 @@ export default function (app: ServerAPI): Plugin {
     }
   }
 
+  function arrived() {
+    return ARRIVAL_PATHS.some((path) => {
+      const notification = app.getSelfPath(`${path}.value`) as
+        { state?: string } | null | undefined
+      return ARRIVAL_STATES.has(notification?.state ?? '')
+    })
+  }
+
+  async function advanceStalledRoute() {
+    if (advancing || !followsRoute() || !arrived()) {
+      stalledPoint = ''
+      return
+    }
+    advancing = true
+    try {
+      const route = (await app.getCourse()).activeRoute
+      // the final point is turnRoundAtEnd's
+      if (!route || route.pointIndex >= route.pointTotal - 1) return
+      const point = `${route.href}:${route.reverse}:${route.pointIndex}`
+      if (point !== stalledPoint) {
+        stalledPoint = point
+        stalledSince = Date.now()
+        return
+      }
+      if (Date.now() - stalledSince < ROUTE_STALL_MS) return
+      await app.activateRoute({
+        href: route.href,
+        reverse: route.reverse,
+        pointIndex: route.pointIndex + 1
+      })
+      stalledPoint = ''
+    } catch (error) {
+      app.error(`Could not advance the demo route: ${String(error)}`)
+    } finally {
+      advancing = false
+    }
+  }
+
   function followsRoute() {
     return (
       app.getSelfPath('steering.autopilot.mode.value') === 'route' &&
@@ -489,6 +538,7 @@ export default function (app: ServerAPI): Plugin {
     if (!historyTimer) publishPiHealth()
     publishPolarPerformance()
     void turnRoundAtEnd()
+    void advanceStalledRoute()
     void returnToRouteWhenIdle()
     returnToDayWhenIdle()
   }
@@ -497,7 +547,7 @@ export default function (app: ServerAPI): Plugin {
     id: PLUGIN_ID,
     name: 'Demo director',
     description:
-      'Keeps the demo boat under way: publishes magnetic variation, the computer health, the polar performance and the depth from the chart and the tide, lets the simulated wind gust, turns the active route round at its end, takes the boat back to the route when visitors stop steering, and switches back to day mode',
+      'Keeps the demo boat under way: publishes magnetic variation, the computer health, the polar performance and the depth from the chart and the tide, lets the simulated wind gust, turns the active route round at its end, moves it on when it hangs on a passed point, takes the boat back to the route when visitors stop steering, and switches back to day mode',
     schema: () => ({ type: 'object', properties: {} }),
     start: () => {
       ticksSinceVariation = VARIATION_EVERY_TICKS

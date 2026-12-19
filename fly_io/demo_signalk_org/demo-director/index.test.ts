@@ -226,6 +226,87 @@ describe('demo director', () => {
     assert.deepEqual(activated, [])
   })
 
+  describe('when the route hangs on a passed point', () => {
+    const TICK = 5000
+    const STALL = 30 * 1000
+    const ON_ROUTE = {
+      'steering.autopilot.mode.value': 'route',
+      'steering.autopilot.engaged.value': true,
+      'notifications.navigation.course.perpendicularPassed.value': {
+        state: 'alert'
+      }
+    }
+
+    async function runFor(app: ServerAPI, ms: number) {
+      mock.timers.enable({ apis: ['Date', 'setInterval'] })
+      plugin = director(app)
+      await plugin.start({}, () => {})
+      for (let t = 0; t < ms; t += TICK) {
+        mock.timers.tick(TICK)
+        for (let i = 0; i < 3; i++) {
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+      }
+    }
+
+    it('moves the route on to the next point', async () => {
+      const { app, activated } = fakeApp(
+        { pointIndex: 2, pointTotal: 5, reverse: false },
+        FAR_FROM_FINAL,
+        ON_ROUTE
+      )
+      await runFor(app, STALL + TICK)
+      assert.deepEqual(activated, [
+        { href: '/resources/routes/demo', reverse: false, pointIndex: 3 }
+      ])
+    })
+
+    it('gives the autopilot time to advance first', async () => {
+      const { app, activated } = fakeApp(
+        { pointIndex: 2, pointTotal: 5, reverse: false },
+        FAR_FROM_FINAL,
+        ON_ROUTE
+      )
+      await runFor(app, STALL - TICK)
+      assert.deepEqual(activated, [])
+    })
+
+    it('leaves the route alone while a visitor steers', async () => {
+      const { app, activated } = fakeApp(
+        { pointIndex: 2, pointTotal: 5, reverse: false },
+        FAR_FROM_FINAL,
+        { ...ON_ROUTE, 'steering.autopilot.mode.value': 'compass' }
+      )
+      await runFor(app, STALL + TICK)
+      assert.deepEqual(activated, [])
+    })
+
+    it('leaves the final point to the turn round', async () => {
+      const { app, activated } = fakeApp(
+        { pointIndex: 4, pointTotal: 5, reverse: false },
+        FAR_FROM_FINAL,
+        ON_ROUTE
+      )
+      await runFor(app, STALL + TICK)
+      assert.deepEqual(activated, [])
+    })
+
+    it('leaves the route alone without an arrival', async () => {
+      const { app, activated } = fakeApp(
+        { pointIndex: 2, pointTotal: 5, reverse: false },
+        FAR_FROM_FINAL,
+        {
+          ...ON_ROUTE,
+          'notifications.navigation.course.perpendicularPassed.value': {
+            state: 'normal'
+          }
+        }
+      )
+      await runFor(app, STALL + TICK)
+      assert.deepEqual(activated, [])
+    })
+  })
+
   describe('when a visitor switches to night mode', () => {
     const FIVE_MINUTES = 5 * 60 * 1000
     const TICK = 5000
