@@ -56,6 +56,10 @@ const sourceFilterStorageKey = 'admin.v1.dataBrowser.sourceFilter'
 
 const HEADER_PREFIX = '__header__\0'
 
+// Long enough that a quick look at another tab does not cost a full
+// resubscribe, short enough that a forgotten tab stops using bandwidth.
+const BACKGROUND_PAUSE_DELAY_MS = 60_000
+
 function matchesSearch(key: string, search: string): boolean {
   if (!search || search.length === 0) return true
   const lowerKey = key.toLowerCase()
@@ -112,6 +116,8 @@ const DataBrowser: React.FC = () => {
   const [pause, setPause] = useState(
     () => localStorage.getItem(pauseStorageKey) === 'true'
   )
+  const [backgroundPause, setBackgroundPause] = useState(false)
+  const paused = pause || backgroundPause
   const [raw, setRaw] = useState(
     () => localStorage.getItem(rawStorageKey) === 'true'
   )
@@ -248,7 +254,7 @@ const DataBrowser: React.FC = () => {
 
   const handleMessage = useCallback(
     (msg: unknown) => {
-      if (pause) {
+      if (paused) {
         return
       }
 
@@ -333,7 +339,7 @@ const DataBrowser: React.FC = () => {
       }
     },
     [
-      pause,
+      paused,
       context,
       hasData,
       updatePath,
@@ -348,7 +354,7 @@ const DataBrowser: React.FC = () => {
 
   const subscribeToDataIfNeeded = useCallback(() => {
     if (
-      !pause &&
+      !paused &&
       webSocket &&
       isConnected &&
       skSelf &&
@@ -385,7 +391,7 @@ const DataBrowser: React.FC = () => {
       webSocketRef.current = webSocket
       didSubscribeRef.current = true
     }
-  }, [pause, webSocket, isConnected, skSelf, sourceFilter])
+  }, [paused, webSocket, isConnected, skSelf, sourceFilter])
 
   // Mirror rawSourcesData into a ref so the WS delta handler can
   // check "do we already know this $source?" without re-binding via a
@@ -423,7 +429,7 @@ const DataBrowser: React.FC = () => {
   // every time the device set updates, so this effect fires exactly
   // when fresh metadata is likely available on the REST endpoint.
   useEffect(() => {
-    if (pause) return
+    if (paused) return
     if (!discoveredAddresses || discoveredAddresses.length === 0) return
     let cancelled = false
     loadSources()
@@ -436,7 +442,7 @@ const DataBrowser: React.FC = () => {
     return () => {
       cancelled = true
     }
-  }, [discoveredAddresses, loadSources, pause])
+  }, [discoveredAddresses, loadSources, paused])
 
   const contextOptions: SelectOption[] = useMemo(() => {
     const options: SelectOption[] = [
@@ -479,6 +485,34 @@ const DataBrowser: React.FC = () => {
       didSubscribeRef.current = false
     }
   }, [])
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        timer ??= setTimeout(
+          () => setBackgroundPause(true),
+          BACKGROUND_PAUSE_DELAY_MS
+        )
+      } else {
+        if (timer) clearTimeout(timer)
+        timer = null
+        setBackgroundPause(false)
+      }
+    }
+    if (document.hidden) onVisibilityChange()
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (timer) clearTimeout(timer)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!backgroundPause) return
+    granularSubscriptionManager.unsubscribeAll()
+    didSubscribeRef.current = false
+  }, [backgroundPause])
 
   const handleContextChange = useCallback(
     (selectedOption: SingleValue<SelectOption>) => {
@@ -859,12 +893,12 @@ const DataBrowser: React.FC = () => {
       const newValue = event.target.value === 'filtered'
       setSourceFilter(newValue)
       localStorage.setItem(sourceFilterStorageKey, String(newValue))
-      if (!pause) {
+      if (!paused) {
         granularSubscriptionManager.unsubscribeAll()
         didSubscribeRef.current = false
       }
     },
-    [pause]
+    [paused]
   )
 
   return (
@@ -1003,7 +1037,7 @@ const DataBrowser: React.FC = () => {
                   path$SourceKeys={filteredPathKeys}
                   context={context}
                   raw={raw}
-                  isPaused={pause}
+                  isPaused={paused}
                   showContext={showContext}
                   sourceFilter={sourceFilter}
                   sourcesData={rawSourcesData}
