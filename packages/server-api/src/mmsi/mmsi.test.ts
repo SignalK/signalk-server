@@ -80,37 +80,28 @@ describe('MMSI parser', () => {
 
   it('SART MMSI', (done) => {
     const r = parseMmsi('970201456')
-    expect(r).to.be.an('object').to.have.property('mid').to.equal(201)
-    expect(r).to.be.an('object').to.have.property('msi').to.equal(456)
+    expect(r).to.be.an('object').to.not.have.property('mid')
+    expect(r).to.be.an('object').to.have.property('msi').to.equal(201456)
     expect(r).to.be.an('object').to.have.property('type').to.equal('sart')
-    expect(r)
-      .to.be.an('object')
-      .to.have.property('flagCountry')
-      .with.property('alpha2', 'AL')
+    expect(r).to.be.an('object').to.not.have.property('flagCountry')
     done()
   })
 
   it('MOB Device MMSI', (done) => {
     const r = parseMmsi('972201456')
-    expect(r).to.be.an('object').to.have.property('mid').to.equal(201)
-    expect(r).to.be.an('object').to.have.property('msi').to.equal(456)
+    expect(r).to.be.an('object').to.not.have.property('mid')
+    expect(r).to.be.an('object').to.have.property('msi').to.equal(201456)
     expect(r).to.be.an('object').to.have.property('type').to.equal('mobDevice')
-    expect(r)
-      .to.be.an('object')
-      .to.have.property('flagCountry')
-      .with.property('alpha2', 'AL')
+    expect(r).to.be.an('object').to.not.have.property('flagCountry')
     done()
   })
 
   it('EPIRB MMSI', (done) => {
     const r = parseMmsi('974201456')
-    expect(r).to.be.an('object').to.have.property('mid').to.equal(201)
-    expect(r).to.be.an('object').to.have.property('msi').to.equal(456)
+    expect(r).to.be.an('object').to.not.have.property('mid')
+    expect(r).to.be.an('object').to.have.property('msi').to.equal(201456)
     expect(r).to.be.an('object').to.have.property('type').to.equal('epirb')
-    expect(r)
-      .to.be.an('object')
-      .to.have.property('flagCountry')
-      .with.property('alpha2', 'AL')
+    expect(r).to.be.an('object').to.not.have.property('flagCountry')
     done()
   })
 
@@ -150,6 +141,11 @@ describe('MMSI parser', () => {
   it('Invalid Flag', (done) => {
     const r = getFlag('299456789')
     expect(r).to.be.equal(null)
+    done()
+  })
+
+  it('No flag for a MOB device whose manufacturer id reads as a MID', (done) => {
+    expect(getFlag('972611234')).to.be.equal(null)
     done()
   })
 })
