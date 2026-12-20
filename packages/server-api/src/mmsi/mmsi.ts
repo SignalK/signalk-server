@@ -15,10 +15,16 @@ export type MMSISourceType =
   | 'epirb'
   | 'diverRadio'
 
+const BEACON_TYPES: Record<string, MMSISourceType> = {
+  '970': 'sart',
+  '972': 'mobDevice',
+  '974': 'epirb'
+}
+
 /** @category MMSI */
 export interface MMSIInfo {
-  /** Maritime identifier */
-  mid: number
+  /** Maritime identifier; SART, MOB and EPIRB MMSIs have none */
+  mid?: number
   /** Mobile station identifier */
   msi: number
   /** Source type */
@@ -54,7 +60,7 @@ export const parseMmsi = (mmsi: string): MMSIInfo | null => {
   if (typeof mmsi !== 'string') {
     return null
   }
-  let info: MMSIInfo
+  let info: MMSIInfo & { mid: number }
   try {
     if (mmsi.startsWith('00')) {
       // coast station
@@ -84,26 +90,11 @@ export const parseMmsi = (mmsi: string): MMSIInfo | null => {
         msi: parseInt(mmsi.slice(5)),
         type: 'auxiliaryCraft'
       }
-    } else if (mmsi.startsWith('970')) {
-      // SART transmitter
-      info = {
-        mid: parseInt(mmsi.slice(3, 6)),
-        msi: parseInt(mmsi.slice(6)),
-        type: 'sart'
-      }
-    } else if (mmsi.startsWith('972')) {
-      // MOB device
-      info = {
-        mid: parseInt(mmsi.slice(3, 6)),
-        msi: parseInt(mmsi.slice(6)),
-        type: 'mobDevice'
-      }
-    } else if (mmsi.startsWith('974')) {
-      // EPIRB
-      info = {
-        mid: parseInt(mmsi.slice(3, 6)),
-        msi: parseInt(mmsi.slice(6)),
-        type: 'epirb'
+    } else if (BEACON_TYPES[mmsi.slice(0, 3)]) {
+      // ITU-R M.585: 97Xxxyyyy carries a manufacturer id and serial, no MID
+      return {
+        msi: parseInt(mmsi.slice(3)),
+        type: BEACON_TYPES[mmsi.slice(0, 3)]
       }
     } else if (mmsi.startsWith('8')) {
       // diver
