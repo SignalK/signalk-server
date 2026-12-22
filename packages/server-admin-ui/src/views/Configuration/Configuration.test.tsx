@@ -134,4 +134,61 @@ describe('plugin configuration card status', () => {
 
     expect(await within(card).findByText(/missing import sk_y/)).toBeTruthy()
   })
+
+  it('keeps a later save when the refresh after a failed one comes in last', async () => {
+    const p = plugin(
+      'f',
+      { enabled: true, configuration: { host: 'h' } },
+      'running'
+    )
+    const stale = {
+      ...p,
+      state: 'error',
+      data: { ...p.data, enabled: true }
+    }
+    let releaseRefresh: () => void = () => {}
+    let posts = 0
+    let refreshes = 0
+    ;(window as unknown as { serverRoutesPrefix: string }).serverRoutesPrefix =
+      '/skServer'
+    vi.spyOn(window, 'alert').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (init?.method === 'POST') {
+        posts++
+        return new Response('{}', { status: posts === 1 ? 500 : 200 })
+      }
+      if (!String(url).endsWith('/plugins')) {
+        return new Response('{}', { status: 200 })
+      }
+      if (posts === 0) {
+        return new Response(JSON.stringify([p]), { status: 200 })
+      }
+      refreshes++
+      await new Promise<void>((resolve) => {
+        releaseRefresh = resolve
+      })
+      return new Response(JSON.stringify([stale]), { status: 200 })
+    })
+    render(
+      <MemoryRouter>
+        <PluginConfigurationList />
+      </MemoryRouter>
+    )
+    fireEvent.click(await screen.findByText(p.name))
+    await screen.findByText(p.packageName)
+    const card = document.querySelector('.plugin-config-card') as HTMLElement
+    const enabled = () =>
+      card.querySelector('input[name="enabled"]') as HTMLInputElement
+
+    fireEvent.click(enabled())
+    await vi.waitFor(() => expect(refreshes).toBe(1))
+    fireEvent.click(enabled())
+    await vi.waitFor(() => expect(posts).toBe(2))
+    await vi.waitFor(() => expect(enabled().checked).toBe(false))
+
+    releaseRefresh()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(enabled().checked).toBe(false)
+  })
 })

@@ -88,6 +88,7 @@ export function reportLoadFailure(
   plugin.state = 'error'
   plugin.errorMessage = message
   plugin.loadError = message
+  plugin.serverError = true
   app.setPluginError?.(plugin.id, message)
 }
 
@@ -719,8 +720,9 @@ export function setupWasmPluginRoutes(
               cleanupRadarProviders(plugin.packageName, app)
             }
             plugin.instance = instance
-            if (plugin.loadError) {
-              plugin.loadError = undefined
+            plugin.loadError = undefined
+            if (plugin.serverError) {
+              plugin.serverError = false
               app.setPluginStatus?.(plugin.id, 'Loaded')
             }
 
@@ -734,6 +736,7 @@ export function setupWasmPluginRoutes(
             try {
               await startWasmPlugin(app, plugin.id)
             } catch (error) {
+              plugin.serverError = true
               app.setPluginError?.(
                 plugin.id,
                 `Failed to start: ${error instanceof Error ? error.message : String(error)}`

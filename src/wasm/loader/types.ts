@@ -48,6 +48,9 @@ export interface WasmPlugin {
   statusMessage?: string
   errorMessage?: string
   loadError?: string // Why the binary last failed to load, until one loads
+  // Whether the provider status shows a load or start error the server
+  // published, which the next successful load replaces
+  serverError?: boolean
   schema?: any
   configuration?: any
   crashCount: number

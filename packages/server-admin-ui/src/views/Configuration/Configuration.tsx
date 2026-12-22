@@ -238,7 +238,10 @@ export default function PluginConfigurationList() {
 
   // A failed save may still have changed the plugin, e.g. enabled it with
   // a binary that then failed to load, so show what the server has now
-  const refreshPlugin = useCallback(async (id: string) => {
+  const saveGenerations = useRef(new Map<string, number>())
+  const refreshPlugin = useCallback(async (id: string, generation: number) => {
+    // A save started since then knows better than this refresh
+    const isLatestSave = () => saveGenerations.current.get(id) === generation
     try {
       const response = await fetch(`${window.serverRoutesPrefix}/plugins`, {
         credentials: 'same-origin'
@@ -248,7 +251,7 @@ export default function PluginConfigurationList() {
       }
       const fetched = (await response.json()) as Plugin[]
       const updated = fetched.find((plugin) => plugin.id === id)
-      if (!updated) {
+      if (!updated || !isLatestSave()) {
         return
       }
       setPlugins((prevPlugins) => {
@@ -266,6 +269,8 @@ export default function PluginConfigurationList() {
 
   const saveData = useCallback(
     async (id: string, data: PluginData): Promise<boolean> => {
+      const generation = (saveGenerations.current.get(id) ?? 0) + 1
+      saveGenerations.current.set(id, generation)
       const response = await fetch(
         `${window.serverRoutesPrefix}/plugins/${id}/config`,
         {
@@ -279,7 +284,7 @@ export default function PluginConfigurationList() {
       if (response.status !== 200) {
         console.error(response)
         alert('Saving plugin settings failed')
-        await refreshPlugin(id)
+        await refreshPlugin(id, generation)
         throw new Error('Save failed')
       }
 
