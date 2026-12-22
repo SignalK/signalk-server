@@ -1111,6 +1111,26 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
       expect(getWasmPlugin(packageName)!.status).to.equal('running')
       expect(await waitForStatus((s) => s === 'started')).to.equal('started')
     })
+
+    it('stays disabled when disabled while an enable is loading it', async function () {
+      expect((await setEnabled(false)).status).to.equal(200)
+
+      const responses = await Promise.all([setEnabled(true), setEnabled(false)])
+
+      expect(responses.map((r) => r.status)).to.deep.equal([200, 200])
+      expect(getWasmPlugin(packageName)!.status).to.not.equal('running')
+      const saved = JSON.parse(
+        fs.readFileSync(
+          path.join(
+            testConfigDirectory(),
+            'plugin-config-data',
+            `${packageName}.json`
+          ),
+          'utf8'
+        )
+      )
+      expect(saved.enabled).to.equal(false)
+    })
   })
 
   describe('Endpoint access levels', () => {
