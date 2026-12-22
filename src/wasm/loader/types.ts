@@ -47,6 +47,7 @@ export interface WasmPlugin {
   status: 'stopped' | 'starting' | 'running' | 'error' | 'crashed'
   statusMessage?: string
   errorMessage?: string
+  loadError?: string // Why the binary last failed to load, until one loads
   schema?: any
   configuration?: any
   crashCount: number

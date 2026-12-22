@@ -1091,7 +1091,6 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
       expect((await listedProbe())!.statusMessage).to.include(
         'sk_no_such_function'
       )
-      await setEnabled(false)
     })
 
     it('names a missing required export', async function () {
@@ -1102,10 +1101,9 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
       expect((await listedProbe())!.statusMessage).to.include(
         'Missing export plugin_stop'
       )
-      await setEnabled(false)
     })
 
-    it('runs once a fixed binary is enabled', async function () {
+    it('runs a fixed binary when the enabled plugin is saved again', async function () {
       buildProbe()
 
       const response = await setEnabled(true)

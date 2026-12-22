@@ -9,9 +9,10 @@ const schema = {
   properties: { host: { type: 'string', title: 'Host' } }
 }
 
-function plugin(id: string, data: Record<string, unknown>) {
+function plugin(id: string, data: Record<string, unknown>, state?: string) {
   return {
     id,
+    state,
     name: `Name ${id}`,
     packageName: `pkg-${id}`,
     schema,
@@ -77,5 +78,13 @@ describe('plugin configuration card status', () => {
       'Connection refused'
     )
     expect(within(card).queryByText(/Connection refused/)).toBeNull()
+  })
+
+  it('shows the error of a disabled plugin that failed to load', async () => {
+    const card = await openCard(
+      plugin('d', { enabled: false }, 'error'),
+      'Failed to load: missing import sk_x'
+    )
+    expect(within(card).getAllByText(/missing import sk_x/)).toHaveLength(1)
   })
 })

@@ -68,6 +68,7 @@ export function reportLoadFailure(
   plugin.status = 'error'
   plugin.state = 'error'
   plugin.errorMessage = message
+  plugin.loadError = message
   app.setPluginError?.(plugin.id, message)
 }
 
@@ -617,8 +618,9 @@ export function setupWasmPluginRoutes(
       )
       debug(`updateWasmPluginConfig completed`)
 
-      // Start or stop plugin if enabled state changed
-      if (enabledChanged) {
+      // Start or stop plugin if enabled state changed. Saving an enabled
+      // plugin whose binary did not load tries it again.
+      if (enabledChanged || (plugin.enabled && plugin.loadError)) {
         if (plugin.enabled && plugin.status !== 'running') {
           // Load the binary afresh on every enable, so a rebuilt plugin.wasm
           // takes effect without restarting the server
@@ -678,6 +680,7 @@ export function setupWasmPluginRoutes(
               updateWeatherProviderInstance(plugin.packageName, plugin.instance)
               updateRadarProviderInstance(plugin.packageName, plugin.instance)
             }
+            reportLoadFailure(app, plugin, error)
             throw error
           }
 
@@ -690,10 +693,9 @@ export function setupWasmPluginRoutes(
             cleanupWeatherProviders(plugin.packageName, app)
             cleanupRadarProviders(plugin.packageName, app)
           }
-          const recoversFromLoadFailure =
-            !plugin.instance && plugin.status === 'error'
           plugin.instance = instance
-          if (recoversFromLoadFailure) {
+          if (plugin.loadError) {
+            plugin.loadError = undefined
             app.setPluginStatus?.(plugin.id, 'Loaded')
           }
 

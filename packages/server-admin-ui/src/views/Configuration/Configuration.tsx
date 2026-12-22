@@ -578,6 +578,10 @@ function PluginConfigCard({
     error: 'text-danger'
   }
   const statusClass = statusClasses[pluginStatus?.type || ''] || ''
+  // A WASM plugin whose binary did not load says why even while disabled,
+  // as a freshly installed one is
+  const failedToLoad =
+    plugin.state === 'error' && pluginStatus?.type === 'error'
   const lastError =
     pluginStatus?.lastError && pluginStatus.lastError !== pluginStatus.message
       ? `${pluginStatus.lastErrorTimeStamp}: ${pluginStatus.lastError}`
@@ -732,7 +736,7 @@ function PluginConfigCard({
               </Row>
             </>
           )}
-          {optimisticData.enabled && (
+          {(optimisticData.enabled || failedToLoad) && (
             <Row className="mt-2">
               <Col>
                 <small>
