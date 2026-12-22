@@ -604,49 +604,36 @@ export function setupWasmPluginRoutes(
   async function loadAndStart(): Promise<void> {
     debug(`Loading WASM binary for ${plugin.id}...`)
 
-    let wasmPath: string
-    try {
-      const packageJson = require(
-        path.join(plugin.packageLocation, plugin.packageName, 'package.json')
-      )
-      wasmPath = path.join(
-        plugin.packageLocation,
-        plugin.packageName,
-        packageJson.wasmManifest
-      )
-    } catch (error) {
-      reportLoadFailure(app, plugin, error)
-      throw error
-    }
-    const capabilities = plugin.metadata.capabilities
-
-    const storagePaths = getPluginStoragePaths(
-      configPath,
-      plugin.id,
-      plugin.packageName
-    )
-    // A plugin disabled at boot never got its VFS directories
-    initializePluginVfs(storagePaths)
-
-    const runtime = getWasmRuntime()
-    let instance: WasmPluginInstance
-    try {
-      instance = await runtime.loadPlugin(
-        plugin.packageName,
-        wasmPath,
-        storagePaths.vfsRoot,
-        capabilities,
-        app
-      )
-    } catch (error) {
-      reportLoadFailure(app, plugin, error)
-      throw error
-    }
-
+    // Every failure from here until the binary has described itself is a
+    // failed load, reported as one
+    let instance: WasmPluginInstance | undefined
     let pluginName: string
     let schema: object
     let endpointRoutes: EndpointRoutes | undefined
     try {
+      const packageJson = require(
+        path.join(plugin.packageLocation, plugin.packageName, 'package.json')
+      )
+      const wasmPath = path.join(
+        plugin.packageLocation,
+        plugin.packageName,
+        packageJson.wasmManifest
+      )
+      const storagePaths = getPluginStoragePaths(
+        configPath,
+        plugin.id,
+        plugin.packageName
+      )
+      // A plugin disabled at boot never got its VFS directories
+      initializePluginVfs(storagePaths)
+
+      instance = await getWasmRuntime().loadPlugin(
+        plugin.packageName,
+        wasmPath,
+        storagePaths.vfsRoot,
+        plugin.metadata.capabilities,
+        app
+      )
       pluginName = instance.exports.name()
       const schemaJson = instance.exports.schema()
       schema = schemaJson ? JSON.parse(schemaJson) : {}
@@ -654,7 +641,7 @@ export function setupWasmPluginRoutes(
     } catch (error) {
       // loadPlugin already pointed the live providers at the
       // replacement, so hand them back to the instance still in use
-      if (plugin.instance) {
+      if (instance && plugin.instance) {
         updateResourceProviderInstance(plugin.packageName, plugin.instance)
         updateWeatherProviderInstance(plugin.packageName, plugin.instance)
         updateRadarProviderInstance(plugin.packageName, plugin.instance)
@@ -674,6 +661,9 @@ export function setupWasmPluginRoutes(
     }
     plugin.instance = instance
     plugin.loadError = undefined
+    plugin.errorMessage = undefined
+    plugin.status = 'stopped'
+    plugin.state = 'stopped'
     if (plugin.serverError) {
       plugin.serverError = false
       app.setPluginStatus?.(plugin.id, 'Loaded')
