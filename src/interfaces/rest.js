@@ -107,6 +107,7 @@ module.exports = function (app) {
   const apiPathPrefix = pathPrefix + versionPrefix + '/api/'
   const snapshotPathPrefix = pathPrefix + versionPrefix + '/snapshot/'
   const streamPath = pathPrefix + versionPrefix + '/stream'
+  const apiV2PathPrefix = pathPrefix + '/v2/api/'
 
   const KNOWN_OTHER_PATH_PREFIXES = ['resources']
 
@@ -305,7 +306,11 @@ module.exports = function (app) {
 
         res.json({
           endpoints: {
-            v1: services
+            v1: services,
+            v2: {
+              version: getVersion(),
+              'signalk-http': httpProtocol + host + apiV2PathPrefix
+            }
           },
           server: {
             id: 'signalk-server-node',
