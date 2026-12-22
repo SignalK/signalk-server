@@ -64,24 +64,32 @@ const SKIP_KEYS = new Set([
   'values'
 ])
 
-function enhanceTreeMetadata(node, pathParts, username, includeOverride) {
-  if (node === null || typeof node !== 'object') return
-  if (node.meta) {
-    const signalkPath = pathParts.join('.')
-    const metaCopy = structuredClone(node.meta)
-    enhanceMetadataResponse(metaCopy, signalkPath, username, includeOverride)
-    node.meta = metaCopy
-  }
+// Resolves display units on a copy, because the tree can be the server's live
+// data model and its meta objects the metadata registry's own: resolved units
+// left there would read as path-specific overrides on every later request.
+function withResolvedMetadata(node, pathParts, username, includeOverride) {
+  if (node === null || typeof node !== 'object') return node
+  const copy = Array.isArray(node) ? [] : {}
   for (const key in node) {
-    if (!SKIP_KEYS.has(key)) {
-      enhanceTreeMetadata(
-        node[key],
-        pathParts.concat(key),
+    if (key === 'meta' && node.meta) {
+      copy.meta = enhanceMetadataResponse(
+        structuredClone(node.meta),
+        pathParts.join('.'),
         username,
         includeOverride
       )
+    } else {
+      copy[key] = SKIP_KEYS.has(key)
+        ? node[key]
+        : withResolvedMetadata(
+            node[key],
+            pathParts.concat(key),
+            username,
+            includeOverride
+          )
     }
   }
+  return copy
 }
 
 function collectMeta(node, pathParts, result) {
@@ -262,7 +270,7 @@ module.exports = function (app) {
               aPath[0] === 'vessels' && aPath.length >= 2
                 ? aPath.slice(2)
                 : aPath.slice()
-            enhanceTreeMetadata(
+            last = withResolvedMetadata(
               last,
               baseParts,
               username,
