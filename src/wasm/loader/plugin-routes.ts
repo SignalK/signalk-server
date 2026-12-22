@@ -721,10 +721,11 @@ export function setupWasmPluginRoutes(
   // Store router in plugin object for later removal
   plugin.router = router
 
-  // Delegate per request, so endpoints follow the currently loaded binary
-  // A disabled plugin keeps its instance, but must not answer requests
+  // Delegate per request, so endpoints follow the currently loaded binary.
+  // A disabled plugin, or one whose start() failed, keeps its instance but
+  // must not answer requests
   router.use((req, res, next) =>
-    plugin.enabled && plugin.endpointRouter
+    plugin.enabled && plugin.status === 'running' && plugin.endpointRouter
       ? plugin.endpointRouter(req, res, next)
       : next()
   )
