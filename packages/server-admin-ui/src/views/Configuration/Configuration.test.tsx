@@ -87,4 +87,51 @@ describe('plugin configuration card status', () => {
     )
     expect(within(card).getAllByText(/missing import sk_x/)).toHaveLength(1)
   })
+
+  it('shows a load error that enabling a disabled plugin ran into', async () => {
+    const p = plugin(
+      'e',
+      { enabled: false, configuration: { host: 'h' } },
+      'stopped'
+    )
+    const failed = { ...p, state: 'error' }
+    let listed = p
+    ;(window as unknown as { serverRoutesPrefix: string }).serverRoutesPrefix =
+      '/skServer'
+    vi.spyOn(window, 'alert').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (init?.method === 'POST') {
+        listed = failed
+        return new Response('{}', { status: 500 })
+      }
+      const body = String(url).endsWith('/plugins') ? [listed] : {}
+      return new Response(JSON.stringify(body), { status: 200 })
+    })
+    useStore.setState({
+      providerStatus: [
+        {
+          id: p.id,
+          message: 'Failed to load: missing import sk_y',
+          type: 'error',
+          statusType: 'plugin'
+        }
+      ]
+    } as never)
+    render(
+      <MemoryRouter>
+        <PluginConfigurationList />
+      </MemoryRouter>
+    )
+    fireEvent.click(await screen.findByText(p.name))
+    await screen.findByText(p.packageName)
+    const card = document.querySelector('.plugin-config-card') as HTMLElement
+    expect(within(card).queryByText(/missing import sk_y/)).toBeNull()
+
+    fireEvent.click(
+      card.querySelector('input[name="enabled"]') as HTMLInputElement
+    )
+
+    expect(await within(card).findByText(/missing import sk_y/)).toBeTruthy()
+  })
 })

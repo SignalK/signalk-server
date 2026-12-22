@@ -236,6 +236,34 @@ export default function PluginConfigurationList() {
     [plugins, selectPlugin, selectedPlugin]
   )
 
+  // A failed save may still have changed the plugin, e.g. enabled it with
+  // a binary that then failed to load, so show what the server has now
+  const refreshPlugin = useCallback(async (id: string) => {
+    try {
+      const response = await fetch(`${window.serverRoutesPrefix}/plugins`, {
+        credentials: 'same-origin'
+      })
+      if (response.status !== 200) {
+        return
+      }
+      const fetched = (await response.json()) as Plugin[]
+      const updated = fetched.find((plugin) => plugin.id === id)
+      if (!updated) {
+        return
+      }
+      setPlugins((prevPlugins) => {
+        const newPlugins = prevPlugins.map((plugin) =>
+          plugin.id === id ? updated : plugin
+        )
+        useStore.getState().setPlugins(newPlugins)
+        return newPlugins
+      })
+      setSelectedPlugin((prev) => (prev && prev.id === id ? updated : prev))
+    } catch (e) {
+      console.error(e)
+    }
+  }, [])
+
   const saveData = useCallback(
     async (id: string, data: PluginData): Promise<boolean> => {
       const response = await fetch(
@@ -251,6 +279,7 @@ export default function PluginConfigurationList() {
       if (response.status !== 200) {
         console.error(response)
         alert('Saving plugin settings failed')
+        await refreshPlugin(id)
         throw new Error('Save failed')
       }
 
@@ -270,7 +299,7 @@ export default function PluginConfigurationList() {
 
       return true
     },
-    []
+    [refreshPlugin]
   )
 
   useEffect(() => {
