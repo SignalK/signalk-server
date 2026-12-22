@@ -12,6 +12,7 @@ import fs from 'fs'
 import path from 'path'
 import { createDebug } from '../debug'
 import { parseGithubSlug } from './github-releases'
+import { readJsonFile, writeFileAtomic } from './fs-async'
 import { safeName } from './safe-name'
 
 const debug = createDebug('signalk-server:appstore:raw-metrics')
@@ -47,7 +48,7 @@ export interface RawMetricsClient {
     pkgName: string,
     githubUrl: string | undefined
   ): Promise<RawMetricsSample | undefined>
-  invalidate(): void
+  invalidate(): Promise<void>
 }
 
 async function fetchJson<T>(url: string): Promise<T | undefined> {
@@ -182,26 +183,17 @@ async function fetchNpmWeeklyDownloads(
 export function createRawMetricsClient(cacheDir: string): RawMetricsClient {
   const dir = path.join(cacheDir, 'raw-metrics')
 
-  function ensureDir() {
-    try {
-      fs.mkdirSync(dir, { recursive: true })
-    } catch (err) {
-      debug.enabled && debug('mkdir %s failed: %O', dir, err)
-    }
-  }
-
   function fileFor(pkgName: string): string {
     return path.join(dir, `${safeName(pkgName)}.json`)
   }
 
-  function readDisk(
+  async function readDisk(
     pkgName: string,
     expectedSlug: string | undefined
-  ): CachedEntry | undefined {
+  ): Promise<CachedEntry | undefined> {
     try {
-      const file = fileFor(pkgName)
-      if (!fs.existsSync(file)) return undefined
-      const entry = JSON.parse(fs.readFileSync(file, 'utf8')) as CachedEntry
+      const entry = await readJsonFile<CachedEntry>(fileFor(pkgName))
+      if (!entry) return undefined
       if (Date.now() - entry.writtenAt > CACHE_TTL_MS) return undefined
       if (entry.slug !== expectedSlug) return undefined
       return entry
@@ -211,21 +203,19 @@ export function createRawMetricsClient(cacheDir: string): RawMetricsClient {
     }
   }
 
-  function writeDisk(
+  async function writeDisk(
     pkgName: string,
     payload: RawMetricsSample,
     slug: string | undefined
   ) {
-    ensureDir()
     try {
-      fs.writeFileSync(
+      await writeFileAtomic(
         fileFor(pkgName),
         JSON.stringify({
           writtenAt: Date.now(),
           payload,
           slug
-        } satisfies CachedEntry),
-        'utf8'
+        } satisfies CachedEntry)
       )
     } catch (err) {
       debug.enabled && debug('writeDisk failed: %O', err)
@@ -236,7 +226,7 @@ export function createRawMetricsClient(cacheDir: string): RawMetricsClient {
     async get(pkgName, githubUrl) {
       const slug = parseGithubSlug(githubUrl)
       const slugKey = slug ? `${slug.owner}/${slug.repo}` : undefined
-      const disk = readDisk(pkgName, slugKey)
+      const disk = await readDisk(pkgName, slugKey)
       if (disk) return disk.payload
 
       const sources: RawMetricsSample['sources'] = {}
@@ -273,13 +263,13 @@ export function createRawMetricsClient(cacheDir: string): RawMetricsClient {
         sample.contributors !== undefined ||
         sample.downloadsPerWeek !== undefined
       ) {
-        writeDisk(pkgName, sample, slugKey)
+        await writeDisk(pkgName, sample, slugKey)
       }
       return sample
     },
-    invalidate() {
+    async invalidate() {
       try {
-        if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
+        await fs.promises.rm(dir, { recursive: true, force: true })
       } catch (err) {
         debug.enabled && debug('invalidate failed: %O', err)
       }
