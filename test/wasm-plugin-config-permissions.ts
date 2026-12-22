@@ -29,7 +29,9 @@ describe('Saved WASM plugin configuration file mode', function () {
     expect(JSON.parse(fs.readFileSync(configFile, 'utf8'))).to.deep.include({
       configuration: { token: 'secret' }
     })
-    expect(fs.statSync(configFile).mode & 0o777).to.equal(0o600)
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(configFile).mode & 0o777).to.equal(0o600)
+    }
   })
 
   it('is readable by the owner only when the file is created', () => {
@@ -37,6 +39,11 @@ describe('Saved WASM plugin configuration file mode', function () {
 
     writePluginConfig(configFile, { enabled: false })
 
-    expect(fs.statSync(configFile).mode & 0o777).to.equal(0o600)
+    expect(JSON.parse(fs.readFileSync(configFile, 'utf8'))).to.deep.equal({
+      enabled: false
+    })
+    if (process.platform !== 'win32') {
+      expect(fs.statSync(configFile).mode & 0o777).to.equal(0o600)
+    }
   })
 })
