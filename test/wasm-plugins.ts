@@ -1047,6 +1047,10 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
         })
       )
       buildProbe('sk_no_such_function')
+      fs.rmSync(
+        path.join(testConfigDirectory(), 'plugin-config-data', packageName),
+        { recursive: true, force: true }
+      )
 
       const port = await freeport()
       url = `http://0.0.0.0:${port}`
@@ -1110,6 +1114,18 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
       expect(response.status).to.equal(200)
       expect(getWasmPlugin(packageName)!.status).to.equal('running')
       expect(await waitForStatus((s) => s === 'started')).to.equal('started')
+      // Disabled at boot, so only the retry can have set up its VFS
+      expect(
+        fs.existsSync(
+          path.join(
+            testConfigDirectory(),
+            'plugin-config-data',
+            packageName,
+            'vfs',
+            'data'
+          )
+        )
+      ).to.equal(true)
     })
 
     it('stays disabled when disabled while an enable is loading it', async function () {

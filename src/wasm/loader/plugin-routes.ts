@@ -33,6 +33,7 @@ import {
 } from '../bindings/radar-provider'
 import {
   getPluginStoragePaths,
+  initializePluginVfs,
   readPluginConfig,
   writePluginConfig
 } from '../wasm-storage'
@@ -624,6 +625,8 @@ export function setupWasmPluginRoutes(
       plugin.id,
       plugin.packageName
     )
+    // A plugin disabled at boot never got its VFS directories
+    initializePluginVfs(storagePaths)
 
     const runtime = getWasmRuntime()
     let instance: WasmPluginInstance
@@ -682,6 +685,10 @@ export function setupWasmPluginRoutes(
 
     debug(`Successfully loaded WASM binary for ${plugin.id}`)
 
+    // Disabled while the binary was loading
+    if (!plugin.enabled) {
+      return
+    }
     debug(`Plugin enabled, starting...`)
     try {
       await startWasmPlugin(app, plugin.id)
@@ -737,11 +744,14 @@ export function setupWasmPluginRoutes(
           if (!plugin.enabled) {
             return
           }
-          if (plugin.status !== 'running') {
-            if (load) {
-              await loadAndStart()
+          if (load) {
+            // An enable reads the binary from disk even if an earlier save
+            // has meanwhile started the plugin from an older one
+            if (plugin.status === 'running') {
+              await stopWasmPlugin(plugin.id)
             }
-          } else {
+            await loadAndStart()
+          } else if (plugin.status === 'running') {
             // Restarted here rather than on saving, so a save that arrives
             // while an earlier one is starting the plugin is still applied
             await stopWasmPlugin(plugin.id)
