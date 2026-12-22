@@ -227,11 +227,19 @@ describe('load() gives the server a self identity', () => {
     expect(second.config.vesselName).to.equal('Dev Boat 1')
   })
 
-  it('bootstraps mmsi from urn:mrn:imo:mmsi: or bare 9-digit value', () => {
+  it('bootstraps mmsi from urn:mrn:imo:mmsi: URN', () => {
     process.env.BOOTSTRAP_SIGNALK_VESSEL_ID = 'urn:mrn:imo:mmsi:244123456'
     const first = loadFrom()
     expect(first.selfType).to.equal('mmsi')
     expect(first.selfId).to.equal('urn:mrn:imo:mmsi:244123456')
+    expect(readBaseDeltas()).to.deep.equal([selfDelta({ mmsi: '244123456' })])
+  })
+
+  it('bootstraps mmsi from a bare 9-digit value', () => {
+    process.env.BOOTSTRAP_SIGNALK_VESSEL_ID = '244123456'
+    const app = loadFrom()
+    expect(app.selfType).to.equal('mmsi')
+    expect(app.selfId).to.equal('urn:mrn:imo:mmsi:244123456')
     expect(readBaseDeltas()).to.deep.equal([selfDelta({ mmsi: '244123456' })])
   })
 

@@ -113,6 +113,9 @@ services:
       BOOTSTRAP_SIGNALK_VESSEL_NAME: Dev Boat 1
     volumes:
       - signalk_data:/home/node/.signalk
+
+volumes:
+  signalk_data:
 ```
 
 ## GPIO
