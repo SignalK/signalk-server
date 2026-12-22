@@ -39,7 +39,8 @@ let _updateWasmPluginConfig: (
   app: any,
   pluginId: string,
   configuration: any,
-  configPath: string
+  configPath: string,
+  options?: { restart?: boolean }
 ) => Promise<void>
 let _unloadWasmPlugin: (app: any, pluginId: string) => Promise<void>
 let _stopWasmPlugin: (pluginId: string) => Promise<void>
@@ -53,7 +54,8 @@ export function initializeLifecycleFunctions(
     app: any,
     pluginId: string,
     configuration: any,
-    configPath: string
+    configPath: string,
+    options?: { restart?: boolean }
   ) => Promise<void>,
   unloadWasmPlugin: (app: any, pluginId: string) => Promise<void>,
   stopWasmPlugin: (pluginId: string) => Promise<void>

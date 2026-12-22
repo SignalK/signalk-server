@@ -576,7 +576,8 @@ export function setupWasmPluginRoutes(
     app: any,
     pluginId: string,
     configuration: any,
-    configPath: string
+    configPath: string,
+    options?: { restart?: boolean }
   ) => Promise<void>,
   startWasmPlugin: (app: any, pluginId: string) => Promise<void>,
   unloadWasmPlugin: (app: any, pluginId: string) => Promise<void>,
@@ -602,14 +603,20 @@ export function setupWasmPluginRoutes(
   async function loadAndStart(): Promise<void> {
     debug(`Loading WASM binary for ${plugin.id}...`)
 
-    const packageJson = require(
-      path.join(plugin.packageLocation, plugin.packageName, 'package.json')
-    )
-    const wasmPath = path.join(
-      plugin.packageLocation,
-      plugin.packageName,
-      packageJson.wasmManifest
-    )
+    let wasmPath: string
+    try {
+      const packageJson = require(
+        path.join(plugin.packageLocation, plugin.packageName, 'package.json')
+      )
+      wasmPath = path.join(
+        plugin.packageLocation,
+        plugin.packageName,
+        packageJson.wasmManifest
+      )
+    } catch (error) {
+      reportLoadFailure(app, plugin, error)
+      throw error
+    }
     const capabilities = plugin.metadata.capabilities
 
     const storagePaths = getPluginStoragePaths(
@@ -715,26 +722,38 @@ export function setupWasmPluginRoutes(
       // Saving an enabled plugin whose binary did not load tries it again
       const load = plugin.enabled && (enabledChanged || !!plugin.loadError)
 
-      // Saved before any load or start, so a disable reaches the disk at
-      // once, even while an earlier enable is still starting the plugin
+      // Saved before any load, start or restart, so a disable reaches the
+      // disk at once, even while an earlier save is still starting the plugin
       await updateWasmPluginConfig(
         app,
         plugin.id,
         newConfig.configuration,
-        configPath
+        configPath,
+        { restart: false }
       )
 
-      if (load) {
+      if (plugin.enabled) {
         await queueLoad(plugin.id, async () => {
-          if (plugin.enabled && plugin.status !== 'running') {
-            await loadAndStart()
+          if (!plugin.enabled) {
+            return
+          }
+          if (plugin.status !== 'running') {
+            if (load) {
+              await loadAndStart()
+            }
+          } else {
+            // Restarted here rather than on saving, so a save that arrives
+            // while an earlier one is starting the plugin is still applied
+            await stopWasmPlugin(plugin.id)
+            await startWasmPlugin(app, plugin.id)
+            plugin.statusMessage = 'Configuration updated'
           }
           // Disabled while it was loading or starting
           if (!plugin.enabled && plugin.status === 'running') {
             await stopWasmPlugin(plugin.id)
           }
         })
-      } else if (!plugin.enabled && plugin.status === 'running') {
+      } else if (plugin.status === 'running') {
         debug(`Plugin disabled, stopping...`)
         await stopWasmPlugin(plugin.id)
       }
