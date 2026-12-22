@@ -729,6 +729,44 @@ describe('Display unit metadata', function () {
     expect(streamed!.displayUnits).to.include({ category: 'angle' })
   })
 
+  it('resolves display units in the full tree with the current preset', async () => {
+    // A path no other test gives an override.
+    const skPath = 'performance.polarSpeed'
+    await sendDelta(
+      {
+        context: 'vessels.self',
+        updates: [{ values: [{ path: skPath, value: 3 }] }]
+      },
+      `http://localhost:${port}/signalk/v1/api/_test/delta`
+    )
+    const treeDisplayUnits = async () => {
+      const vessel = await fetch(`${v1Api}/vessels/self`).then((r) => r.json())
+      return skPath.split('.').reduce((node, key) => node?.[key], vessel)?.meta
+        ?.displayUnits
+    }
+    const setActivePreset = (activePreset: string) =>
+      fetch(`http://localhost:${port}/signalk/v1/unitpreferences/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activePreset })
+      })
+
+    expect(await treeDisplayUnits()).to.include({
+      targetUnit: PRESET_SPEED_UNIT
+    })
+    try {
+      expect((await setActivePreset('imperial-us')).status).to.equal(200)
+      expect(await treeDisplayUnits()).to.include({ targetUnit: 'mph' })
+    } finally {
+      await setActivePreset('nautical-metric')
+    }
+    // The bulk endpoint reads the tree, so it shows an override left there.
+    const allMeta = await fetch(
+      `${v1Api}/vessels/self/meta?displayUnitsOverride=true`
+    ).then((r) => r.json())
+    expect(allMeta[skPath].displayUnits.override).to.deep.equal({})
+  })
+
   it('stores a custom unit with its conversion', async () => {
     await putSpeedMeta({
       category: 'custom',
