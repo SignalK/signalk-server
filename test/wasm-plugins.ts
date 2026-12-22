@@ -962,6 +962,148 @@ export function handle_ping(requestPtr: usize, requestLen: usize): string {
     })
   })
 
+  describe('Binary that does not load', () => {
+    const packageName = 'wasm-unloadable-probe'
+    const ascPath = path.join(__dirname, '..', 'node_modules', '.bin', 'asc')
+    let server: ServerInstance | null = null
+    let url: string
+
+    function probeDir(): string {
+      return path.join(testConfigDirectory(), 'node_modules', packageName)
+    }
+
+    /** Compile the probe, calling `importName` from start() when given */
+    function buildProbe(importName?: string): void {
+      fs.writeFileSync(
+        path.join(probeDir(), 'assembly', 'index.ts'),
+        `
+import { setStatus } from '@signalk/assemblyscript-plugin-sdk/assembly'
+${importName ? `@external("env", "${importName}")\ndeclare function ${importName}(): i32` : ''}
+
+export function plugin_name(): string {
+  return 'Unloadable probe'
+}
+
+export function plugin_schema(): string {
+  return '{"type":"object","properties":{}}'
+}
+
+export function plugin_start(configPtr: usize, configLen: usize): i32 {
+  setStatus('started')
+  ${importName ? `return ${importName}()` : 'return 0'}
+}
+
+export function plugin_stop(): i32 {
+  return 0
+}
+`
+      )
+      execSync(
+        `"${ascPath}" assembly/index.ts --outFile plugin.wasm --runtime incremental --exportRuntime`,
+        { cwd: probeDir(), stdio: 'inherit' }
+      )
+    }
+
+    async function listedProbe(): Promise<
+      (PluginInfo & { statusMessage: string }) | undefined
+    > {
+      const response = await fetch(`${url}/skServer/plugins`)
+      const plugins: (PluginInfo & { statusMessage: string })[] =
+        await response.json()
+      return plugins.find((p) => p.id === packageName)
+    }
+
+    async function waitForStatus(
+      predicate: (status: string) => boolean
+    ): Promise<string> {
+      let status = (await listedProbe())?.statusMessage ?? ''
+      for (let i = 0; i < 40 && !predicate(status); i++) {
+        await new Promise((r) => setTimeout(r, 50))
+        status = (await listedProbe())?.statusMessage ?? ''
+      }
+      return status
+    }
+
+    function setEnabled(enabled: boolean): Promise<Response> {
+      return fetch(`${url}/skServer/plugins/${packageName}/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled, configuration: {} })
+      })
+    }
+
+    before(async function () {
+      const dir = probeDir()
+      fs.rmSync(dir, { recursive: true, force: true })
+      fs.mkdirSync(path.join(dir, 'assembly'), { recursive: true })
+      fs.writeFileSync(
+        path.join(dir, 'package.json'),
+        JSON.stringify({
+          name: packageName,
+          version: '0.0.1',
+          description: 'Imports a function the server does not provide',
+          keywords: ['signalk-wasm-plugin'],
+          wasmManifest: 'plugin.wasm'
+        })
+      )
+      buildProbe('sk_no_such_function')
+
+      const port = await freeport()
+      url = `http://0.0.0.0:${port}`
+      server = await startServerP(port, false, wasmServerConfig)
+    })
+
+    after(async function () {
+      if (server) {
+        await server.stop()
+      }
+      fs.rmSync(probeDir(), { recursive: true, force: true })
+      fs.rmSync(
+        path.join(
+          testConfigDirectory(),
+          'plugin-config-data',
+          `${packageName}.json`
+        ),
+        { force: true }
+      )
+    })
+
+    it('is listed with the import it lacks as its error', async function () {
+      const status = await waitForStatus((s) => s.length > 0)
+      const probe = await listedProbe()
+
+      expect(probe, 'plugin should be in the plugins list').to.not.equal(
+        undefined
+      )
+      expect(probe!.type).to.equal('wasm')
+      expect(probe!.version).to.equal('0.0.1')
+      expect(probe!.description).to.equal(
+        'Imports a function the server does not provide'
+      )
+      expect(status).to.include('Failed to load')
+      expect(status).to.include('sk_no_such_function')
+    })
+
+    it('reports the reason again when enabling cannot load it', async function () {
+      const response = await setEnabled(true)
+      expect(response.status).to.equal(500)
+      expect(getWasmPlugin(packageName)!.status).to.equal('error')
+      expect((await listedProbe())!.statusMessage).to.include(
+        'sk_no_such_function'
+      )
+      await setEnabled(false)
+    })
+
+    it('runs once a fixed binary is enabled', async function () {
+      buildProbe()
+
+      const response = await setEnabled(true)
+      expect(response.status).to.equal(200)
+      expect(getWasmPlugin(packageName)!.status).to.equal('running')
+      expect(await waitForStatus((s) => s === 'started')).to.equal('started')
+    })
+  })
+
   describe('Endpoint access levels', () => {
     // The example plugin's endpoints as the loader records them
     const EXAMPLE_PERMISSIONS: PluginRoutePermission[] = [

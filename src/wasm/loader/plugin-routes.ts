@@ -53,6 +53,25 @@ export function backwardsCompat(url: string) {
 }
 
 /**
+ * Show why a plugin's binary did not load as its error in Plugin Config
+ */
+export function reportLoadFailure(
+  app: any,
+  plugin: WasmPlugin,
+  error: unknown
+): void {
+  const reason = error instanceof Error ? error.message : String(error)
+  // The runtime's own errors already say what failed to load
+  const message = reason.startsWith('Failed to load')
+    ? reason
+    : `Failed to load: ${reason}`
+  plugin.status = 'error'
+  plugin.state = 'error'
+  plugin.errorMessage = message
+  app.setPluginError?.(plugin.id, message)
+}
+
+/**
  * Handle /api/logs request directly in Node.js (for signalk-logviewer plugin)
  * Reading the logs means spawning journalctl or tail, which a WASM plugin
  * cannot do, and the up to 50000 lines can exceed the response size a WASM
@@ -626,13 +645,19 @@ export function setupWasmPluginRoutes(
           )
 
           const runtime = getWasmRuntime()
-          const instance = await runtime.loadPlugin(
-            plugin.packageName,
-            wasmPath,
-            storagePaths.vfsRoot,
-            capabilities,
-            app
-          )
+          let instance: WasmPluginInstance
+          try {
+            instance = await runtime.loadPlugin(
+              plugin.packageName,
+              wasmPath,
+              storagePaths.vfsRoot,
+              capabilities,
+              app
+            )
+          } catch (error) {
+            reportLoadFailure(app, plugin, error)
+            throw error
+          }
 
           let pluginName: string
           let schema: object
@@ -665,7 +690,12 @@ export function setupWasmPluginRoutes(
             cleanupWeatherProviders(plugin.packageName, app)
             cleanupRadarProviders(plugin.packageName, app)
           }
+          const recoversFromLoadFailure =
+            !plugin.instance && plugin.status === 'error'
           plugin.instance = instance
+          if (recoversFromLoadFailure) {
+            app.setPluginStatus?.(plugin.id, 'Loaded')
+          }
 
           plugin.name = pluginName
           plugin.schema = schema

@@ -19,7 +19,7 @@ import {
   readPluginConfig,
   writePluginConfig
 } from '../wasm-storage'
-import { setupWasmPluginRoutes } from './plugin-routes'
+import { reportLoadFailure, setupWasmPluginRoutes } from './plugin-routes'
 import { updateResourceProviderInstance } from '../bindings/resource-provider'
 import { updateWeatherProviderInstance } from '../bindings/weather-provider'
 import { updateRadarProviderInstance } from '../bindings/radar-provider'
@@ -172,6 +172,10 @@ export async function registerWasmPlugin(
 ): Promise<WasmPlugin> {
   debug(`Registering WASM plugin: ${packageName} from ${location}`)
 
+  // Derive plugin ID from npm package name (not from WASM exports)
+  // This ensures uniqueness via npm registry and prevents ID conflicts
+  const pluginId = derivePluginId(packageName)
+
   try {
     // Read package.json to get WASM metadata
     const packageJson = require(
@@ -186,24 +190,7 @@ export async function registerWasmPlugin(
 
     mountWasmStaticFiles(app, packageName, packageJson, location)
 
-    const capabilities: WasmCapabilities = {
-      network: packageJson.wasmCapabilities?.network || false,
-      storage: packageJson.wasmCapabilities?.storage || 'vfs-only',
-      dataRead: packageJson.wasmCapabilities?.dataRead !== false, // default true
-      dataWrite: packageJson.wasmCapabilities?.dataWrite !== false, // default true
-      serialPorts: packageJson.wasmCapabilities?.serialPorts || false,
-      putHandlers: packageJson.wasmCapabilities?.putHandlers || false,
-      httpEndpoints: packageJson.wasmCapabilities?.httpEndpoints || false,
-      resourceProvider: packageJson.wasmCapabilities?.resourceProvider || false,
-      weatherProvider: packageJson.wasmCapabilities?.weatherProvider || false,
-      radarProvider: packageJson.wasmCapabilities?.radarProvider || false,
-      rawSockets: packageJson.wasmCapabilities?.rawSockets || false,
-      bluetooth: packageJson.wasmCapabilities?.bluetooth || false
-    }
-
-    // Derive plugin ID from npm package name (not from WASM exports)
-    // This ensures uniqueness via npm registry and prevents ID conflicts
-    const pluginId = derivePluginId(packageName)
+    const capabilities = readCapabilities(packageJson)
     const storagePaths = getPluginStoragePaths(
       configPath,
       pluginId,
@@ -405,8 +392,104 @@ export async function registerWasmPlugin(
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     debug(`Failed to register WASM plugin ${packageName}: ${errorMsg}`)
-    throw new Error(`Failed to register WASM plugin: ${errorMsg}`)
+    if (wasmPlugins.has(pluginId)) {
+      throw new Error(`Failed to register WASM plugin: ${errorMsg}`)
+    }
+    return registerUnloadablePlugin(
+      app,
+      pluginId,
+      packageName,
+      metadata,
+      location,
+      configPath,
+      error
+    )
   }
+}
+
+function readCapabilities(packageJson: any): WasmCapabilities {
+  return {
+    network: packageJson.wasmCapabilities?.network || false,
+    storage: packageJson.wasmCapabilities?.storage || 'vfs-only',
+    dataRead: packageJson.wasmCapabilities?.dataRead !== false, // default true
+    dataWrite: packageJson.wasmCapabilities?.dataWrite !== false, // default true
+    serialPorts: packageJson.wasmCapabilities?.serialPorts || false,
+    putHandlers: packageJson.wasmCapabilities?.putHandlers || false,
+    httpEndpoints: packageJson.wasmCapabilities?.httpEndpoints || false,
+    resourceProvider: packageJson.wasmCapabilities?.resourceProvider || false,
+    weatherProvider: packageJson.wasmCapabilities?.weatherProvider || false,
+    radarProvider: packageJson.wasmCapabilities?.radarProvider || false,
+    rawSockets: packageJson.wasmCapabilities?.rawSockets || false,
+    bluetooth: packageJson.wasmCapabilities?.bluetooth || false
+  }
+}
+
+/**
+ * List a plugin whose binary could not be loaded, with the reason as its
+ * error, so it does not vanish from Plugin Config. Enabling it loads the
+ * binary from disk again, so a fixed plugin.wasm needs no server restart.
+ */
+function registerUnloadablePlugin(
+  app: any,
+  pluginId: string,
+  packageName: string,
+  metadata: any,
+  location: string,
+  configPath: string,
+  error: unknown
+): WasmPlugin {
+  const storagePaths = getPluginStoragePaths(configPath, pluginId, packageName)
+  const savedConfig = readPluginConfig(storagePaths.configFile)
+  const name = metadata.signalk?.displayName || packageName
+  const plugin: WasmPlugin = {
+    id: pluginId,
+    name,
+    type: 'wasm',
+    packageName,
+    version: metadata.version,
+    enabled: savedConfig.enabled || false,
+    enableDebug: savedConfig.enableDebug || false,
+    keywords: metadata.keywords || [],
+    packageLocation: location,
+    configPath,
+    metadata: {
+      id: pluginId,
+      name,
+      packageName,
+      version: metadata.version,
+      wasmManifest: metadata.wasmManifest,
+      capabilities: readCapabilities(metadata),
+      packageLocation: location
+    },
+    status: 'stopped',
+    schema: {},
+    configuration: savedConfig.configuration,
+    crashCount: 0,
+    restartBackoff: 1000,
+    description: metadata.description || '',
+    state: 'stopped'
+  }
+
+  addNodejsPluginCompat(plugin, pluginId)
+  wasmPlugins.set(pluginId, plugin)
+  if (app.plugins) {
+    app.plugins.push(plugin)
+  }
+  if (app.pluginsMap) {
+    app.pluginsMap[pluginId] = plugin
+  }
+  setupWasmPluginRoutes(
+    app,
+    plugin,
+    configPath,
+    _updateWasmPluginConfig,
+    _startWasmPlugin,
+    _unloadWasmPlugin,
+    _stopWasmPlugin
+  )
+  reportLoadFailure(app, plugin, error)
+  console.error(`WASM plugin ${packageName}: ${plugin.errorMessage}`)
+  return plugin
 }
 
 /**
