@@ -271,6 +271,11 @@ export default function PluginConfigurationList() {
     async (id: string, data: PluginData): Promise<boolean> => {
       const generation = (saveGenerations.current.get(id) ?? 0) + 1
       saveGenerations.current.set(id, generation)
+      // A WASM plugin listed after its binary failed to load has no schema
+      // yet; once a save loads the binary, the server has its real one
+      const failedToLoad =
+        useStore.getState().plugins.find((plugin) => plugin.id === id)
+          ?.state === 'error'
       const response = await fetch(
         `${window.serverRoutesPrefix}/plugins/${id}/config`,
         {
@@ -301,6 +306,10 @@ export default function PluginConfigurationList() {
       setSelectedPlugin((prev) =>
         prev && prev.id === id ? { ...prev, data } : prev
       )
+
+      if (failedToLoad) {
+        await refreshPlugin(id, generation)
+      }
 
       return true
     },

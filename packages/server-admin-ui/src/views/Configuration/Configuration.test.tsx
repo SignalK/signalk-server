@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, fireEvent, within } from '@testing-library/react'
+import { act, render, screen, fireEvent, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import PluginConfigurationList from './Configuration'
 import { useStore } from '../../store'
@@ -147,6 +147,10 @@ describe('plugin configuration card status', () => {
       data: { ...p.data, enabled: true }
     }
     let releaseRefresh: () => void = () => {}
+    let staleRefreshHandled: () => void = () => {}
+    const staleRefreshDone = new Promise<void>((resolve) => {
+      staleRefreshHandled = resolve
+    })
     let posts = 0
     let refreshes = 0
     ;(window as unknown as { serverRoutesPrefix: string }).serverRoutesPrefix =
@@ -168,7 +172,16 @@ describe('plugin configuration card status', () => {
       await new Promise<void>((resolve) => {
         releaseRefresh = resolve
       })
-      return new Response(JSON.stringify([stale]), { status: 200 })
+      const response = new Response(JSON.stringify([stale]), { status: 200 })
+      const readBody = response.json.bind(response)
+      // The refresh handles the body in the microtasks after reading it,
+      // which all run before this timer
+      response.json = () =>
+        readBody().then((body: unknown) => {
+          setTimeout(staleRefreshHandled, 0)
+          return body
+        })
+      return response
     })
     render(
       <MemoryRouter>
@@ -187,8 +200,44 @@ describe('plugin configuration card status', () => {
     await vi.waitFor(() => expect(posts).toBe(2))
     await vi.waitFor(() => expect(enabled().checked).toBe(false))
 
-    releaseRefresh()
-    await new Promise((r) => setTimeout(r, 20))
+    await act(async () => {
+      releaseRefresh()
+      await staleRefreshDone
+    })
     expect(enabled().checked).toBe(false)
+  })
+
+  it('shows the schema of a plugin once its binary has loaded', async () => {
+    const stub = {
+      ...plugin('g', { enabled: false }, 'error'),
+      schema: {}
+    }
+    const recovered = plugin('g', { enabled: true }, 'started')
+    let listed = stub
+    ;(window as unknown as { serverRoutesPrefix: string }).serverRoutesPrefix =
+      '/skServer'
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (init?.method === 'POST') {
+        listed = recovered
+        return new Response('{}', { status: 200 })
+      }
+      const body = String(url).endsWith('/plugins') ? [listed] : {}
+      return new Response(JSON.stringify(body), { status: 200 })
+    })
+    render(
+      <MemoryRouter>
+        <PluginConfigurationList />
+      </MemoryRouter>
+    )
+    fireEvent.click(await screen.findByText(stub.name))
+    await screen.findByText(stub.packageName)
+    const card = document.querySelector('.plugin-config-card') as HTMLElement
+    expect(within(card).queryByText('Host')).toBeNull()
+
+    fireEvent.click(
+      card.querySelector('input[name="enabled"]') as HTMLInputElement
+    )
+
+    expect(await within(card).findByText('Host')).toBeTruthy()
   })
 })
