@@ -326,7 +326,7 @@ The server does not look in the global `node_modules`, so `npm install -g` does 
 ## Step 7: Enable in Admin UI
 
 1. Navigate to **Server** → **Plugin Config**
-2. Find "My Rust Plugin" (the name `plugin_name` returns). A plugin whose binary does not load (a missing WASM file, or an import the server does not provide) is still listed, with the reason as its status. Enabling it loads the binary again, so a rebuilt one needs no restart. A plugin whose `package.json` the server cannot read is skipped without a message
+2. Find "My Rust Plugin" (the name `plugin_name` returns). A plugin whose binary does not load (a missing WASM file, an import the server does not provide, or a missing `plugin_start` or `plugin_stop` export) is still listed, with the reason as its status. Enabling it loads the binary again, so a rebuilt one needs no restart. A plugin whose `package.json` the server cannot read is skipped without a message
 3. Click **Enable**
 4. Configure settings
 5. Click **Submit**

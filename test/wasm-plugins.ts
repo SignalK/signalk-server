@@ -972,8 +972,11 @@ export function handle_ping(requestPtr: usize, requestLen: usize): string {
       return path.join(testConfigDirectory(), 'node_modules', packageName)
     }
 
-    /** Compile the probe, calling `importName` from start() when given */
-    function buildProbe(importName?: string): void {
+    /**
+     * Compile the probe, calling `importName` from start() when given and
+     * leaving out plugin_stop() unless `withStop`
+     */
+    function buildProbe(importName?: string, withStop = true): void {
       fs.writeFileSync(
         path.join(probeDir(), 'assembly', 'index.ts'),
         `
@@ -992,10 +995,7 @@ export function plugin_start(configPtr: usize, configLen: usize): i32 {
   setStatus('started')
   ${importName ? `return ${importName}()` : 'return 0'}
 }
-
-export function plugin_stop(): i32 {
-  return 0
-}
+${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
 `
       )
       execSync(
@@ -1090,6 +1090,17 @@ export function plugin_stop(): i32 {
       expect(getWasmPlugin(packageName)!.status).to.equal('error')
       expect((await listedProbe())!.statusMessage).to.include(
         'sk_no_such_function'
+      )
+      await setEnabled(false)
+    })
+
+    it('names a missing required export', async function () {
+      buildProbe(undefined, false)
+
+      const response = await setEnabled(true)
+      expect(response.status).to.equal(500)
+      expect((await listedProbe())!.statusMessage).to.include(
+        'Missing export plugin_stop'
       )
       await setEnabled(false)
     })
