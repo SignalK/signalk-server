@@ -1,4 +1,6 @@
 import { expect } from 'chai'
+import { Value } from '@sinclair/typebox/value'
+import { typebox } from '@signalk/server-api'
 import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
 import { startServerP } from './servertestutilities'
 
@@ -20,7 +22,9 @@ describe('Discovery document at /signalk', function () {
 
   it('lists the v2 REST API next to v1', async function () {
     const res = await fetch(`http://localhost:${port}/signalk`)
-    const { endpoints } = await res.json()
+    const discovery = await res.json()
+    expect(Value.Check(typebox.DiscoveryDataSchema, discovery)).to.equal(true)
+    const { endpoints } = discovery
 
     expect(endpoints.v1['signalk-http']).to.equal(
       `http://localhost:${port}/signalk/v1/api/`

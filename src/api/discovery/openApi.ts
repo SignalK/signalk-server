@@ -2,6 +2,8 @@ import { OpenApiDescription } from '../swagger'
 import { typeboxToOpenApiSchemas } from '../openApiSchemas'
 import {
   DiscoveryDataSchema,
+  V1EndpointSchema,
+  V2EndpointSchema,
   PluginMetaDataSchema,
   FeaturesModelSchema
 } from '@signalk/server-api/typebox'
@@ -28,6 +30,8 @@ const discoveryApiDoc = {
   components: {
     schemas: typeboxToOpenApiSchemas([
       DiscoveryDataSchema,
+      V1EndpointSchema,
+      V2EndpointSchema,
       PluginMetaDataSchema,
       FeaturesModelSchema
     ]),
