@@ -12,6 +12,7 @@ import fs from 'fs'
 import path from 'path'
 import { createDebug } from '../debug'
 import { fetchFromCdn } from './cdn'
+import { isNotFound, writeFileAtomic } from './fs-async'
 import { safeName } from './safe-name'
 
 const debug = createDebug('signalk-server:appstore:icon-bytes')
@@ -45,10 +46,23 @@ export interface StoredIcon {
   version: string
 }
 
+/**
+ * The icons on disk at one moment, for a request or background pass that
+ * looks up many packages. Not kept beyond it: disk stays the only record.
+ */
+export interface IconSnapshot {
+  /** Version of the stored icon for the package, if any. */
+  version(pkgName: string): string | undefined
+  /** Note an icon this pass downloaded, without reading the directory. */
+  record(pkgName: string, version: string): void
+}
+
 export interface IconBytesCache {
   storeRoot(): string
   /** Resolve a stored icon for the given plugin (latest version wins). */
-  read(pkgName: string): StoredIcon | undefined
+  read(pkgName: string): Promise<StoredIcon | undefined>
+  /** Read the icon directory once for many lookups. */
+  snapshot(): Promise<IconSnapshot>
   /**
    * Download and persist the icon bytes from the package CDN. Returns the
    * stored record, or null on failure or when cdnUrl is not a CDN URL.
@@ -59,7 +73,7 @@ export interface IconBytesCache {
     cdnUrl: string
   ): Promise<StoredIcon | null>
   /** Remove every cached icon byte. Used by /appstore/refresh. */
-  invalidate(): void
+  invalidate(): Promise<void>
 }
 
 function extForContentType(ct: string): string | undefined {
@@ -67,93 +81,125 @@ function extForContentType(ct: string): string | undefined {
   return EXTENSION_FOR_CT[base]
 }
 
+interface IconFile {
+  entry: string
+  /** safeName of the package */
+  pkg: string
+  version: string
+  ext: string
+}
+
+// Filenames are `${safeName(pkg)}@${version}.${ext}`. A scoped name keeps
+// its leading `@`, so the version starts after the last one.
+function parseIconFile(entry: string): IconFile | undefined {
+  if (entry.startsWith('.')) return undefined
+  const at = entry.lastIndexOf('@')
+  const dot = entry.lastIndexOf('.')
+  if (at <= 0 || dot <= at + 1) return undefined
+  return {
+    entry,
+    pkg: entry.slice(0, at),
+    version: entry.slice(at + 1, dot),
+    ext: entry.slice(dot + 1)
+  }
+}
+
 export function createIconBytesCache(cacheDir: string): IconBytesCache {
   const root = path.join(cacheDir, 'icon-bytes')
 
-  function ensureRoot() {
-    try {
-      fs.mkdirSync(root, { recursive: true })
-    } catch (err) {
-      debug.enabled && debug('mkdir %s failed: %O', root, err)
-    }
-  }
-
-  function purgeOldVersions(pkgName: string, keepVersion?: string) {
-    // Drop the existsSync probe and readdir directly: avoids a TOCTOU
-    // window where another process removes `root` between the two
-    // calls. ENOENT just means there's nothing to purge.
+  async function listIconFiles(): Promise<IconFile[]> {
     let entries: string[]
     try {
-      entries = fs.readdirSync(root)
+      entries = await fs.promises.readdir(root)
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        debug.enabled && debug('purgeOldVersions %s failed: %O', pkgName, err)
+      if (!isNotFound(err)) {
+        debug.enabled && debug('readdir %s failed: %O', root, err)
       }
-      return
+      return []
     }
-    const prefix = `${safeName(pkgName)}@`
-    const keep = keepVersion ? `${prefix}${keepVersion}.` : undefined
+    const files: IconFile[] = []
     for (const entry of entries) {
-      if (!entry.startsWith(prefix)) continue
-      if (keep && entry.startsWith(keep)) continue
+      const file = parseIconFile(entry)
+      if (file) files.push(file)
+    }
+    return files
+  }
+
+  async function newest(
+    files: IconFile[]
+  ): Promise<{ file: IconFile; stat: fs.Stats } | undefined> {
+    let best: { file: IconFile; stat: fs.Stats } | undefined
+    for (const file of files) {
       try {
-        fs.unlinkSync(path.join(root, entry))
-        debug.enabled && debug('purged stale icon %s', entry)
+        const stat = await fs.promises.stat(path.join(root, file.entry))
+        if (!best || stat.mtimeMs > best.stat.mtimeMs) best = { file, stat }
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-          debug.enabled && debug('purge %s failed: %O', entry, err)
+        // Removed by a purge or a refresh since the listing.
+        if (!isNotFound(err)) {
+          debug.enabled && debug('stat %s failed: %O', file.entry, err)
+        }
+      }
+    }
+    return best
+  }
+
+  async function purgeOldVersions(pkgName: string, keepVersion: string) {
+    const pkg = safeName(pkgName)
+    for (const file of await listIconFiles()) {
+      if (file.pkg !== pkg || file.version === keepVersion) continue
+      try {
+        await fs.promises.unlink(path.join(root, file.entry))
+        debug.enabled && debug('purged stale icon %s', file.entry)
+      } catch (err) {
+        if (!isNotFound(err)) {
+          debug.enabled && debug('purge %s failed: %O', file.entry, err)
         }
       }
     }
   }
 
-  function findStored(pkgName: string): StoredIcon | undefined {
-    const prefix = `${safeName(pkgName)}@`
-    let best: { entry: string; mtime: number } | undefined
-    // Skip the existsSync pre-check: another process could remove
-    // root between the check and the readdirSync call. Let
-    // readdirSync throw ENOENT and let the catch below treat it the
-    // same as any other read error — consistent with purgeOldVersions
-    // in the same file.
-    try {
-      for (const entry of fs.readdirSync(root)) {
-        if (!entry.startsWith(prefix)) continue
-        const full = path.join(root, entry)
-        const stat = fs.statSync(full)
-        if (!best || stat.mtimeMs > best.mtime) {
-          best = { entry, mtime: stat.mtimeMs }
-        }
-      }
-    } catch (err) {
-      debug.enabled && debug('findStored %s failed: %O', pkgName, err)
-      return undefined
+  async function findStored(pkgName: string): Promise<StoredIcon | undefined> {
+    const pkg = safeName(pkgName)
+    const ofPkg = async () =>
+      (await listIconFiles()).filter((f) => f.pkg === pkg)
+    const listed = await ofPkg()
+    if (listed.length === 0) return undefined
+    // Every listed file gone means a download replaced it meanwhile; its
+    // replacement is in a fresh listing.
+    const found = (await newest(listed)) ?? (await newest(await ofPkg()))
+    if (!found) return undefined
+    return {
+      path: path.join(root, found.file.entry),
+      contentType: guessContentTypeFromExt(found.file.ext),
+      size: found.stat.size,
+      writtenAt: found.stat.mtimeMs,
+      version: found.file.version
     }
-    if (!best) return undefined
-    const full = path.join(root, best.entry)
-    const ext = best.entry.split('.').pop() || ''
-    const contentType = guessContentTypeFromExt(ext)
-    // Filenames are `${safeName(pkg)}@${version}.${ext}`, so the version is
-    // whatever sits between the prefix and the extension.
-    const version = best.entry.slice(
-      prefix.length,
-      best.entry.length - (ext.length + 1)
-    )
-    // Re-stat for the size: a concurrent purgeOldVersions or a manual
-    // /appstore/refresh between the loop and here could have removed
-    // the file. Treat that as "not stored" rather than throwing.
-    let size: number
-    try {
-      size = fs.statSync(full).size
-    } catch (err) {
-      debug.enabled && debug('findStored %s re-stat failed: %O', pkgName, err)
-      return undefined
+  }
+
+  async function snapshot(): Promise<IconSnapshot> {
+    const byPkg = new Map<string, IconFile[]>()
+    for (const file of await listIconFiles()) {
+      const list = byPkg.get(file.pkg)
+      if (list) list.push(file)
+      else byPkg.set(file.pkg, [file])
+    }
+    const versions = new Map<string, string>()
+    for (const [pkg, files] of byPkg) {
+      // Only an interrupted purge leaves two versions; stat just those.
+      const version =
+        files.length === 1
+          ? files[0].version
+          : (await newest(files))?.file.version
+      if (version !== undefined) versions.set(pkg, version)
     }
     return {
-      path: full,
-      contentType,
-      size,
-      writtenAt: best.mtime,
-      version
+      version(pkgName) {
+        return versions.get(safeName(pkgName))
+      },
+      record(pkgName, version) {
+        versions.set(safeName(pkgName), version)
+      }
     }
   }
 
@@ -214,22 +260,21 @@ export function createIconBytesCache(cacheDir: string): IconBytesCache {
         debug('no extension mapping for content-type %s', contentType)
       return null
     }
-    ensureRoot()
     const filename = `${safeName(pkgName)}@${version}.${ext}`
     const full = path.join(root, filename)
     try {
-      await fs.promises.writeFile(full, bytes)
-      purgeOldVersions(pkgName, version)
-      return {
-        path: full,
-        contentType: contentType.split(';')[0].trim(),
-        size: bytes.byteLength,
-        writtenAt: Date.now(),
-        version
-      }
+      await writeFileAtomic(full, bytes)
     } catch (err) {
       debug.enabled && debug('write %s failed: %O', full, err)
       return null
+    }
+    await purgeOldVersions(pkgName, version)
+    return {
+      path: full,
+      contentType: contentType.split(';')[0].trim(),
+      size: bytes.byteLength,
+      writtenAt: Date.now(),
+      version
     }
   }
 
@@ -240,12 +285,13 @@ export function createIconBytesCache(cacheDir: string): IconBytesCache {
     read(pkgName) {
       return findStored(pkgName)
     },
-    async download(pkgName, version, cdnUrl) {
+    snapshot,
+    download(pkgName, version, cdnUrl) {
       return downloadBytes(pkgName, version, cdnUrl)
     },
-    invalidate() {
+    async invalidate() {
       try {
-        fs.rmSync(root, { recursive: true, force: true })
+        await fs.promises.rm(root, { recursive: true, force: true })
       } catch (err) {
         debug.enabled && debug('invalidate failed: %O', err)
       }

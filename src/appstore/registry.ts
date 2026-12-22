@@ -8,11 +8,12 @@
  *     http://www.apache.org/licenses/LICENSE-2.0
  */
 
-import { type Static, Type } from '@sinclair/typebox'
+import { type Static, type TSchema, Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import fs from 'fs'
 import path from 'path'
 import { createDebug } from '../debug'
+import { readJsonFile, writeFileAtomic } from './fs-async'
 import { safeName } from './safe-name'
 import { type IndicatorCheck, PluginCiSchema } from './schemas'
 
@@ -134,7 +135,7 @@ export interface RegistryClient {
   getIndex(): Promise<RegistryIndex | undefined>
   getPlugin(name: string): Promise<RegistryPluginDetail | undefined>
   getIndexEntry(name: string): Promise<RegistryIndexEntry | undefined>
-  invalidate(): void
+  invalidate(): Promise<void>
   baseUrl(): string
 }
 
@@ -175,78 +176,52 @@ export function createRegistryClient(
   const indexFile = cacheDir ? path.join(cacheDir, 'index.json') : undefined
   const pluginsDir = cacheDir ? path.join(cacheDir, 'plugins') : undefined
 
-  function ensureDir(dir: string) {
-    try {
-      fs.mkdirSync(dir, { recursive: true })
-    } catch (err) {
-      debug.enabled && debug('mkdir %s failed: %O', dir, err)
-    }
-  }
+  // Bumped by invalidate(): a fetch a refresh overtook must not write back.
+  let generation = 0
 
-  function readIndexFromDisk(): IndexEntry | undefined {
-    if (!indexFile) return undefined
+  async function readValidated<T>(
+    file: string | undefined,
+    schema: TSchema,
+    what: string
+  ): Promise<T | undefined> {
+    if (!file) return undefined
     try {
-      if (!fs.existsSync(indexFile)) return undefined
-      const raw = fs.readFileSync(indexFile, 'utf8')
-      const parsed = JSON.parse(raw)
-      if (!Value.Check(IndexEntrySchema, parsed)) {
-        debug.enabled &&
-          debug('readIndex: cached file failed schema validation')
+      const parsed = await readJsonFile<unknown>(file)
+      if (parsed === undefined) return undefined
+      if (!Value.Check(schema, parsed)) {
+        debug.enabled && debug('%s: cached file failed schema validation', what)
         return undefined
       }
-      return parsed
+      return parsed as T
     } catch (err) {
-      debug.enabled && debug('readIndex failed: %O', err)
+      debug.enabled && debug('%s failed: %O', what, err)
       return undefined
     }
   }
 
-  function writeIndexToDisk(payload: RegistryIndex) {
-    if (!cacheDir || !indexFile) return
-    ensureDir(cacheDir)
-    const entry: IndexEntry = { writtenAt: Date.now(), payload }
+  async function writeEntry(
+    file: string | undefined,
+    payload: unknown,
+    writtenIn: number,
+    what: string
+  ) {
+    if (!file || writtenIn !== generation) return
     try {
-      fs.writeFileSync(indexFile, JSON.stringify(entry), 'utf8')
-    } catch (err) {
-      debug.enabled && debug('writeIndex failed: %O', err)
-    }
-  }
-
-  function readPluginFromDisk(name: string): PluginEntry | undefined {
-    if (!pluginsDir) return undefined
-    try {
-      const file = path.join(pluginsDir, `${safeName(name)}.json`)
-      if (!fs.existsSync(file)) return undefined
-      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
-      if (!Value.Check(PluginEntrySchema, parsed)) {
-        debug.enabled &&
-          debug('readPlugin %s: cached file failed schema validation', name)
-        return undefined
-      }
-      return parsed
-    } catch (err) {
-      debug.enabled && debug('readPlugin failed for %s: %O', name, err)
-      return undefined
-    }
-  }
-
-  function writePluginToDisk(name: string, payload: RegistryPluginDetail) {
-    if (!pluginsDir) return
-    ensureDir(pluginsDir)
-    const entry: PluginEntry = { writtenAt: Date.now(), payload }
-    try {
-      fs.writeFileSync(
-        path.join(pluginsDir, `${safeName(name)}.json`),
-        JSON.stringify(entry),
-        'utf8'
+      await writeFileAtomic(
+        file,
+        JSON.stringify({ writtenAt: Date.now(), payload })
       )
     } catch (err) {
-      debug.enabled && debug('writePlugin failed for %s: %O', name, err)
+      debug.enabled && debug('%s failed: %O', what, err)
     }
   }
 
-  let indexMemo: IndexEntry | undefined
-  let lookupCache: Map<string, RegistryIndexEntry> | undefined
+  function pluginFile(name: string): string | undefined {
+    return pluginsDir
+      ? path.join(pluginsDir, `${safeName(name)}.json`)
+      : undefined
+  }
+
   // Coalesces concurrent callers when the cache is stale so we don't
   // fan out N parallel network fetches under load. One entry per
   // plugin for getPlugin(); a single cell for the index.
@@ -256,66 +231,57 @@ export function createRegistryClient(
     Promise<RegistryPluginDetail | undefined>
   > = new Map()
 
-  function buildLookup(idx: RegistryIndex): Map<string, RegistryIndexEntry> {
-    const map = new Map<string, RegistryIndexEntry>()
-    for (const entry of idx.plugins) {
-      map.set(entry.name, entry)
+  async function getIndex(): Promise<RegistryIndex | undefined> {
+    const disk = await readValidated<IndexEntry>(
+      indexFile,
+      IndexEntrySchema,
+      'readIndex'
+    )
+    if (disk && Date.now() - disk.writtenAt < indexTtl) {
+      return disk.payload
     }
-    return map
+    if (indexInFlight) return indexInFlight
+    const fetchedIn = generation
+    const inFlight = (async () => {
+      const fresh = await fetchJson<RegistryIndex>(
+        `${baseUrl}/index.json`,
+        RegistryIndexSchema,
+        timeoutMs
+      )
+      if (fresh) {
+        await writeEntry(indexFile, fresh, fetchedIn, 'writeIndex')
+        return fresh
+      }
+      return disk?.payload
+    })()
+    indexInFlight = inFlight
+    try {
+      return await inFlight
+    } finally {
+      if (indexInFlight === inFlight) indexInFlight = undefined
+    }
   }
 
   return {
-    async getIndex(): Promise<RegistryIndex | undefined> {
-      if (indexMemo && Date.now() - indexMemo.writtenAt < indexTtl) {
-        return indexMemo.payload
-      }
-      const disk = readIndexFromDisk()
-      if (disk && Date.now() - disk.writtenAt < indexTtl) {
-        indexMemo = disk
-        lookupCache = buildLookup(disk.payload)
-        return disk.payload
-      }
-      if (indexInFlight) return indexInFlight
-      indexInFlight = (async () => {
-        const fresh = await fetchJson<RegistryIndex>(
-          `${baseUrl}/index.json`,
-          RegistryIndexSchema,
-          timeoutMs
-        )
-        if (fresh) {
-          indexMemo = { writtenAt: Date.now(), payload: fresh }
-          lookupCache = buildLookup(fresh)
-          writeIndexToDisk(fresh)
-          return fresh
-        }
-        if (disk) {
-          indexMemo = disk
-          lookupCache = buildLookup(disk.payload)
-          return disk.payload
-        }
-        return undefined
-      })()
-      try {
-        return await indexInFlight
-      } finally {
-        indexInFlight = undefined
-      }
-    },
+    getIndex,
 
     async getIndexEntry(name: string): Promise<RegistryIndexEntry | undefined> {
-      if (!lookupCache) {
-        await this.getIndex()
-      }
-      return lookupCache?.get(name)
+      return (await getIndex())?.plugins.find((entry) => entry.name === name)
     },
 
     async getPlugin(name: string): Promise<RegistryPluginDetail | undefined> {
-      const disk = readPluginFromDisk(name)
+      const file = pluginFile(name)
+      const disk = await readValidated<PluginEntry>(
+        file,
+        PluginEntrySchema,
+        `readPlugin ${name}`
+      )
       if (disk && Date.now() - disk.writtenAt < pluginTtl) {
         return disk.payload
       }
       const existing = pluginInFlight.get(name)
       if (existing) return existing
+      const fetchedIn = generation
       const promise = (async () => {
         const fresh = await fetchJson<RegistryPluginDetail>(
           `${baseUrl}/plugins/${safeName(name)}.json`,
@@ -323,7 +289,7 @@ export function createRegistryClient(
           timeoutMs
         )
         if (fresh) {
-          writePluginToDisk(name, fresh)
+          await writeEntry(file, fresh, fetchedIn, `writePlugin ${name}`)
           return fresh
         }
         return disk?.payload
@@ -332,27 +298,20 @@ export function createRegistryClient(
       try {
         return await promise
       } finally {
-        pluginInFlight.delete(name)
+        if (pluginInFlight.get(name) === promise) pluginInFlight.delete(name)
       }
     },
 
-    invalidate() {
-      indexMemo = undefined
-      lookupCache = undefined
+    async invalidate() {
+      generation++
       indexInFlight = undefined
       pluginInFlight.clear()
-      if (indexFile && fs.existsSync(indexFile)) {
+      for (const target of [indexFile, pluginsDir]) {
+        if (!target) continue
         try {
-          fs.unlinkSync(indexFile)
+          await fs.promises.rm(target, { recursive: true, force: true })
         } catch (err) {
-          debug.enabled && debug('invalidate index failed: %O', err)
-        }
-      }
-      if (pluginsDir && fs.existsSync(pluginsDir)) {
-        try {
-          fs.rmSync(pluginsDir, { recursive: true, force: true })
-        } catch (err) {
-          debug.enabled && debug('invalidate plugins dir failed: %O', err)
+          debug.enabled && debug('invalidate %s failed: %O', target, err)
         }
       }
     },
