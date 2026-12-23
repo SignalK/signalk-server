@@ -91,6 +91,10 @@ export async function startWasmPlugin(
     await previousMutex
     debug(`Plugin ${pluginId} acquired start mutex`)
     try {
+      // Disabled while it waited for the plugins starting before it
+      if (!plugin.enabled) {
+        return
+      }
       await startWasmPluginInternal(app, plugin, pluginId)
     } finally {
       debug(`Plugin ${pluginId} releasing start mutex`)
