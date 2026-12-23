@@ -1,4 +1,5 @@
 import type { MetaData } from '../../store'
+import type { LoginStatus } from '../../store/types'
 
 const NOTIFICATIONS_PREFIX = 'notifications.'
 
@@ -14,6 +15,10 @@ export interface ResolvedDisplayName {
   metaPath: string
 }
 
+// A blank displayName counts as none, as it does for the label suggestions.
+const isName = (name: unknown): name is string =>
+  typeof name === 'string' && name.trim() !== ''
+
 // A row shows exactly the displayName stored at its own path — no
 // ancestor inheritance, so what is displayed is always literally what is
 // in the metadata. The single mapping rule: a notifications.<dataPath>
@@ -24,15 +29,23 @@ export function resolveDisplayName(
 ): ResolvedDisplayName | null {
   if (!contextMeta || !path) return null
   const own = contextMeta[path]?.displayName
-  if (typeof own === 'string' && own) {
+  if (isName(own)) {
     return { name: own, metaPath: path }
   }
   const dataPath = notificationDataPath(path)
   if (dataPath) {
     const mapped = contextMeta[dataPath]?.displayName
-    if (typeof mapped === 'string' && mapped) {
+    if (isName(mapped)) {
       return { name: mapped, metaPath: dataPath }
     }
   }
   return null
+}
+
+// meta.displayName is written with an admin-only PUT.
+export function canWriteDisplayName(loginStatus: LoginStatus): boolean {
+  return (
+    !loginStatus.authenticationRequired ||
+    (loginStatus.status === 'loggedIn' && loginStatus.userLevel === 'admin')
+  )
 }
