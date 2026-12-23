@@ -125,7 +125,9 @@ module.exports = function (app) {
       return
     }
     const isAdmin = req.skPrincipal.permissions === 'admin'
-    const isOwnDevice = req.skPrincipal.identifier === req.params.deviceId
+    const isOwnDevice =
+      req.skPrincipal.principalType === 'device' &&
+      req.skPrincipal.identifier === req.params.deviceId
     if (!isAdmin && !isOwnDevice) {
       res.status(403).send('Forbidden')
       return
