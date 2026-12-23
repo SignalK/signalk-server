@@ -56,11 +56,21 @@ export interface GATTSubscriptionDescriptor {
   }[]
   /** Failover configuration */
   failover?: {
-    /** Enable failover to another provider on disconnect (default: true) */
+    /**
+     * Move the subscription to another provider that sees the device when
+     * its provider goes away or cannot reconnect it for a while
+     * (default: true)
+     */
     enabled: boolean
-    /** dBm advantage required for proactive migration */
+    /**
+     * dBm advantage required for proactive migration. Reserved: the server
+     * does not move a connected subscription.
+     */
     migrationThreshold?: number
-    /** Seconds the better signal must hold before migrating (default: 60) */
+    /**
+     * Seconds the better signal must hold before migrating. Reserved: the
+     * server does not move a connected subscription.
+     */
     migrationHoldTime?: number
   }
 }

@@ -91,6 +91,8 @@ plugin.stop = async function () {
 
 The descriptor declares notifications, polled reads (optionally with a write-before-read), one-time init writes, and periodic writes. The provider executes the full lifecycle (connect → discover → subscribe → reads/writes) and re-runs it on disconnect. See `GATTSubscriptionDescriptor` and `GATTSubscriptionHandle` in `@signalk/server-api` for the full type definitions.
 
+When the provider holding a subscription goes away (a gateway goes offline, a provider plugin stops) or cannot bring the device back for a while, the server moves the subscription to another provider that sees the device, or, when no other provider sees it, opens it again on the same one. The handle stays the same: `onDisconnect` fires when the link drops, `onConnect` when it is up again, and notifications continue through the same callback. Set `failover: { enabled: false }` in the descriptor to keep a subscription on its provider; it is then released when that provider goes away. A subscription is not moved while its device is connected, even when another provider hears it better.
+
 Release your devices in `plugin.stop()`, as above. Once `stop()` has returned or failed, the server also releases any GATT claims the plugin still holds, and closes connections that come up after that.
 
 ### Raw GATT Connection
