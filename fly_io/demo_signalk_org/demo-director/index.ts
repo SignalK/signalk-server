@@ -213,6 +213,7 @@ export default function (app: ServerAPI): Plugin {
   let advancing = false
   let lastPosition: Position | undefined
   let rejoining = false
+  let rejoinPending = false
   let nightSince: number | undefined
   let historyTimer: ReturnType<typeof setInterval> | undefined
   let historyStart: ReturnType<typeof setTimeout> | undefined
@@ -409,17 +410,26 @@ export default function (app: ServerAPI): Plugin {
   }
 
   // After a reset the active route still points where the boat stranded, and
-  // the way there from the start can cross land.
+  // the way there from the start can cross land. A failed attempt is retried
+  // on the next tick, since the jump itself is seen only once.
   async function rejoinRouteAfterReset() {
     const position = selfPosition()
     const previous = lastPosition
     lastPosition = position
-    if (rejoining || !position || !previous) return
-    if (distanceM(previous, position) < SIMULATOR_RESET_JUMP_M) return
+    if (
+      position &&
+      previous &&
+      distanceM(previous, position) >= SIMULATOR_RESET_JUMP_M
+    )
+      rejoinPending = true
+    if (rejoining || !rejoinPending || !position) return
     rejoining = true
     try {
       const route = (await app.getCourse()).activeRoute
-      if (!route) return
+      if (!route) {
+        rejoinPending = false
+        return
+      }
       const id = route.href.split('/').pop() ?? ''
       const resource = (await app.resourcesApi.getResource(
         'routes',
@@ -439,8 +449,7 @@ export default function (app: ServerAPI): Plugin {
         reverse: route.reverse,
         pointIndex: Math.min(nearest + 1, points.length - 1)
       })
-      // nobody steered the reset boat, so it goes back to the route at once
-      autopilotChangedAt = 0
+      rejoinPending = false
     } catch (error) {
       app.error(
         `Could not take the demo route up again after a reset: ${String(error)}`
@@ -607,6 +616,7 @@ export default function (app: ServerAPI): Plugin {
       autopilotChangedAt = Date.now()
       stalledPoint = ''
       lastPosition = undefined
+      rejoinPending = false
       gustedAt = Date.now()
       app.registerDeltaInputHandler(letTheWindGust)
       depthGrid = loadDepthGrid(app.getDataDirPath())

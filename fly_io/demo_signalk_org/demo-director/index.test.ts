@@ -27,7 +27,8 @@ const ROUTE_COORDINATES = [
   [5.31898, 53.19111],
   [5.086, 53.296]
 ]
-const HARLINGEN_START = { latitude: 53.18923, longitude: 5.32517 }
+// off the middle of the route, so the forward and the reversed order differ
+const NEAR_SECOND_POINT = { latitude: 53.18869, longitude: 5.34548 }
 
 interface RouteState {
   pointIndex: number
@@ -373,16 +374,45 @@ describe('demo director', () => {
     }
 
     it('takes the route up again from the point after the start', async () => {
-      const { activated } = await strandThenReset(false, HARLINGEN_START)
+      const { activated } = await strandThenReset(false, NEAR_SECOND_POINT)
       assert.deepEqual(activated, [
-        { href: '/resources/routes/demo', reverse: false, pointIndex: 3 }
+        { href: '/resources/routes/demo', reverse: false, pointIndex: 2 }
       ])
     })
 
     it('counts the points of a reversed route from its far end', async () => {
-      const { activated } = await strandThenReset(true, HARLINGEN_START)
+      const { activated } = await strandThenReset(true, NEAR_SECOND_POINT)
       assert.deepEqual(activated, [
-        { href: '/resources/routes/demo', reverse: true, pointIndex: 3 }
+        { href: '/resources/routes/demo', reverse: true, pointIndex: 4 }
+      ])
+    })
+
+    it('tries again on the next tick when the route cannot be read', async () => {
+      const values: Record<string, unknown> = { [POSITION]: FAR_FROM_FINAL }
+      const fake = fakeApp(
+        { pointIndex: 3, pointTotal: 5, reverse: false },
+        FAR_FROM_FINAL,
+        values
+      )
+      const errors: string[] = []
+      const app = fake.app as unknown as {
+        error: (msg: string) => void
+        resourcesApi: { getResource: () => Promise<unknown> }
+      }
+      app.error = (msg) => errors.push(msg)
+      const getResource = app.resourcesApi.getResource
+      let failures = 1
+      app.resourcesApi.getResource = () =>
+        failures-- > 0 ? Promise.reject(new Error('not ready')) : getResource()
+      mock.timers.enable({ apis: ['Date', 'setInterval'] })
+      plugin = director(fake.app)
+      await plugin.start({}, () => {})
+      await tickWith(fake.app, 1)
+      values[POSITION] = NEAR_SECOND_POINT
+      await tickWith(fake.app, 2)
+      assert.equal(errors.length, 1)
+      assert.deepEqual(fake.activated, [
+        { href: '/resources/routes/demo', reverse: false, pointIndex: 2 }
       ])
     })
 
