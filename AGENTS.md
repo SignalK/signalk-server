@@ -28,6 +28,7 @@ Do not add error handling, fallbacks, or validation for scenarios that cannot ha
 - Handle errors explicitly at system boundaries
 - No magic numbers; use named constants
 - Documentation describes current state, not development history - avoid changelog-style language that will become stale
+- Write files that are read again atomically: `atomicWriteFile` from `@signalk/server-api/files` (the server's `src/atomicWrite.ts` also has synchronous variants), never `fs.writeFile` over an existing file.
 
 ### Type Safety
 

@@ -36,7 +36,8 @@
     ".": "./dist/index.js",
     "./history": "./dist/history.js",
     "./tracks": "./dist/tracks.js",
-    "./typebox": "./dist/typebox/index.js"
+    "./typebox": "./dist/typebox/index.js",
+    "./files": "./dist/files.js"
   },
   "typesVersions": {
     "*": {
@@ -48,6 +49,9 @@
       ],
       "typebox": [
         "dist/typebox/index.d.ts"
+      ],
+      "files": [
+        "dist/files.d.ts"
       ]
     }
   }
