@@ -1,5 +1,7 @@
 import { expect } from 'chai'
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
 
@@ -14,6 +16,7 @@ import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
  */
 
 const REPO_ROOT = path.resolve(__dirname, '..')
+const CONFIG_TEMPLATE = path.join(__dirname, 'shutdown-test-config')
 
 // Startup scans plugins and can take tens of seconds on a cold run, so
 // readiness gets the suite-wide budget while the shutdown itself is held to a
@@ -24,7 +27,8 @@ const SHUTDOWN_TIMEOUT = 15000
 // the deadline — the failure this suite exists to catch.
 function startAndSignal(
   signal: NodeJS.Signals,
-  port: number
+  port: number,
+  configDir: string
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   return new Promise((resolve, reject) => {
     const child = spawn(
@@ -35,7 +39,7 @@ function startAndSignal(
         env: {
           ...process.env,
           PORT: String(port),
-          SIGNALK_NODE_CONFIG_DIR: path.join(__dirname, 'shutdown-test-config')
+          SIGNALK_NODE_CONFIG_DIR: configDir
         },
         // stderr is inherited rather than piped: an unread pipe blocks the
         // child once it fills, which would surface as a shutdown timeout.
@@ -110,14 +114,36 @@ function startAndSignal(
 }
 
 describe('shutdown signals', () => {
+  // The server rewrites its settings while plugins start, so each run gets a
+  // copy rather than the tracked template.
+  let configDir: string
+  beforeEach(() => {
+    configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-shutdown-'))
+    fs.copyFileSync(
+      path.join(CONFIG_TEMPLATE, 'settings.json'),
+      path.join(configDir, 'settings.json')
+    )
+  })
+  afterEach(() => {
+    fs.rmSync(configDir, { recursive: true, force: true })
+  })
+
   it('exits on SIGTERM rather than having to be killed', async () => {
-    const { code, signal } = await startAndSignal('SIGTERM', await freeport())
+    const { code, signal } = await startAndSignal(
+      'SIGTERM',
+      await freeport(),
+      configDir
+    )
     expect(signal, 'should exit on its own, not by signal').to.equal(null)
     expect(code).to.equal(0)
   })
 
   it('exits on SIGINT rather than having to be killed', async () => {
-    const { code, signal } = await startAndSignal('SIGINT', await freeport())
+    const { code, signal } = await startAndSignal(
+      'SIGINT',
+      await freeport(),
+      configDir
+    )
     expect(signal, 'should exit on its own, not by signal').to.equal(null)
     expect(code).to.equal(0)
   })
