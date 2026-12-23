@@ -19,6 +19,17 @@ const NEAR_FINAL = { latitude: 53.295, longitude: 5.086 }
 // about 1.1 km south of it
 const FAR_FROM_FINAL = { latitude: 53.286, longitude: 5.086 }
 
+// the start of the demo route at Harlingen, then on towards Vlieland
+const ROUTE_COORDINATES = [
+  [5.39095, 53.17843],
+  [5.34548, 53.18869],
+  [5.32517, 53.18923],
+  [5.31898, 53.19111],
+  [5.086, 53.296]
+]
+// off the middle of the route, so the forward and the reversed order differ
+const NEAR_SECOND_POINT = { latitude: 53.18869, longitude: 5.34548 }
+
 interface RouteState {
   pointIndex: number
   pointTotal: number
@@ -52,6 +63,11 @@ function fakeApp(
     }),
     activateRoute: async (dest: unknown) => {
       activated.push(dest)
+    },
+    resourcesApi: {
+      getResource: async () => ({
+        feature: { geometry: { coordinates: ROUTE_COORDINATES } }
+      })
     }
   }
   return { app: app as unknown as ServerAPI, activated, messages, puts }
@@ -321,6 +337,90 @@ describe('demo director', () => {
         }
       )
       await runFor(app, STALL + TICK)
+      assert.deepEqual(activated, [])
+    })
+  })
+
+  describe('when the simulator resets a stranded boat', () => {
+    const TICK = 5000
+    const POSITION = 'navigation.position.value'
+
+    async function tickWith(app: ServerAPI, ticks: number) {
+      for (let t = 0; t < ticks; t++) {
+        mock.timers.tick(TICK)
+        for (let i = 0; i < 3; i++) {
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+      }
+    }
+
+    async function strandThenReset(
+      reverse: boolean,
+      to: typeof FINAL_WAYPOINT
+    ) {
+      const values: Record<string, unknown> = { [POSITION]: FAR_FROM_FINAL }
+      const fake = fakeApp(
+        { pointIndex: 3, pointTotal: 5, reverse },
+        FAR_FROM_FINAL,
+        values
+      )
+      mock.timers.enable({ apis: ['Date', 'setInterval'] })
+      plugin = director(fake.app)
+      await plugin.start({}, () => {})
+      await tickWith(fake.app, 1)
+      values[POSITION] = to
+      await tickWith(fake.app, 1)
+      return fake
+    }
+
+    it('takes the route up again from the point after the start', async () => {
+      const { activated } = await strandThenReset(false, NEAR_SECOND_POINT)
+      assert.deepEqual(activated, [
+        { href: '/resources/routes/demo', reverse: false, pointIndex: 2 }
+      ])
+    })
+
+    it('counts the points of a reversed route from its far end', async () => {
+      const { activated } = await strandThenReset(true, NEAR_SECOND_POINT)
+      assert.deepEqual(activated, [
+        { href: '/resources/routes/demo', reverse: true, pointIndex: 4 }
+      ])
+    })
+
+    it('tries again on the next tick when the route cannot be read', async () => {
+      const values: Record<string, unknown> = { [POSITION]: FAR_FROM_FINAL }
+      const fake = fakeApp(
+        { pointIndex: 3, pointTotal: 5, reverse: false },
+        FAR_FROM_FINAL,
+        values
+      )
+      const errors: string[] = []
+      const app = fake.app as unknown as {
+        error: (msg: string) => void
+        resourcesApi: { getResource: () => Promise<unknown> }
+      }
+      app.error = (msg) => errors.push(msg)
+      const getResource = app.resourcesApi.getResource
+      let failures = 1
+      app.resourcesApi.getResource = () =>
+        failures-- > 0 ? Promise.reject(new Error('not ready')) : getResource()
+      mock.timers.enable({ apis: ['Date', 'setInterval'] })
+      plugin = director(fake.app)
+      await plugin.start({}, () => {})
+      await tickWith(fake.app, 1)
+      values[POSITION] = NEAR_SECOND_POINT
+      await tickWith(fake.app, 2)
+      assert.equal(errors.length, 1)
+      assert.deepEqual(fake.activated, [
+        { href: '/resources/routes/demo', reverse: false, pointIndex: 2 }
+      ])
+    })
+
+    it('leaves the route alone while the boat sails on', async () => {
+      const { activated } = await strandThenReset(false, {
+        latitude: FAR_FROM_FINAL.latitude + 0.001,
+        longitude: FAR_FROM_FINAL.longitude
+      })
       assert.deepEqual(activated, [])
     })
   })

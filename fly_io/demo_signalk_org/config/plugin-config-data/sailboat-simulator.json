@@ -20,7 +20,8 @@
     },
     "grounding": {
       "enabled": true,
-      "minimumDistanceToShore": 20
+      "minimumDistanceToShore": 20,
+      "resetAfterMinutes": 10
     },
     "persistence": {
       "enabled": true

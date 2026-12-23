@@ -24,6 +24,9 @@ const TURN_ROUND_DISTANCE_M = 250
 // The autopilot advances only on a newly raised arrival notification, so one
 // raised while a visitor steered stays up and holds the route on a passed point.
 const ROUTE_STALL_MS = 30 * 1000
+// The simulator puts a boat stranded on the shore back at its start. No tick
+// at sailing speed moves the boat this far, so a longer step is that reset.
+const SIMULATOR_RESET_JUMP_M = 1000
 const ARRIVAL_PATHS = [
   'notifications.navigation.course.perpendicularPassed',
   'notifications.navigation.course.arrivalCircleEntered'
@@ -90,6 +93,10 @@ const AUTOPILOT_PATHS = [
 interface Position {
   latitude: number
   longitude: number
+}
+
+interface RouteResource {
+  feature: { geometry: { coordinates: [number, number][] } }
 }
 
 const EARTH_RADIUS_M = 6371000
@@ -204,6 +211,9 @@ export default function (app: ServerAPI): Plugin {
   let stalledPoint = ''
   let stalledSince = 0
   let advancing = false
+  let lastPosition: Position | undefined
+  let rejoining = false
+  let rejoinPending = false
   let nightSince: number | undefined
   let historyTimer: ReturnType<typeof setInterval> | undefined
   let historyStart: ReturnType<typeof setTimeout> | undefined
@@ -399,6 +409,56 @@ export default function (app: ServerAPI): Plugin {
     }
   }
 
+  // After a reset the active route still points where the boat stranded, and
+  // the way there from the start can cross land. A failed attempt is retried
+  // on the next tick, since the jump itself is seen only once.
+  async function rejoinRouteAfterReset() {
+    const position = selfPosition()
+    const previous = lastPosition
+    lastPosition = position
+    if (
+      position &&
+      previous &&
+      distanceM(previous, position) >= SIMULATOR_RESET_JUMP_M
+    )
+      rejoinPending = true
+    if (rejoining || !rejoinPending || !position) return
+    rejoining = true
+    try {
+      const route = (await app.getCourse()).activeRoute
+      if (!route) {
+        rejoinPending = false
+        return
+      }
+      const id = route.href.split('/').pop() ?? ''
+      const resource = (await app.resourcesApi.getResource(
+        'routes',
+        id
+      )) as RouteResource
+      const points = resource.feature.geometry.coordinates.map(
+        ([longitude, latitude]) => ({ latitude, longitude })
+      )
+      if (route.reverse) points.reverse()
+      let nearest = 0
+      points.forEach((point, index) => {
+        if (distanceM(position, point) < distanceM(position, points[nearest]))
+          nearest = index
+      })
+      await app.activateRoute({
+        href: route.href,
+        reverse: route.reverse,
+        pointIndex: Math.min(nearest + 1, points.length - 1)
+      })
+      rejoinPending = false
+    } catch (error) {
+      app.error(
+        `Could not take the demo route up again after a reset: ${String(error)}`
+      )
+    } finally {
+      rejoining = false
+    }
+  }
+
   function arrived() {
     return ARRIVAL_PATHS.some((path) => {
       const notification = app.getSelfPath(`${path}.value`) as
@@ -538,6 +598,7 @@ export default function (app: ServerAPI): Plugin {
     if (!historyTimer) publishPiHealth()
     publishPolarPerformance()
     void turnRoundAtEnd()
+    void rejoinRouteAfterReset()
     void advanceStalledRoute()
     void returnToRouteWhenIdle()
     returnToDayWhenIdle()
@@ -547,13 +608,15 @@ export default function (app: ServerAPI): Plugin {
     id: PLUGIN_ID,
     name: 'Demo director',
     description:
-      'Keeps the demo boat under way: publishes magnetic variation, the computer health, the polar performance and the depth from the chart and the tide, lets the simulated wind gust, turns the active route round at its end, moves it on when it hangs on a passed point, takes the boat back to the route when visitors stop steering, and switches back to day mode',
+      'Keeps the demo boat under way: publishes magnetic variation, the computer health, the polar performance and the depth from the chart and the tide, lets the simulated wind gust, turns the active route round at its end, moves it on when it hangs on a passed point, takes it up again from the start after the simulator resets a stranded boat, takes the boat back to the route when visitors stop steering, and switches back to day mode',
     schema: () => ({ type: 'object', properties: {} }),
     start: () => {
       ticksSinceVariation = VARIATION_EVERY_TICKS
       startedAt = Date.now()
       autopilotChangedAt = Date.now()
       stalledPoint = ''
+      lastPosition = undefined
+      rejoinPending = false
       gustedAt = Date.now()
       app.registerDeltaInputHandler(letTheWindGust)
       depthGrid = loadDepthGrid(app.getDataDirPath())
