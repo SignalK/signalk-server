@@ -42,6 +42,9 @@ async function waitForPort(port: number) {
   }
 }
 
+// Without an agent every request gets its own connection. The global agent
+// would keep the socket alive and could reuse it after a server restart on the
+// same port, before this process has seen the old server close it.
 function httpsRequest(
   url: string,
   options: https.RequestOptions = {},
@@ -50,7 +53,7 @@ function httpsRequest(
   return new Promise((resolve, reject) => {
     const req = https.request(
       url,
-      { rejectUnauthorized: false, ...options },
+      { rejectUnauthorized: false, agent: false, ...options },
       (res) => {
         let data = ''
         res.setEncoding('utf8')
