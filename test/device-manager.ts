@@ -11,6 +11,7 @@ import {
   startServerFromConfigP,
   getAdminToken,
   getReadOnlyToken,
+  LIMITED_USER_NAME,
   serverTestConfigDirectory
 } from './servertestutilities'
 import { DeviceTracker, type DeviceStateEvent } from '../src/deviceTracker'
@@ -700,6 +701,14 @@ describe('Device Manager', function () {
       expect(body).to.deep.equal(data)
     })
 
+    it('a user named like a device cannot access its scope', async function () {
+      const result = await fetch(
+        `${url}/signalk/v1/applicationData/device/${LIMITED_USER_NAME}/testapp/1.0.0`,
+        { headers: tokenHeaders(readToken) }
+      )
+      expect(result.status).to.equal(403)
+    })
+
     it('unauthenticated request is rejected', async function () {
       const result = await fetch(
         `${url}/signalk/v1/applicationData/device/${deviceClientId}/testapp/1.0.0`
@@ -1026,6 +1035,73 @@ describe('Device identity', function () {
     expect(await loginStatus(reapproved)).to.equal('loggedIn')
   })
 
+  it('keeps the tokens of a deleted device revoked when its client ID is approved again', async function () {
+    const clientId = 'identity-deleted'
+    const loginStatus = async (token: string): Promise<string> =>
+      (await (await fetch(`${url}/skServer/loginStatus?token=${token}`)).json())
+        .status
+    const approved = await requestAndApprove(clientId, {})
+    await fetch(`${url}/skServer/security/devices/${clientId}`, {
+      method: 'DELETE',
+      headers: adminHeaders()
+    })
+    const reapproved = await requestAndApprove(clientId, {})
+
+    expect(await loginStatus(approved)).to.equal('notLoggedIn')
+    expect(await loginStatus(reapproved)).to.equal('loggedIn')
+  })
+
+  it('keeps the name and dashboard of a device approved again', async function () {
+    const clientId = 'identity-renamed'
+    const dashboard = { mode: 'redirect', url: '/@signalk/freeboard-sk/' }
+    await requestAndApprove(clientId, {})
+    const update = await fetch(`${url}/skServer/security/devices/${clientId}`, {
+      method: 'PUT',
+      headers: adminHeaders(),
+      body: JSON.stringify({ displayName: 'Helm display', dashboard })
+    })
+    expect(update.status).to.equal(200)
+
+    await requestAndApprove(clientId, {})
+
+    const device = await findDevice(clientId)
+    expect(device?.displayName).to.equal('Helm display')
+    expect(device?.dashboard).to.deep.equal(dashboard)
+  })
+
+  it('tells the admin UI when a device reports changed info', async function () {
+    const token = await requestAndApprove('identity-event', {
+      device: DEVICE_INFO
+    })
+    const changes: unknown[] = []
+    const onAdminEvent = (event: { type: string; data: unknown }) => {
+      if (event.type === 'DEVICE_STATUS_CHANGE') {
+        changes.push(event.data)
+      }
+    }
+    const report = (info: Record<string, string>) =>
+      fetch(`${url}/skServer/device/info`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(info)
+      })
+    // The first request reports the device's HTTP activity
+    await report(DEVICE_INFO)
+    const app = server.app as unknown as NodeJS.EventEmitter
+    app.on('serverAdminEvent', onAdminEvent)
+    try {
+      await report({ softwareVersion: '3.7.0' })
+      await report({ softwareVersion: '3.7.0' })
+    } finally {
+      app.removeListener('serverAdminEvent', onAdminEvent)
+    }
+
+    expect(changes).to.deep.equal([{ clientId: 'identity-event' }])
+  })
+
   it('does not track a socket that ended before its access request was approved', async function () {
     const clientId = 'identity-ws-gone'
     const ws = await new Promise<WebSocket>((resolve, reject) => {
@@ -1097,6 +1173,7 @@ describe('Device token regeneration with a file-backed security config', functio
   const SECRET_KEY = 'device-token-regeneration-secret'
   const ADMIN_USERNAME = 'regeneration-admin'
   const DEVICE_ID = 'regeneration-device'
+  const REPORTING_DEVICE_ID = 'reporting-device'
 
   let url: string
   let server: { stop: () => Promise<void> } | undefined
@@ -1126,6 +1203,13 @@ describe('Device token regeneration with a file-backed security config', functio
             permissions: 'readonly',
             config: {},
             description: 'regeneration test',
+            requestedPermissions: ''
+          },
+          {
+            clientId: REPORTING_DEVICE_ID,
+            permissions: 'readonly',
+            config: {},
+            description: 'reports its info during a regeneration',
             requestedPermissions: ''
           }
         ]
@@ -1173,6 +1257,65 @@ describe('Device token regeneration with a file-backed security config', functio
     expect(await loginStatus(latest)).to.equal('loggedIn')
     expect(await loginStatus(earlier)).to.equal('notLoggedIn')
   })
+
+  it('keeps a regeneration in force while another device reports its info', async function () {
+    const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
+    const reportingToken = jwt.sign({ device: REPORTING_DEVICE_ID }, SECRET_KEY)
+    const regenerate = async (): Promise<string> => {
+      const result = await fetch(
+        `${url}/skServer/security/devices/${DEVICE_ID}/token`,
+        {
+          method: 'POST',
+          headers: { Cookie: `JAUTHENTICATION=${adminToken}` }
+        }
+      )
+      expect(result.status).to.equal(200)
+      return (await result.json()).token
+    }
+    const loginStatus = async (token: string): Promise<string> => {
+      const result = await fetch(`${url}/skServer/loginStatus?token=${token}`)
+      return (await result.json()).status
+    }
+    const current = await regenerate()
+
+    const rename = fs.promises.rename
+    let release = () => {}
+    const held = new Promise<void>((resolveHeld) => {
+      fs.promises.rename = async (from, to) => {
+        if (String(to).endsWith('security.json')) {
+          fs.promises.rename = rename
+          resolveHeld()
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+        }
+        return rename(from, to)
+      }
+    })
+    let rotated: Promise<string>
+    let reported: Promise<Response>
+    try {
+      rotated = regenerate()
+      await held
+      reported = fetch(`${url}/skServer/device/info`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${reportingToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ softwareVersion: '4.0.0' })
+      })
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    } finally {
+      fs.promises.rename = rename
+      release()
+    }
+    const replacement = await rotated
+    expect((await reported).status).to.equal(200)
+
+    expect(await loginStatus(current)).to.equal('notLoggedIn')
+    expect(await loginStatus(replacement)).to.equal('loggedIn')
+  })
 })
 
 describe('DeviceTracker', function () {
@@ -1185,13 +1328,13 @@ describe('DeviceTracker', function () {
     const events: AdminDeviceEvent[] = []
     const tracker = new DeviceTracker((e) => events.push(e as AdminDeviceEvent))
 
-    tracker.onConnect('device-1', '10.0.0.1')
+    const connection = tracker.onConnect('device-1', '10.0.0.1')
     let state = tracker.getState('device-1')!
     expect(state.isConnected).to.be.true
     expect(state.connectionCount).to.equal(1)
     expect(state.lastIp).to.equal('10.0.0.1')
 
-    tracker.onDisconnect('device-1')
+    tracker.onDisconnect(connection)
     state = tracker.getState('device-1')!
     expect(state.isConnected).to.be.false
     expect(state.connectionCount).to.equal(0)
@@ -1203,14 +1346,14 @@ describe('DeviceTracker', function () {
     const events: AdminDeviceEvent[] = []
     const tracker = new DeviceTracker((e) => events.push(e as AdminDeviceEvent))
 
-    tracker.onConnect('device-2', '10.0.0.1')
-    tracker.onConnect('device-2', '10.0.0.1')
+    const first = tracker.onConnect('device-2', '10.0.0.1')
+    const second = tracker.onConnect('device-2', '10.0.0.1')
     let state = tracker.getState('device-2')!
     expect(state.connectionCount).to.equal(2)
     expect(state.isConnected).to.be.true
     expect(events, 'second connection emits no extra event').to.have.lengthOf(1)
 
-    tracker.onDisconnect('device-2')
+    tracker.onDisconnect(first)
     state = tracker.getState('device-2')!
     expect(state.connectionCount).to.equal(1)
     expect(state.isConnected).to.be.true
@@ -1219,7 +1362,7 @@ describe('DeviceTracker', function () {
       'intermediate disconnect emits no disconnected event'
     ).to.have.lengthOf(1)
 
-    tracker.onDisconnect('device-2')
+    tracker.onDisconnect(second)
     state = tracker.getState('device-2')!
     expect(state.connectionCount).to.equal(0)
     expect(state.isConnected).to.be.false
@@ -1274,6 +1417,35 @@ describe('DeviceTracker', function () {
     tracker.destroy()
   })
 
+  it('keeps a device with recent HTTP activity connected when its socket closes', function () {
+    const events: AdminDeviceEvent[] = []
+    const tracker = new DeviceTracker((e) => events.push(e as AdminDeviceEvent))
+
+    const connection = tracker.onConnect('device-mixed', '10.0.0.1')
+    tracker.onActivity('device-mixed', '10.0.0.1')
+    tracker.onDisconnect(connection)
+
+    expect(tracker.getState('device-mixed')?.isConnected).to.be.true
+    expect(events.map((e) => e.data.connected)).to.deep.equal([true])
+
+    tracker.destroy()
+  })
+
+  it('ignores the end of a socket counted before the device was removed', function () {
+    const tracker = new DeviceTracker(() => {})
+
+    const stale = tracker.onConnect('device-again', '10.0.0.1')
+    tracker.onDeviceRemoved('device-again')
+    tracker.onConnect('device-again', '10.0.0.1')
+    tracker.onDisconnect(stale)
+
+    const state = tracker.getState('device-again')!
+    expect(state.connectionCount).to.equal(1)
+    expect(state.isConnected).to.be.true
+
+    tracker.destroy()
+  })
+
   it('removes device state', function () {
     const tracker = new DeviceTracker(() => {})
 
@@ -1312,14 +1484,14 @@ describe('DeviceTracker', function () {
     const events: AdminDeviceEvent[] = []
     const tracker = new DeviceTracker((e) => events.push(e as AdminDeviceEvent))
 
-    tracker.onConnect('device-6', '10.0.0.1')
+    const connection = tracker.onConnect('device-6', '10.0.0.1')
     expect(events).to.have.lengthOf(1)
     const connectEvent = events[0]
     expect(connectEvent.type).to.equal('DEVICE_STATUS_CHANGE')
     expect(connectEvent.data.clientId).to.equal('device-6')
     expect(connectEvent.data.connected).to.be.true
 
-    tracker.onDisconnect('device-6')
+    tracker.onDisconnect(connection)
     expect(events).to.have.lengthOf(2)
     const disconnectEvent = events[1]
     expect(disconnectEvent.type).to.equal('DEVICE_STATUS_CHANGE')
