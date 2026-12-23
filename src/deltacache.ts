@@ -863,9 +863,14 @@ export default class DeltaCache {
    */
   private deleteContextEntries(contextKey: string) {
     debug('Deleting context ' + contextKey)
-    const contextParts = contextKey.split('.')
-    if (contextParts.length === 2) {
-      delete this.cache[contextParts[0]][contextParts[1]]
+    const parentParts = contextKey.split('.')
+    const id = parentParts.pop() as string
+    // A single-part key would name a whole context type, not one context.
+    if (parentParts.length > 0) {
+      const parent = getLeafObject(this.cache, parentParts)
+      if (parent) {
+        delete parent[id]
+      }
     }
     // Otherwise only cleared by the wholesale 5-minute reset, which
     // would let a dead context's split-path cache outlive it.
@@ -1555,30 +1560,30 @@ export default class DeltaCache {
   // getCachedDeltasForContexts within the same synchronous task, before
   // ingestion can add or expire contexts.
   getMatchingContexts(contextFilter: ContextMatcher): CachedContexts {
-    if (contextFilter.literalContext !== undefined) {
-      const context = contextFilter.literalContext
-      const dot = context.indexOf('.')
-      if (dot === -1) return []
-      const type = context.slice(0, dot)
-      const id = context.slice(dot + 1)
-      if (
-        !Object.hasOwn(this.cache, type) ||
-        !Object.hasOwn(this.cache[type], id)
-      )
-        return []
-      return [this.cache[type][id]]
+    const literal = contextFilter.literalContext
+    if (literal !== undefined) {
+      const contextNode = this.getContextNode(literal)
+      return contextNode ? [contextNode] : []
     }
     const contextNodes: StringKeyed[] = []
-    for (const type in this.cache) {
-      const contextsOfType: StringKeyed = this.cache[type]
-      for (const id in contextsOfType) {
-        const context = `${type}.${id}` as Context
-        if (contextFilter({ context })) {
-          contextNodes.push(contextsOfType[id])
+    for (const context in this.lastModifieds) {
+      if (contextFilter({ context: context as Context })) {
+        const contextNode = this.getContextNode(context)
+        if (contextNode) {
+          contextNodes.push(contextNode)
         }
       }
     }
     return contextNodes
+  }
+
+  // The depth of a context's branch varies (vessels.<id>,
+  // shore.basestations.<id>) and the tree does not mark where the context
+  // ends and its paths begin, so lastModifieds decides what is a context.
+  private getContextNode(context: string): StringKeyed | null {
+    return Object.hasOwn(this.lastModifieds, context)
+      ? getLeafObject(this.cache, context.split('.'))
+      : null
   }
 
   getCachedDeltas(
