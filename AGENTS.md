@@ -51,7 +51,7 @@ The v2 APIs (`src/api/<name>/`) follow the provider pattern (Course, Autopilot, 
 ### TypeBox as the single source of truth
 
 - Define every request/response data shape as a **TypeBox schema** in `packages/server-api/src/typebox/<name>-schemas.ts`, each with a unique `$id`. These schemas — not hand-written interfaces or hand-written OpenAPI — are the source of truth.
-- Derive the TypeScript types plugins program against from the schemas with `Static<typeof XSchema>`. Do not hand-maintain a parallel `interface` that duplicates a schema; the two will drift. Only types TypeBox cannot express (anything with methods — `XApi`, `XProvider`, connection handles) are hand-written interfaces.
+- Derive the TypeScript types plugins program against from the schemas with `Static<typeof XSchema>`. Do not hand-maintain a parallel `interface` that duplicates a schema; the two will drift. Only types TypeBox cannot express (anything with methods — `XApi`, `XProvider`, connection handles) are hand-written interfaces. TypeDoc shows each `Static<typeof XSchema>` type with its fields and takes their descriptions, units, ranges, defaults and examples from the schema (`docs/typedoc/src/typebox-plugin.mts`, reading the schemas `packages/server-api/src/typebox/index.ts` exports), so describe data in the schema rather than in JSDoc on the type.
 - Create the OpenAPI `components.schemas` at runtime from the schemas via `typeboxToOpenApiSchemas()` (`src/api/openApiSchemas.ts`) and reference them from paths with `$ref: '#/components/schemas/<id>'`. Do not inline data shapes into the OpenAPI doc.
 - Validate request input against the schemas with `Value.Check` / `Value.Errors` (from `@sinclair/typebox/value`) — bodies **and** path/query parameters. See `src/api/ble/index.ts`.
 
@@ -68,7 +68,7 @@ For one API, its shape is described in several places. When you change an API's 
 | TypeBox schema (`packages/server-api/src/typebox/<name>-schemas.ts`)                              | authored                                                                              | — (the source)                                |
 | OpenAPI (`src/api/<name>/openApi.ts`, served at `/doc/openapi/`)                                  | data shapes use TypeBox schema objects; paths, parameters and operations are authored | low for shapes; **update operations by hand** |
 | AsyncAPI for WebSocket channels (`src/api/<name>/asyncApi.ts`, served under `/skServer/asyncapi`) | data shapes reference TypeBox schemas; channels and their references are authored     | low for shapes; **update channels by hand**   |
-| TypeDoc types (served at `/documentation/`)                                                       | generated from `Static<>` types + JSDoc                                               | —                                             |
+| TypeDoc types (served at `/documentation/`)                                                       | generated from `Static<>` types + schema descriptions                                 | —                                             |
 | **Narrative markdown** (`docs/develop/rest-api/<name>_api.md`)                                    | **authored**                                                                          | **high — update it by hand**                  |
 
 - Register each API's OpenAPI record in `src/api/swagger.ts` (`apiDocs`) and each AsyncAPI doc in the `asyncApiDocs` map.
