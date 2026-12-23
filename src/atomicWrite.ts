@@ -12,6 +12,10 @@ function uniqueTmpPath(filePath: string): string {
   return `${filePath}.${process.pid}.${tmpCounter++}.tmp`
 }
 
+function randomTmpPath(filePath: string): string {
+  return `${filePath}.${randomBytes(TMP_SUFFIX_BYTES).toString('hex')}.tmp`
+}
+
 /**
  * Synchronous variant, used at boot and by runtime handlers alike. It
  * cannot join the async write queue, so callers must never let it overlap
@@ -38,7 +42,7 @@ export function atomicWriteOwnerOnlyFileSync(
   filePath: string,
   data: string
 ): void {
-  const tmp = `${filePath}.${randomBytes(TMP_SUFFIX_BYTES).toString('hex')}.tmp`
+  const tmp = randomTmpPath(filePath)
   try {
     fs.writeFileSync(tmp, data, { mode: OWNER_ONLY_MODE, flag: 'wx' })
     fs.renameSync(tmp, filePath)
@@ -50,10 +54,14 @@ export function atomicWriteOwnerOnlyFileSync(
   }
 }
 
-async function writeViaOwnTmp(filePath: string, data: string): Promise<void> {
-  const tmp = uniqueTmpPath(filePath)
+async function writeViaTmp(
+  tmp: string,
+  filePath: string,
+  data: string,
+  options?: fs.WriteFileOptions
+): Promise<void> {
   try {
-    await fs.promises.writeFile(tmp, data)
+    await fs.promises.writeFile(tmp, data, options)
     await fs.promises.rename(tmp, filePath)
   } catch (err) {
     try {
@@ -68,9 +76,12 @@ async function writeViaOwnTmp(filePath: string, data: string): Promise<void> {
 // promise never rejects; each caller observes only its own failure.
 const writeQueues = new Map<string, Promise<void>>()
 
-export function atomicWriteFile(filePath: string, data: string): Promise<void> {
+function enqueueWrite(
+  filePath: string,
+  writeNow: () => Promise<void>
+): Promise<void> {
   const previous = writeQueues.get(filePath) ?? Promise.resolve()
-  const write = previous.then(() => writeViaOwnTmp(filePath, data))
+  const write = previous.then(writeNow)
   const settled: Promise<void> = write
     .catch(() => undefined)
     .then(() => {
@@ -80,4 +91,23 @@ export function atomicWriteFile(filePath: string, data: string): Promise<void> {
     })
   writeQueues.set(filePath, settled)
   return write
+}
+
+export function atomicWriteFile(filePath: string, data: string): Promise<void> {
+  return enqueueWrite(filePath, () =>
+    writeViaTmp(uniqueTmpPath(filePath), filePath, data)
+  )
+}
+
+/** Asynchronous variant of atomicWriteOwnerOnlyFileSync. */
+export function atomicWriteOwnerOnlyFile(
+  filePath: string,
+  data: string
+): Promise<void> {
+  return enqueueWrite(filePath, () =>
+    writeViaTmp(randomTmpPath(filePath), filePath, data, {
+      mode: OWNER_ONLY_MODE,
+      flag: 'wx'
+    })
+  )
 }
