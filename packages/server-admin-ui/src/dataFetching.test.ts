@@ -231,4 +231,61 @@ describe('fetchAllData', () => {
     await pending
     expect(useStore.getState().appStore.installed).toHaveLength(1)
   })
+
+  describe('depth configuration', () => {
+    const DEPTH_URL = '/signalk/v2/api/vessels/self/sensors/depth'
+    const depthRows = (sensorId: string) => ({
+      sensors: [
+        {
+          sensorId,
+          $source: 'test.35',
+          fromBow: null,
+          fromCenter: null,
+          fromWaterline: null
+        }
+      ]
+    })
+    const shownRows = () =>
+      useStore.getState().depthSensorsData.sensors.map((s) => s.sensorId)
+
+    // Holds each depth GET until the test answers it, in call order.
+    function holdDepthRequests() {
+      const answers: Array<(r: Response) => void> = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((url: string) =>
+          url === DEPTH_URL
+            ? new Promise<Response>((resolve) => answers.push(resolve))
+            : Promise.resolve(response(404))
+        )
+      )
+      return answers
+    }
+
+    beforeEach(() => {
+      useStore.getState().setDepthSensors({ sensors: [] }, true)
+    })
+
+    it('keeps rows from an event that arrived while the GET was pending', async () => {
+      const answers = holdDepthRequests()
+      const pending = fetchAllData()
+      await vi.waitFor(() => expect(answers).toHaveLength(1))
+      useStore.getState().setDepthSensors(depthRows('event'))
+      answers[0](response(200, depthRows('stale')))
+      await pending
+      expect(shownRows()).toEqual(['event'])
+    })
+
+    it('applies the answer of the latest load, not an earlier one', async () => {
+      const answers = holdDepthRequests()
+      const first = fetchAllData()
+      const second = fetchAllData()
+      await vi.waitFor(() => expect(answers).toHaveLength(2))
+      answers[0](response(200, depthRows('stale')))
+      await first
+      answers[1](response(200, depthRows('current')))
+      await second
+      expect(shownRows()).toEqual(['current'])
+    })
+  })
 })
