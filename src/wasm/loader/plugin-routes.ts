@@ -33,6 +33,7 @@ import {
 } from '../bindings/radar-provider'
 import {
   getPluginStoragePaths,
+  initializePluginVfs,
   readPluginConfig,
   writePluginConfig
 } from '../wasm-storage'
@@ -50,6 +51,46 @@ const debug = Debug('signalk:wasm:loader')
  */
 export function backwardsCompat(url: string) {
   return [`${SERVERROUTESPREFIX}${url}`, url]
+}
+
+const pluginLoads = new Map<string, Promise<void>>()
+
+/**
+ * Run a plugin's loads one after another, so two saves cannot both load a
+ * binary and leave one instance running that was never started. Each load
+ * acts on the plugin's settings as they are when it runs.
+ */
+function queueLoad(pluginId: string, load: () => Promise<void>): Promise<void> {
+  const queued = (pluginLoads.get(pluginId) ?? Promise.resolve()).then(load)
+  const settled = queued.catch(() => undefined)
+  pluginLoads.set(pluginId, settled)
+  void settled.then(() => {
+    if (pluginLoads.get(pluginId) === settled) {
+      pluginLoads.delete(pluginId)
+    }
+  })
+  return queued
+}
+
+/**
+ * Show why a plugin's binary did not load as its error in Plugin Config
+ */
+export function reportLoadFailure(
+  app: any,
+  plugin: WasmPlugin,
+  error: unknown
+): void {
+  const reason = error instanceof Error ? error.message : String(error)
+  // The runtime's own errors already say what failed to load
+  const message = reason.startsWith('Failed to load')
+    ? reason
+    : `Failed to load: ${reason}`
+  plugin.status = 'error'
+  plugin.state = 'error'
+  plugin.errorMessage = message
+  plugin.loadError = message
+  plugin.serverError = true
+  app.setPluginError?.(plugin.id, message)
 }
 
 /**
@@ -536,7 +577,8 @@ export function setupWasmPluginRoutes(
     app: any,
     pluginId: string,
     configuration: any,
-    configPath: string
+    configPath: string,
+    options?: { restart?: boolean }
   ) => Promise<void>,
   startWasmPlugin: (app: any, pluginId: string) => Promise<void>,
   unloadWasmPlugin: (app: any, pluginId: string) => Promise<void>,
@@ -555,6 +597,101 @@ export function setupWasmPluginRoutes(
     })
   })
 
+  /**
+   * Load the binary afresh and start it, so a rebuilt plugin.wasm takes
+   * effect without restarting the server
+   */
+  async function loadAndStart(): Promise<void> {
+    debug(`Loading WASM binary for ${plugin.id}...`)
+
+    // Every failure from here until the binary has described itself is a
+    // failed load, reported as one
+    let instance: WasmPluginInstance | undefined
+    let pluginName: string
+    let schema: object
+    let endpointRoutes: EndpointRoutes | undefined
+    try {
+      const packageJson = require(
+        path.join(plugin.packageLocation, plugin.packageName, 'package.json')
+      )
+      const wasmPath = path.join(
+        plugin.packageLocation,
+        plugin.packageName,
+        packageJson.wasmManifest
+      )
+      const storagePaths = getPluginStoragePaths(
+        configPath,
+        plugin.id,
+        plugin.packageName
+      )
+      // A plugin disabled at boot never got its VFS directories
+      initializePluginVfs(storagePaths)
+
+      instance = await getWasmRuntime().loadPlugin(
+        plugin.packageName,
+        wasmPath,
+        storagePaths.vfsRoot,
+        plugin.metadata.capabilities,
+        app
+      )
+      pluginName = instance.exports.name()
+      const schemaJson = instance.exports.schema()
+      schema = schemaJson ? JSON.parse(schemaJson) : {}
+      endpointRoutes = buildEndpointRoutes(plugin, instance)
+    } catch (error) {
+      // loadPlugin already pointed the live providers at the
+      // replacement, so hand them back to the instance still in use
+      if (instance && plugin.instance) {
+        updateResourceProviderInstance(plugin.packageName, plugin.instance)
+        updateWeatherProviderInstance(plugin.packageName, plugin.instance)
+        updateRadarProviderInstance(plugin.packageName, plugin.instance)
+      }
+      reportLoadFailure(app, plugin, error)
+      throw error
+    }
+
+    // Providers register in start(), so the old binary's go before the
+    // new one decides which it registers. Only once the new binary has
+    // loaded and described itself, so a failure leaves the old
+    // registrations alone.
+    if (plugin.instance) {
+      cleanupResourceProviders(plugin.packageName, app)
+      cleanupWeatherProviders(plugin.packageName, app)
+      cleanupRadarProviders(plugin.packageName, app)
+    }
+    plugin.instance = instance
+    plugin.loadError = undefined
+    plugin.errorMessage = undefined
+    plugin.status = 'stopped'
+    plugin.state = 'stopped'
+    if (plugin.serverError) {
+      plugin.serverError = false
+      app.setPluginStatus?.(plugin.id, 'Loaded')
+    }
+
+    plugin.name = pluginName
+    plugin.schema = schema
+    installEndpointRoutes(app, plugin, endpointRoutes)
+
+    debug(`Successfully loaded WASM binary for ${plugin.id}`)
+
+    // Disabled while the binary was loading
+    if (!plugin.enabled) {
+      return
+    }
+    debug(`Plugin enabled, starting...`)
+    try {
+      await startWasmPlugin(app, plugin.id)
+    } catch (error) {
+      plugin.serverError = true
+      app.setPluginError?.(
+        plugin.id,
+        `Failed to start: ${error instanceof Error ? error.message : String(error)}`
+      )
+      throw error
+    }
+  }
+
   // POST /plugins/:id/config - Save plugin configuration
   router.post('/config', async (req: Request, res: Response) => {
     try {
@@ -568,15 +705,10 @@ export function setupWasmPluginRoutes(
           `Current plugin state - enabled: ${plugin.enabled}, enableDebug: ${plugin.enableDebug}, configuration: ${JSON.stringify(plugin.configuration)}`
         )
 
-      // Update enableDebug FIRST (before saving config)
       if (typeof newConfig.enableDebug === 'boolean') {
-        debug(
-          `Updating enableDebug from ${plugin.enableDebug} to ${newConfig.enableDebug}`
-        )
         plugin.enableDebug = newConfig.enableDebug
       }
 
-      // Update enabled state SECOND (before saving config)
       const enabledChanged =
         typeof newConfig.enabled === 'boolean' &&
         newConfig.enabled !== plugin.enabled
@@ -584,110 +716,53 @@ export function setupWasmPluginRoutes(
         debug(`Updating enabled from ${plugin.enabled} to ${newConfig.enabled}`)
         plugin.enabled = newConfig.enabled
       }
+      // Saving an enabled plugin whose binary did not load tries it again
+      const load = plugin.enabled && (enabledChanged || !!plugin.loadError)
 
-      // Update plugin configuration and save everything to disk
-      debug.enabled &&
-        debug(
-          `Calling updateWasmPluginConfig with: ${JSON.stringify(newConfig.configuration)}`
-        )
+      // Saved before any load, start or restart, so a disable reaches the
+      // disk at once, even while an earlier save is still starting the plugin
       await updateWasmPluginConfig(
         app,
         plugin.id,
         newConfig.configuration,
-        configPath
+        configPath,
+        { restart: false }
       )
-      debug(`updateWasmPluginConfig completed`)
 
-      // Start or stop plugin if enabled state changed
-      if (enabledChanged) {
-        if (plugin.enabled && plugin.status !== 'running') {
-          // Load the binary afresh on every enable, so a rebuilt plugin.wasm
-          // takes effect without restarting the server
-          debug(`Loading WASM binary for ${plugin.id}...`)
-
-          const packageJson = require(
-            path.join(
-              plugin.packageLocation,
-              plugin.packageName,
-              'package.json'
-            )
-          )
-          const wasmPath = path.join(
-            plugin.packageLocation,
-            plugin.packageName,
-            packageJson.wasmManifest
-          )
-          const capabilities = plugin.metadata.capabilities
-
-          const storagePaths = getPluginStoragePaths(
-            configPath,
-            plugin.id,
-            plugin.packageName
-          )
-
-          const runtime = getWasmRuntime()
-          const instance = await runtime.loadPlugin(
-            plugin.packageName,
-            wasmPath,
-            storagePaths.vfsRoot,
-            capabilities,
-            app
-          )
-
-          let pluginName: string
-          let schema: object
-          let endpointRoutes: EndpointRoutes | undefined
-          try {
-            pluginName = instance.exports.name()
-            const schemaJson = instance.exports.schema()
-            schema = schemaJson ? JSON.parse(schemaJson) : {}
-            endpointRoutes = buildEndpointRoutes(plugin, instance)
-          } catch (error) {
-            // loadPlugin already pointed the live providers at the
-            // replacement, so hand them back to the instance still in use
-            if (plugin.instance) {
-              updateResourceProviderInstance(
-                plugin.packageName,
-                plugin.instance
-              )
-              updateWeatherProviderInstance(plugin.packageName, plugin.instance)
-              updateRadarProviderInstance(plugin.packageName, plugin.instance)
+      if (plugin.enabled) {
+        await queueLoad(plugin.id, async () => {
+          if (!plugin.enabled) {
+            return
+          }
+          if (load) {
+            // An enable reads the binary from disk even if an earlier save
+            // has meanwhile started the plugin from an older one
+            if (plugin.status === 'running') {
+              await stopWasmPlugin(plugin.id)
             }
-            throw error
+            await loadAndStart()
+          } else if (plugin.status === 'running') {
+            // Restarted here rather than on saving, so a save that arrives
+            // while an earlier one is starting the plugin is still applied
+            await stopWasmPlugin(plugin.id)
+            await startWasmPlugin(app, plugin.id)
+            plugin.statusMessage = 'Configuration updated'
           }
-
-          // Providers register in start(), so the old binary's go before the
-          // new one decides which it registers. Only once the new binary has
-          // loaded and described itself, so a failure leaves the old
-          // registrations alone.
-          if (plugin.instance) {
-            cleanupResourceProviders(plugin.packageName, app)
-            cleanupWeatherProviders(plugin.packageName, app)
-            cleanupRadarProviders(plugin.packageName, app)
+          // Disabled while it was loading or starting
+          if (!plugin.enabled && plugin.status === 'running') {
+            await stopWasmPlugin(plugin.id)
           }
-          plugin.instance = instance
-
-          plugin.name = pluginName
-          plugin.schema = schema
-          installEndpointRoutes(app, plugin, endpointRoutes)
-
-          debug(`Successfully loaded WASM binary for ${plugin.id}`)
-
-          debug(`Plugin enabled, starting...`)
-          await startWasmPlugin(app, plugin.id)
-        } else if (!plugin.enabled && plugin.status === 'running') {
-          debug(`Plugin disabled, stopping...`)
-          await stopWasmPlugin(plugin.id)
-        }
+        })
+      } else if (plugin.status === 'running') {
+        debug(`Plugin disabled, stopping...`)
+        await stopWasmPlugin(plugin.id)
       }
 
       debug(
         `Final plugin state - enabled: ${plugin.enabled}, status: ${plugin.status}`
       )
 
-      const response = `Saved configuration for plugin ${plugin.id}`
-      debug(`Sending response: ${response}`)
-      res.json(response)
+      res.json(`Saved configuration for plugin ${plugin.id}`)
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error)
       const stack = error instanceof Error ? error.stack : ''

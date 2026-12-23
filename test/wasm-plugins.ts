@@ -32,6 +32,7 @@ import {
   reloadWasmPlugin,
   unloadWasmPlugin
 } from '../dist/wasm/loader'
+import { getWasmRuntime } from '../dist/wasm/wasm-runtime'
 import { socketManager } from '../dist/wasm/bindings/socket-manager'
 import { createEnvImports } from '../src/wasm/bindings/env-imports'
 import { registerActionHandler } from '../src/put'
@@ -959,6 +960,232 @@ export function handle_ping(requestPtr: usize, requestLen: usize): string {
       const response = await fetch(`${url}/plugins/${packageName}/api/ping`)
       expect(response.status).to.equal(200)
       expect(await response.text()).to.equal('pong')
+    })
+  })
+
+  describe('Binary that does not load', () => {
+    const packageName = 'wasm-unloadable-probe'
+    const ascPath = path.join(__dirname, '..', 'node_modules', '.bin', 'asc')
+    let server: ServerInstance | null = null
+    let url: string
+
+    function probeDir(): string {
+      return path.join(testConfigDirectory(), 'node_modules', packageName)
+    }
+
+    /**
+     * Compile the probe, calling `importName` from start() when given and
+     * leaving out plugin_stop() unless `withStop`
+     */
+    function buildProbe(importName?: string, withStop = true): void {
+      fs.writeFileSync(
+        path.join(probeDir(), 'assembly', 'index.ts'),
+        `
+import { setStatus } from '@signalk/assemblyscript-plugin-sdk/assembly'
+${importName ? `@external("env", "${importName}")\ndeclare function ${importName}(): i32` : ''}
+
+export function plugin_name(): string {
+  return 'Unloadable probe'
+}
+
+export function plugin_schema(): string {
+  return '{"type":"object","properties":{}}'
+}
+
+export function plugin_start(configPtr: usize, configLen: usize): i32 {
+  setStatus('started')
+  ${importName ? `return ${importName}()` : 'return 0'}
+}
+${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
+`
+      )
+      execSync(
+        `"${ascPath}" assembly/index.ts --outFile plugin.wasm --runtime incremental --exportRuntime`,
+        { cwd: probeDir(), stdio: 'inherit' }
+      )
+    }
+
+    async function listedProbe(): Promise<
+      (PluginInfo & { statusMessage: string }) | undefined
+    > {
+      const response = await fetch(`${url}/skServer/plugins`)
+      const plugins: (PluginInfo & { statusMessage: string })[] =
+        await response.json()
+      return plugins.find((p) => p.id === packageName)
+    }
+
+    async function waitForStatus(
+      predicate: (status: string) => boolean
+    ): Promise<string> {
+      let status = (await listedProbe())?.statusMessage ?? ''
+      for (let i = 0; i < 40 && !predicate(status); i++) {
+        await new Promise((r) => setTimeout(r, 50))
+        status = (await listedProbe())?.statusMessage ?? ''
+      }
+      return status
+    }
+
+    function setEnabled(enabled: boolean): Promise<Response> {
+      return fetch(`${url}/skServer/plugins/${packageName}/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled, configuration: {} })
+      })
+    }
+
+    before(async function () {
+      const dir = probeDir()
+      fs.rmSync(dir, { recursive: true, force: true })
+      fs.mkdirSync(path.join(dir, 'assembly'), { recursive: true })
+      fs.writeFileSync(
+        path.join(dir, 'package.json'),
+        JSON.stringify({
+          name: packageName,
+          version: '0.0.1',
+          description: 'Imports a function the server does not provide',
+          keywords: ['signalk-wasm-plugin'],
+          wasmManifest: 'plugin.wasm'
+        })
+      )
+      buildProbe('sk_no_such_function')
+      fs.rmSync(
+        path.join(testConfigDirectory(), 'plugin-config-data', packageName),
+        { recursive: true, force: true }
+      )
+
+      const port = await freeport()
+      url = `http://0.0.0.0:${port}`
+      server = await startServerP(port, false, wasmServerConfig)
+    })
+
+    after(async function () {
+      if (server) {
+        await server.stop()
+      }
+      fs.rmSync(probeDir(), { recursive: true, force: true })
+      fs.rmSync(
+        path.join(
+          testConfigDirectory(),
+          'plugin-config-data',
+          `${packageName}.json`
+        ),
+        { force: true }
+      )
+    })
+
+    it('is listed with the import it lacks as its error', async function () {
+      const status = await waitForStatus((s) => s.length > 0)
+      const probe = await listedProbe()
+
+      expect(probe, 'plugin should be in the plugins list').to.not.equal(
+        undefined
+      )
+      expect(probe!.type).to.equal('wasm')
+      expect(probe!.version).to.equal('0.0.1')
+      expect(probe!.description).to.equal(
+        'Imports a function the server does not provide'
+      )
+      expect(status).to.include('Failed to load')
+      expect(status).to.include('sk_no_such_function')
+    })
+
+    it('reports the reason again when enabling cannot load it', async function () {
+      const response = await setEnabled(true)
+      expect(response.status).to.equal(500)
+      expect(getWasmPlugin(packageName)!.status).to.equal('error')
+      expect((await listedProbe())!.statusMessage).to.include(
+        'sk_no_such_function'
+      )
+    })
+
+    it('names a missing required export', async function () {
+      buildProbe(undefined, false)
+
+      const response = await setEnabled(true)
+      expect(response.status).to.equal(500)
+      expect((await listedProbe())!.statusMessage).to.include(
+        'Missing export plugin_stop'
+      )
+    })
+
+    it('runs a fixed binary when the enabled plugin is saved again', async function () {
+      buildProbe()
+
+      const response = await setEnabled(true)
+      expect(response.status).to.equal(200)
+      expect(getWasmPlugin(packageName)!.status).to.equal('running')
+      expect(await waitForStatus((s) => s === 'started')).to.equal('started')
+      // Disabled at boot, so only the retry can have set up its VFS
+      expect(
+        fs.existsSync(
+          path.join(
+            testConfigDirectory(),
+            'plugin-config-data',
+            packageName,
+            'vfs',
+            'data'
+          )
+        )
+      ).to.equal(true)
+    })
+
+    it('stays disabled when disabled while an enable is loading it', async function () {
+      expect((await setEnabled(false)).status).to.equal(200)
+
+      const runtime = getWasmRuntime()
+      const loadPlugin = runtime.loadPlugin
+      let enteredLoad!: () => void
+      const loading = new Promise<void>((resolve) => {
+        enteredLoad = resolve
+      })
+      let releaseLoad!: () => void
+      const released = new Promise<void>((resolve) => {
+        releaseLoad = resolve
+      })
+      let starts = 0
+      runtime.loadPlugin = async (...args) => {
+        enteredLoad()
+        await released
+        const instance = await loadPlugin.apply(runtime, args)
+        const start = instance.exports.start
+        instance.exports.start = (config) => {
+          starts++
+          return start(config)
+        }
+        return instance
+      }
+      let enabling: Promise<Response> | undefined
+      try {
+        enabling = setEnabled(true)
+        const first = await Promise.race([
+          loading.then(() => 'load'),
+          enabling.then(() => 'response'),
+          new Promise((resolve) => setTimeout(() => resolve('timeout'), 10000))
+        ])
+        expect(first).to.equal('load')
+        expect((await setEnabled(false)).status).to.equal(200)
+        releaseLoad()
+        expect((await enabling).status).to.equal(200)
+      } finally {
+        releaseLoad()
+        await enabling?.catch(() => undefined)
+        runtime.loadPlugin = loadPlugin
+      }
+
+      expect(starts).to.equal(0)
+
+      expect(getWasmPlugin(packageName)!.status).to.not.equal('running')
+      const saved = JSON.parse(
+        fs.readFileSync(
+          path.join(
+            testConfigDirectory(),
+            'plugin-config-data',
+            `${packageName}.json`
+          ),
+          'utf8'
+        )
+      )
+      expect(saved.enabled).to.equal(false)
     })
   })
 

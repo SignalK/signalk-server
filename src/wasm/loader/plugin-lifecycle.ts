@@ -91,6 +91,10 @@ export async function startWasmPlugin(
     await previousMutex
     debug(`Plugin ${pluginId} acquired start mutex`)
     try {
+      // Disabled while it waited for the plugins starting before it
+      if (!plugin.enabled) {
+        return
+      }
       await startWasmPluginInternal(app, plugin, pluginId)
     } finally {
       debug(`Plugin ${pluginId} releasing start mutex`)
@@ -473,6 +477,11 @@ export async function reloadWasmPlugin(
     if (plugin.enabled) {
       await startWasmPlugin(app, pluginId)
     }
+    // Disabled before or while it started: the earlier crash is history
+    if (plugin.status !== 'running') {
+      setPluginStatus(plugin, 'stopped')
+      plugin.errorMessage = undefined
+    }
 
     plugin.statusMessage = 'Reloaded successfully'
     debug(`Successfully reloaded WASM plugin: ${pluginId}`)
@@ -525,7 +534,9 @@ export async function handleWasmPluginCrash(
     try {
       debug(`Attempting automatic restart of ${pluginId}`)
       await reloadWasmPlugin(app, pluginId)
-      plugin.statusMessage = 'Recovered from crash'
+      if (plugin.status === 'running') {
+        plugin.statusMessage = 'Recovered from crash'
+      }
     } catch (restartError) {
       debug(`Failed to restart ${pluginId}:`, restartError)
       setPluginStatus(plugin, 'error')

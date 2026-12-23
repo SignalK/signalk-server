@@ -21,6 +21,9 @@ import { callBufferAbi, METADATA_BUFFER_BYTES } from '../utils/buffer-abi'
 
 const debug = Debug('signalk:wasm:loader:standard')
 
+// Called by the server on every enable and disable
+const REQUIRED_PLUGIN_EXPORTS = ['plugin_start', 'plugin_stop']
+
 // Use Node.js built-in WASI (Node 20+ required)
 
 const { WASI } = require('node:wasi')
@@ -87,6 +90,20 @@ export async function loadStandardPlugin(
   debug(
     `Plugin type detection: AS=${isAssemblyScriptPlugin}, RustLib=${isRustLibraryPlugin}, RustCmd=${isRustPlugin}`
   )
+
+  if (!isRustPlugin && !isRustLibraryPlugin && !isAssemblyScriptPlugin) {
+    throw new Error(
+      'Not a Signal K plugin: a Rust plugin exports plugin_id and allocate, an AssemblyScript plugin plugin_name and plugin_start'
+    )
+  }
+  if (isRustLibraryPlugin || isAssemblyScriptPlugin) {
+    const missing = REQUIRED_PLUGIN_EXPORTS.filter(
+      (name) => !moduleExports.some((e) => e.name === name)
+    )
+    if (missing.length > 0) {
+      throw new Error(`Missing export ${missing.join(', ')}`)
+    }
+  }
 
   // Get WASI imports
   const wasiImports = (
@@ -211,10 +228,8 @@ export async function loadStandardPlugin(
       debug(`Calling wasi.initialize() for Rust library plugin`)
       wasi.initialize(instance)
     }
-  } else if (isAssemblyScriptPlugin) {
-    debug(`Initialized AssemblyScript plugin: ${packageName}`)
   } else {
-    throw new Error(`Unknown WASM plugin format for ${packageName}`)
+    debug(`Initialized AssemblyScript plugin: ${packageName}`)
   }
 
   // Create normalized export interface
