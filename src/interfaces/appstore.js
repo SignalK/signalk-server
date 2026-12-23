@@ -133,17 +133,21 @@ const ENTRIES_PER_YIELD = 100
 // Store may still be running, never installs them again.
 const librariesCheckedFor = new Set()
 
-// The npm job running in each config directory and the jobs waiting for it.
-// A reload replaces the App Store while npm may still run for the previous
-// one, so this outlives the App Store: only one npm process at a time writes
-// to a config directory. Each queued job runs through the App Store that
-// queued it.
+// The npm work of each config directory: the job running, the jobs waiting
+// for it, the operations since startup with their logs, and a counter of
+// changes to that install state. A reload replaces the App Store while npm may
+// still run for the previous one, so this outlives the App Store: only one npm
+// process at a time writes to a config directory, and the replacement sees the
+// operations a job of the previous App Store records. Each queued job runs
+// through the App Store that queued it. The offline copy of the store list is
+// written only from a list assembled with no operation running and none since
+// the counter was read, so it never shows one that has finished.
 const npmWorkByConfigPath = new Map()
 
 function npmWorkFor(configPath) {
   let work = npmWorkByConfigPath.get(configPath)
   if (!work) {
-    work = { running: undefined, queue: [] }
+    work = { running: undefined, queue: [], operations: {}, stateVersion: 0 }
     npmWorkByConfigPath.set(configPath, work)
   }
   return work
@@ -153,11 +157,7 @@ module.exports = function (app) {
   let appStoreEventsBuilt = 0
   let appStoreEventSent = 0
   const npmWork = npmWorkFor(app.config.configPath)
-  const modulesInstalledSinceStartup = {}
-  // Counts changes to the install state. The offline copy is written only
-  // from a list assembled with no operation running and none since, so it
-  // never shows one that has finished.
-  let installStateVersion = 0
+  const modulesInstalledSinceStartup = npmWork.operations
   const cache = createCache(app.config.configPath)
   const registry = createRegistryClient({
     cacheDir: `${app.config.configPath}/appstore-cache`
@@ -227,7 +227,7 @@ module.exports = function (app) {
                 res.json('No such webapp or plugin available:' + name)
               } else {
                 if (npmWork.running) {
-                  installStateVersion++
+                  npmWork.stateVersion++
                   npmWork.queue.push({
                     name: name,
                     version: version,
@@ -272,7 +272,7 @@ module.exports = function (app) {
               } else {
                 const deleteData = req.body && req.body.deleteData === true
                 if (npmWork.running) {
-                  installStateVersion++
+                  npmWork.stateVersion++
                   npmWork.queue.push({
                     name: name,
                     isRemove: true,
@@ -352,7 +352,7 @@ module.exports = function (app) {
         const installedNames = getInstalledPackageNames()
         // A refresh from here on retires the list this request builds.
         const listedIn = iconProbeGeneration
-        const installsAt = installStateVersion
+        const installsAt = npmWork.stateVersion
         const installsIdle = !npmWork.running && npmWork.queue.length === 0
         let storeAvailable = true
 
@@ -405,7 +405,7 @@ module.exports = function (app) {
               storeAvailable &&
               installsIdle &&
               listedIn === iconProbeGeneration &&
-              installsAt === installStateVersion
+              installsAt === npmWork.stateVersion
             ) {
               cache.writeList(result)
             }
@@ -574,7 +574,7 @@ module.exports = function (app) {
                   ? version
                   : resolveLatestVersion(pkgName, plugins, webapps)
               if (npmWork.running) {
-                installStateVersion++
+                npmWork.stateVersion++
                 npmWork.queue.push({
                   name: pkgName,
                   version: pkgVersion,
@@ -610,7 +610,7 @@ module.exports = function (app) {
     if (passGeneration !== iconProbeGeneration) return null
     // An install or removal finishing during the build changes what it
     // read about the installed copy, and evicts the cached detail.
-    const installsAt = installStateVersion
+    const installsAt = npmWork.stateVersion
     const [plugins, webapps] = lists ?? (await findPluginsAndWebapps())
     const match =
       plugins.find((p) => p.package.name === name) ||
@@ -669,7 +669,7 @@ module.exports = function (app) {
       (npmNotice === undefined ||
         (cachedDetail.deprecationMessage ?? '') === npmNotice) &&
       // Checked last: the README read above can span an install's end.
-      installsAt === installStateVersion
+      installsAt === npmWork.stateVersion
     ) {
       return cachedDetail
     }
@@ -890,11 +890,11 @@ module.exports = function (app) {
     if (
       cacheable &&
       passGeneration === iconProbeGeneration &&
-      installsAt === installStateVersion
+      installsAt === npmWork.stateVersion
     ) {
       await cache.writePluginDetail(detail, isInstalled)
     }
-    if (installsAt !== installStateVersion) {
+    if (installsAt !== npmWork.stateVersion) {
       // The local copy these links point at may be gone; the CDN ones stay.
       delete detail.installedIconUrl
       delete detail.installedScreenshotUrls
@@ -1934,7 +1934,7 @@ module.exports = function (app) {
     // screenshot URLs) that an install or removal invalidates without
     // changing the npm version loadPluginDetail matches on.
     cache.invalidatePluginDetail(module)
-    installStateVersion++
+    npmWork.stateVersion++
     npmWork.running = {
       name: module,
       output: [],
@@ -1967,7 +1967,7 @@ module.exports = function (app) {
       debug.enabled && debug('close: ' + module)
       modulesInstalledSinceStartup[module].code = code
       npmWork.running = undefined
-      installStateVersion++
+      npmWork.stateVersion++
       debug.enabled && debug(`child process exited with code ${code}`)
 
       if (isRemove && pluginId) {

@@ -238,4 +238,38 @@ describe('plugin libraries after a server update', function () {
       restoreFetch()
     }
   })
+  it('shows an App Store started by a reload the operations queued before it', async function () {
+    const holdFile = path.join(configDir, 'hold-npm')
+    fs.writeFileSync(holdFile, '')
+    writeHoldingNpmStub(path.join(configDir, 'bin'), logFile, holdFile)
+    const restoreFetch = stubNpmRegistry()
+    try {
+      await start()
+      await waitFor(() => npmWrites(logFile).includes(`start ${installCall}`))
+      const res = await fetch(
+        `${host}/skServer/appstore/remove/${PLUGIN_NAME}`,
+        { method: 'POST' }
+      )
+      expect(res.status).to.equal(200)
+
+      await stop!()
+      await start()
+      fs.rmSync(holdFile)
+      await waitFor(() => npmWrites(logFile).length >= 4)
+
+      let log: { isRemove?: boolean; code?: number } = {}
+      for (let i = 0; i < POLL_ATTEMPTS && log.code === undefined; i++) {
+        const logRes = await fetch(
+          `${host}/skServer/appstore/installLog/${PLUGIN_NAME}`
+        )
+        if (logRes.status === 200) log = await logRes.json()
+        if (log.code === undefined) {
+          await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+        }
+      }
+      expect(log).to.include({ isRemove: true, code: 0 })
+    } finally {
+      restoreFetch()
+    }
+  })
 })
