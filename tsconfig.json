@@ -12,6 +12,9 @@
       "path": "./packages/course-provider-plugin"
     },
     {
+      "path": "./packages/alerts-provider-plugin"
+    },
+    {
       "path": "./packages/streams"
     }
   ]

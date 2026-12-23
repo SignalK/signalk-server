@@ -21,7 +21,7 @@ const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 // also allowed for non-admins, but a freshly started server has not emitted
 // them yet, so they never reach the bootstrap replay here and cannot be
 // asserted on.
-const NON_ADMIN = ['VESSEL_INFO', 'RECEIVE_LOGIN_STATUS']
+const NON_ADMIN = ['VESSEL_INFO', 'RECEIVE_LOGIN_STATUS', 'ALERTSPROVIDER']
 const ADMIN_ONLY = [
   'DEBUG_SETTINGS',
   'HISTORYPROVIDERS',

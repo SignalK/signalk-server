@@ -48,6 +48,7 @@
   "excludeInternal": true,
   "sortEntryPoints": true,
   "exclude": [
+    "packages/alerts-provider-plugin",
     "packages/assemblyscript-plugin-sdk",
     "packages/path-metadata",
     "packages/resources-provider-plugin",

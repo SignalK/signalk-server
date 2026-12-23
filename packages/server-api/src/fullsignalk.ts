@@ -27,6 +27,18 @@ import { metadataRegistry } from '@signalk/path-metadata'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyObject = Record<string, any>
 
+/** What addValue writes onto a path's node; any other key is a nested path. */
+const LEAF_VALUE_KEYS = [
+  'value',
+  'values',
+  '$source',
+  'timestamp',
+  'pgn',
+  'sentence',
+  'state',
+  'meta'
+] as const
+
 export interface SourceMetaEntry {
   lastSeen: number
   pgnInstances?: Record<string, number[]>
@@ -478,10 +490,21 @@ export class FullSignalK extends EventEmitter {
     this.lastModifieds[contextKey] = Date.now()
   }
 
-  pruneContexts(seconds: number): void {
+  /**
+   * Delete every context not modified in `seconds`, except those `keep`
+   * holds: a context can outlive its updates, such as one whose only data
+   * is an active alert.
+   */
+  pruneContexts(
+    seconds: number,
+    keep: (contextKey: string) => boolean = () => false
+  ): void {
     const threshold = Date.now() - seconds * 1000
     for (const contextKey of Object.keys(this.lastModifieds)) {
-      if ((this.lastModifieds[contextKey] ?? 0) < threshold) {
+      if (
+        (this.lastModifieds[contextKey] ?? 0) < threshold &&
+        !keep(contextKey)
+      ) {
         this.deleteContext(contextKey)
         delete this.lastModifieds[contextKey]
       }
@@ -494,6 +517,50 @@ export class FullSignalK extends EventEmitter {
       const container = this.root[pathParts[0]!]
       if (container && typeof container === 'object') {
         delete container[pathParts[1]!]
+      }
+    }
+  }
+
+  /**
+   * Remove the value at `path` in a context, and every branch above it that
+   * the removal leaves empty, so a value that has ended stops being served.
+   * Paths nested under `path` share its node and stay.
+   */
+  deletePath(contextKey: string, path: string): void {
+    const parts = [...contextKey.split('.'), ...path.split('.')]
+    const contextDepth = contextKey.split('.').length
+    const chain: AnyObject[] = [this.root]
+    for (const part of parts) {
+      const node = chain[chain.length - 1]!
+      if (
+        typeof node !== 'object' ||
+        node === null ||
+        FORBIDDEN_PATH_KEYS.has(part) ||
+        !Object.hasOwn(node, part)
+      ) {
+        return
+      }
+      chain.push(node[part])
+    }
+    const node = chain[parts.length]
+    if (typeof node !== 'object' || node === null) {
+      return
+    }
+    let heldValue = false
+    for (const key of LEAF_VALUE_KEYS) {
+      if (Object.hasOwn(node, key)) {
+        heldValue = true
+        delete node[key]
+      }
+    }
+    if (!heldValue || Object.keys(node).length > 0) {
+      return
+    }
+    for (let depth = parts.length; depth > contextDepth; depth--) {
+      const parent = chain[depth - 1]!
+      delete parent[parts[depth - 1]!]
+      if (Object.keys(parent).length > 0) {
+        return
       }
     }
   }
