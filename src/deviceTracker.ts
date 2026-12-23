@@ -23,8 +23,16 @@ export interface DeviceStateEvent {
   connectionType?: 'websocket' | 'http'
 }
 
+// What onConnect counted. A socket that outlives its device's removal
+// holds the removed entry, so its end leaves a re-approved device alone.
+export interface DeviceConnection {
+  readonly clientId: string
+  readonly state: DeviceRuntimeState
+}
+
 export class DeviceTracker extends EventEmitter {
   private devices = new Map<string, DeviceRuntimeState>()
+  private lastHttpActivity = new Map<string, number>()
   private httpTimer: NodeJS.Timeout | undefined
 
   constructor(private emitAdminEvent: (event: unknown) => void) {
@@ -36,7 +44,11 @@ export class DeviceTracker extends EventEmitter {
     this.httpTimer.unref?.()
   }
 
-  onConnect(clientId: string, ip?: string, userAgent?: string): void {
+  onConnect(
+    clientId: string,
+    ip?: string,
+    userAgent?: string
+  ): DeviceConnection {
     const state = this.getOrCreate(clientId)
     const wasConnected = state.isConnected
     const previousUserAgent = state.userAgent
@@ -68,13 +80,14 @@ export class DeviceTracker extends EventEmitter {
         connectionType: 'websocket'
       })
     }
+    return { clientId, state }
   }
 
-  onDisconnect(clientId: string): void {
-    const state = this.devices.get(clientId)
-    if (!state) return
+  onDisconnect({ clientId, state }: DeviceConnection): void {
+    if (this.devices.get(clientId) !== state) return
     state.connectionCount = Math.max(0, state.connectionCount - 1)
-    state.isConnected = state.connectionCount > 0
+    state.isConnected =
+      state.connectionCount > 0 || this.hasRecentHttpActivity(clientId)
     state.lastSeen = new Date().toISOString()
     debug(
       'device disconnected: %s (connections: %d)',
@@ -93,6 +106,7 @@ export class DeviceTracker extends EventEmitter {
   onActivity(clientId: string, ip?: string, userAgent?: string): void {
     const state = this.getOrCreate(clientId)
     state.lastSeen = new Date().toISOString()
+    this.lastHttpActivity.set(clientId, Date.now())
     const ipChanged = !!ip && ip !== state.lastIp
     if (ip) {
       state.lastIp = ip
@@ -115,6 +129,7 @@ export class DeviceTracker extends EventEmitter {
 
   onDeviceRemoved(clientId: string): void {
     this.devices.delete(clientId)
+    this.lastHttpActivity.delete(clientId)
   }
 
   getState(clientId: string): DeviceRuntimeState | undefined {
@@ -169,6 +184,11 @@ export class DeviceTracker extends EventEmitter {
     return state
   }
 
+  private hasRecentHttpActivity(clientId: string): boolean {
+    const last = this.lastHttpActivity.get(clientId)
+    return last !== undefined && Date.now() - last < HTTP_ACTIVITY_TIMEOUT_MS
+  }
+
   private emitChange(event: DeviceStateEvent): void {
     this.emit('deviceStateChange', event)
     this.emitAdminEvent({
@@ -178,12 +198,11 @@ export class DeviceTracker extends EventEmitter {
   }
 
   private pruneHttpDevices(): void {
-    const cutoff = Date.now() - HTTP_ACTIVITY_TIMEOUT_MS
-    for (const [, state] of this.devices) {
+    for (const [clientId, state] of this.devices) {
       if (
         state.isConnected &&
         state.connectionCount === 0 &&
-        new Date(state.lastSeen).getTime() < cutoff
+        !this.hasRecentHttpActivity(clientId)
       ) {
         state.isConnected = false
         debug('device http timeout: %s', state.clientId)

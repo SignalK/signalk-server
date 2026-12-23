@@ -38,7 +38,7 @@ import {
   UpdateOptions
 } from '../requestResponse'
 import { putPath, deletePath } from '../put'
-import { type DeviceTracker } from '../deviceTracker'
+import { type DeviceConnection, type DeviceTracker } from '../deviceTracker'
 import { createDebug } from '../debug'
 import { JsonWebTokenError, TokenExpiredError } from 'jsonwebtoken'
 import { startEvents, startServerEvents } from '../events'
@@ -115,7 +115,7 @@ interface Spark {
   backpressureManager?: BackpressureManager
   skConnectedAt?: string
   skPendingAccessRequest?: boolean
-  skTrackedDeviceId?: string
+  skTrackedDevice?: DeviceConnection
   skEnded?: boolean
   logUnsubscribe?: () => void
   onDisconnects: Array<() => void>
@@ -768,10 +768,10 @@ function wsInterface(app: WsApp): WsApi {
             )
 
             spark.skEnded = true
-            if (spark.skTrackedDeviceId && app.deviceTracker) {
-              app.deviceTracker.onDisconnect(spark.skTrackedDeviceId)
+            if (spark.skTrackedDevice && app.deviceTracker) {
+              app.deviceTracker.onDisconnect(spark.skTrackedDevice)
             }
-            spark.skTrackedDeviceId = undefined
+            spark.skTrackedDevice = undefined
 
             unsubscribes.forEach((unsubscribe) => unsubscribe())
 
@@ -1449,20 +1449,24 @@ function trackDeviceConnect(app: WsApp, spark: Spark): void {
   const principal = spark.request.skPrincipal
   const deviceId =
     principal?.principalType === 'device' ? principal.identifier : undefined
-  if (spark.skTrackedDeviceId === deviceId) {
+  const tracked = spark.skTrackedDevice
+  const stillTracked = deviceId
+    ? tracked?.clientId === deviceId &&
+      app.deviceTracker.getState(deviceId) === tracked.state
+    : !tracked
+  if (stillTracked) {
     return
   }
-  if (spark.skTrackedDeviceId) {
-    app.deviceTracker.onDisconnect(spark.skTrackedDeviceId)
+  if (tracked) {
+    app.deviceTracker.onDisconnect(tracked)
   }
-  spark.skTrackedDeviceId = deviceId
-  if (deviceId) {
-    app.deviceTracker.onConnect(
-      deviceId,
-      spark.request._resolvedIp,
-      userAgentOf(spark.request.headers)
-    )
-  }
+  spark.skTrackedDevice = deviceId
+    ? app.deviceTracker.onConnect(
+        deviceId,
+        spark.request._resolvedIp,
+        userAgentOf(spark.request.headers)
+      )
+    : undefined
 }
 
 function handleVerifyWSError(spark: Spark, error: Error): void {
