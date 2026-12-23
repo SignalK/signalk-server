@@ -123,6 +123,41 @@ export function convertToSI(
   }
 }
 
+/**
+ * The inverse of convertValue: the SI value of one given in the unit
+ * convertValue shows. Null when that unit has no way back to SI.
+ */
+export function convertValueToSI(
+  value: number,
+  siUnit: string,
+  category: string | undefined,
+  presetDetails: PresetDetails | null,
+  unitDefinitions: UnitDefinitions | null,
+  displayUnits?: {
+    targetUnit?: string
+    formula?: string
+    inverseFormula?: string
+  }
+): number | null {
+  if (!category) return null
+  if (category === 'base' && siUnit) return value
+  if (category === 'custom' && displayUnits?.formula) {
+    if (!displayUnits.inverseFormula) return null
+    try {
+      return getCompiledFormula(displayUnits.inverseFormula).evaluate({
+        value
+      })
+    } catch {
+      return null
+    }
+  }
+  const targetUnit =
+    displayUnits?.targetUnit ||
+    presetDetails?.categories?.[category]?.targetUnit
+  if (!targetUnit || targetUnit === siUnit || !unitDefinitions) return null
+  return convertToSI(value, siUnit, targetUnit, unitDefinitions)
+}
+
 export interface AvailableUnit {
   unit: string
   symbol: string

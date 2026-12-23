@@ -403,6 +403,27 @@ A `timeout` of `0` exempts a periodic path from stale detection altogether, whic
 
 Per-field merge applies here too: a field the user has set in the Data Browser wins, and the plugin's suggestion for that field is ignored. The merge is per field, so a user's `timeout` does not stop a plugin from declaring `updateContract: 'event'`, and an event-driven path is never timed out. A user who wants their timeout enforced on such a path also sets `updateContract` to `periodic`.
 
+### Paths that take PUT requests
+
+Registering a PUT handler with `registerPutHandler()` marks the path with `supportsPut: true` in its metadata. The Data Browser then offers to set the path's value: true or false for a boolean, a number in the unit the path is shown in, or text. To offer a choice instead, list the values in the path's `enum`, as names or as `{ id, name }` entries whose `id` is the value sent:
+
+```javascript
+app.handleMessage(plugin.id, {
+  updates: [
+    {
+      meta: [
+        {
+          path: 'electrical.inverters.main.mode',
+          value: { enum: ['invert', 'charge', 'off'] }
+        }
+      ]
+    }
+  ]
+})
+```
+
+A list read from a device goes in a `meta` entry like this one, so that it follows the device. `setDefaultMetadata()` does not replace a field it has stored before, so it suits only a list that never changes.
+
 ## Display Units
 
 A plugin that writes text for people, such as an alert message or a notification, can show values in the units the user has chosen with `convertToDisplayUnits()`. It converts a value from the path's SI unit and returns the converted value with its unit symbol and display format, or `undefined` when the path has no display units:
