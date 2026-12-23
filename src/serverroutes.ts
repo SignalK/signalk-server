@@ -63,6 +63,7 @@ import { queryRequest } from './requestResponse'
 import {
   Device,
   DeviceDashboard,
+  DeviceInfo,
   getRateLimitValidationOptions,
   INVALID_DEVICE_INFO_MESSAGE,
   parseDeviceInfo,
@@ -898,6 +899,12 @@ module.exports = function (
     }
   )
 
+  // Token regenerations and device reports run one at a time: each reads
+  // the security config the previous one saved, so a report never writes
+  // back an older token version, and a failed save restores the version its
+  // own request read.
+  let deviceRecordWrites = Promise.resolve()
+
   app.put(
     `${SERVERROUTESPREFIX}/device/info`,
     apiLimiter,
@@ -917,12 +924,28 @@ module.exports = function (
         res.status(400).json({ error: INVALID_DEVICE_INFO_MESSAGE })
         return
       }
+      deviceRecordWrites = deviceRecordWrites
+        .then(() => saveReportedDeviceInfo(principal.identifier, reported, res))
+        .catch((err) => {
+          console.log(err)
+          res.status(500).json({ error: 'Unable to update device' })
+        })
+    }
+  )
+
+  function saveReportedDeviceInfo(
+    clientId: string,
+    reported: DeviceInfo,
+    res: Response
+  ): Promise<void> {
+    return new Promise((resolve) => {
       const config = getSecurityConfig(app)
       const device = config.devices?.find(
-        (d: Device) => d.clientId === principal.identifier
+        (d: Device) => d.clientId === clientId
       )
       if (!device) {
         res.status(404).json({ error: 'Device not found' })
+        resolve()
         return
       }
       // A device may report only the fields that changed, such as its
@@ -930,30 +953,37 @@ module.exports = function (
       const deviceInfo = { ...device.deviceInfo, ...reported }
       if (util.isDeepStrictEqual(deviceInfo, device.deviceInfo ?? {})) {
         res.json(deviceInfo)
+        resolve()
         return
       }
       app.securityStrategy.updateDevice(
         config,
-        principal.identifier,
+        clientId,
         { deviceInfo },
         (err, updatedConfig) => {
           if (err || !updatedConfig) {
             console.log(err)
             res.status(500).json({ error: 'Unable to update device' })
+            resolve()
             return
           }
           saveSecurityConfig(app, updatedConfig, (saveErr) => {
             if (saveErr) {
               console.log(saveErr)
               res.status(500).json({ error: 'Unable to save configuration' })
-              return
+            } else {
+              app.emit('serverAdminEvent', {
+                type: 'DEVICE_STATUS_CHANGE',
+                data: { clientId }
+              })
+              res.json(deviceInfo)
             }
-            res.json(deviceInfo)
+            resolve()
           })
         }
       )
-    }
-  )
+    })
+  }
 
   app.delete(
     `${SERVERROUTESPREFIX}/security/devices/:uuid`,
@@ -986,11 +1016,6 @@ module.exports = function (
       }
     }
   )
-
-  // Regenerations run one at a time, so each one reads the token version
-  // the previous one saved, and a failed save restores the version its own
-  // request read.
-  let deviceTokenRegeneration = Promise.resolve()
 
   function regenerateDeviceToken(
     clientId: string,
@@ -1036,7 +1061,7 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/devices/:uuid/token`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        deviceTokenRegeneration = deviceTokenRegeneration
+        deviceRecordWrites = deviceRecordWrites
           .then(() => regenerateDeviceToken(req.params.uuid, res))
           .catch((err) => {
             console.log(err)
