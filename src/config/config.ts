@@ -25,6 +25,8 @@ import path from 'path'
 import semver from 'semver'
 import { v4 as uuidv4 } from 'uuid'
 import { SourceRef } from '@signalk/server-api'
+import { Value } from '@sinclair/typebox/value'
+import { MmsiSchema, SignalKUuidSchema } from '@signalk/server-api/typebox'
 import { ServerApp, SignalKMessageHub, WithConfig } from '../app'
 import { createDebug } from '../debug'
 import DeltaEditor from '../deltaeditor'
@@ -255,6 +257,7 @@ export function load(app: ConfigApp) {
 
   setConfigDirectory(app)
   app.config.baseDeltaEditor = new DeltaEditor()
+  let vesselBootstrapped = false
   if (_.isObject(app.config.settings)) {
     debug('Using settings from constructor call, not reading defaults')
     disableWriteSettings = true
@@ -278,19 +281,26 @@ export function load(app: ConfigApp) {
           typeof (app.config.settings as any).useBaseDeltas === 'undefined' ||
           (app.config.settings as any).useBaseDeltas
         ) {
+          applyVesselBootstrap(app)
           writeBaseDeltasFileSync(app)
         } else {
           app.config.hasOldDefaults = true
         }
+      } else {
+        vesselBootstrapped = applyVesselBootstrap(app)
       }
     }
   }
   const uuidGenerated = setSelfSettings(app)
-  if (uuidGenerated && !disableWriteSettings && !app.config.hasOldDefaults) {
+  if (
+    (uuidGenerated || vesselBootstrapped) &&
+    !disableWriteSettings &&
+    !app.config.hasOldDefaults
+  ) {
     try {
       writeBaseDeltasFileSync(app)
     } catch (e) {
-      console.error('Failed to save the generated uuid:', e)
+      console.error('Failed to save vessel identity:', e)
     }
   }
 
@@ -596,6 +606,55 @@ export function writeBaseDeltasFileSync(app: ConfigApp) {
 
 export function writeBaseDeltasFile(app: ConfigApp) {
   return app.config.baseDeltaEditor.save(getBaseDeltasPath(app))
+}
+
+const MMSI_URN_PREFIX = 'urn:mrn:imo:mmsi:'
+const UUID_URN_PREFIX = 'urn:mrn:signalk:uuid:'
+
+function parseBootstrapVesselId(raw: string): {
+  field: 'mmsi' | 'uuid'
+  value: string
+} {
+  if (raw.startsWith(MMSI_URN_PREFIX)) {
+    const mmsi = raw.slice(MMSI_URN_PREFIX.length)
+    if (Value.Check(MmsiSchema, mmsi as unknown)) {
+      return { field: 'mmsi', value: mmsi }
+    }
+  } else if (Value.Check(MmsiSchema, raw as unknown)) {
+    return { field: 'mmsi', value: raw }
+  } else {
+    const normalizedUuid = raw.startsWith(UUID_URN_PREFIX)
+      ? raw
+      : `${UUID_URN_PREFIX}${raw}`
+    if (Value.Check(SignalKUuidSchema, normalizedUuid as unknown)) {
+      return { field: 'uuid', value: normalizedUuid }
+    }
+  }
+  throw new Error(
+    `Invalid BOOTSTRAP_SIGNALK_VESSEL_ID "${raw}": expected a 9-digit MMSI, ${MMSI_URN_PREFIX}<9-digit MMSI>, or ${UUID_URN_PREFIX}<UUID v4>`
+  )
+}
+
+function applyVesselBootstrap(app: ConfigApp): boolean {
+  let changed = false
+  const rawId = process.env.BOOTSTRAP_SIGNALK_VESSEL_ID?.trim()
+  if (rawId) {
+    const hasMmsi = Boolean(app.config.baseDeltaEditor.getSelfValue('mmsi'))
+    const hasUuid = Boolean(app.config.baseDeltaEditor.getSelfValue('uuid'))
+    if (!hasMmsi && !hasUuid) {
+      const parsed = parseBootstrapVesselId(rawId)
+      app.config.baseDeltaEditor.setSelfValue(parsed.field, parsed.value)
+      changed = true
+    }
+  }
+
+  const rawName = process.env.BOOTSTRAP_SIGNALK_VESSEL_NAME?.trim()
+  if (rawName && !app.config.baseDeltaEditor.getSelfValue('name')) {
+    app.config.baseDeltaEditor.setSelfValue('name', rawName)
+    changed = true
+  }
+
+  return changed
 }
 
 function setSelfSettings(app: ConfigApp): boolean {
