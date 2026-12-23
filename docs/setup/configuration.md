@@ -7,6 +7,7 @@ children:
   - source-priority.md
   - staleness.md
   - zones.md
+  - gnss-antenna-positions.md
   - execute.md
 ---
 
@@ -116,7 +117,7 @@ The _Data_ menu provides tools for viewing, inspecting, and managing your Signal
 
 - **Source Priority** _(admin only)_ — Configure which source the server prefers when multiple sources provide the same data path, on a per-path basis. See [Source Priority](./source-priority.md) for details.
 
-- **Unit Preferences** — Configure automatic unit conversions (e.g. Kelvin to Celsius, m/s to knots) for the admin UI and WebSocket subscribers.
+- **Preferences** — Configure automatic unit conversions (e.g. Kelvin to Celsius, m/s to knots) for the admin UI and WebSocket subscribers, and where each GNSS antenna is mounted, with the optional correction of `navigation.position` to the vessel reference point. See [GNSS Antenna Positions](./gnss-antenna-positions.md) for details.
 
 - **Data Fiddler** _(admin only)_ — Manually set Signal K path values for testing.
 
