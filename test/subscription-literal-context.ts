@@ -195,11 +195,14 @@ describe('Subscription bootstrap by context', () => {
     })
   })
   it('prunes a context that has only received metadata', () => {
+    const context = 'atons.meta-only' as Context
     cache.ingestDelta({
-      context: 'atons.meta-only' as Context,
+      context,
       updates: [{ meta: [{ path: skPath, value: { units: 'm/s' } }] }]
     })
+    assert.ok(context in cache.lastModifieds)
     cache.pruneContexts(-1)
+    assert.ok(!(context in cache.lastModifieds))
     assert.equal(subscribe('*' as Context).length, 0)
   })
 })
