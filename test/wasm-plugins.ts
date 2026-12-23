@@ -32,6 +32,7 @@ import {
   reloadWasmPlugin,
   unloadWasmPlugin
 } from '../dist/wasm/loader'
+import { getWasmRuntime } from '../dist/wasm/wasm-runtime'
 import { socketManager } from '../dist/wasm/bindings/socket-manager'
 import { createEnvImports } from '../src/wasm/bindings/env-imports'
 import { registerActionHandler } from '../src/put'
@@ -1131,9 +1132,32 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
     it('stays disabled when disabled while an enable is loading it', async function () {
       expect((await setEnabled(false)).status).to.equal(200)
 
-      const responses = await Promise.all([setEnabled(true), setEnabled(false)])
+      const runtime = getWasmRuntime()
+      const loadPlugin = runtime.loadPlugin
+      let enteredLoad!: () => void
+      const loading = new Promise<void>((resolve) => {
+        enteredLoad = resolve
+      })
+      let releaseLoad!: () => void
+      const released = new Promise<void>((resolve) => {
+        releaseLoad = resolve
+      })
+      runtime.loadPlugin = async (...args) => {
+        enteredLoad()
+        await released
+        return loadPlugin.apply(runtime, args)
+      }
+      try {
+        const enabling = setEnabled(true)
+        await loading
+        expect((await setEnabled(false)).status).to.equal(200)
+        releaseLoad()
+        expect((await enabling).status).to.equal(200)
+      } finally {
+        releaseLoad()
+        runtime.loadPlugin = loadPlugin
+      }
 
-      expect(responses.map((r) => r.status)).to.deep.equal([200, 200])
       expect(getWasmPlugin(packageName)!.status).to.not.equal('running')
       const saved = JSON.parse(
         fs.readFileSync(
