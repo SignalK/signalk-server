@@ -1142,21 +1142,37 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
       const released = new Promise<void>((resolve) => {
         releaseLoad = resolve
       })
+      let starts = 0
       runtime.loadPlugin = async (...args) => {
         enteredLoad()
         await released
-        return loadPlugin.apply(runtime, args)
+        const instance = await loadPlugin.apply(runtime, args)
+        const start = instance.exports.start
+        instance.exports.start = (config) => {
+          starts++
+          return start(config)
+        }
+        return instance
       }
+      let enabling: Promise<Response> | undefined
       try {
-        const enabling = setEnabled(true)
-        await loading
+        enabling = setEnabled(true)
+        const first = await Promise.race([
+          loading.then(() => 'load'),
+          enabling.then(() => 'response'),
+          new Promise((resolve) => setTimeout(() => resolve('timeout'), 10000))
+        ])
+        expect(first).to.equal('load')
         expect((await setEnabled(false)).status).to.equal(200)
         releaseLoad()
         expect((await enabling).status).to.equal(200)
       } finally {
         releaseLoad()
+        await enabling?.catch(() => undefined)
         runtime.loadPlugin = loadPlugin
       }
+
+      expect(starts).to.equal(0)
 
       expect(getWasmPlugin(packageName)!.status).to.not.equal('running')
       const saved = JSON.parse(
