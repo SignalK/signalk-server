@@ -209,13 +209,18 @@ describe('Security', () => {
   })
 
   it('login works', async function () {
-    const writeUserToken = await login(WRITE_USER_NAME, WRITE_USER_PASSWORD)
-    writeUserToken.length.should.equal(151)
-    const limitedUserToken = await login(
-      LIMITED_USER_NAME,
-      LIMITED_USER_PASSWORD
-    )
-    limitedUserToken.length.should.equal(149)
+    const accountOf = (username) =>
+      server.app.securityStrategy.securityConfig.users.find(
+        (u) => u.username === username
+      )
+    for (const [username, password] of [
+      [WRITE_USER_NAME, WRITE_USER_PASSWORD],
+      [LIMITED_USER_NAME, LIMITED_USER_PASSWORD]
+    ]) {
+      const payload = jwt.decode(await login(username, password))
+      payload.id.should.equal(username)
+      payload.ver.should.equal(accountOf(username).tokenVersion)
+    }
   })
 
   it('login with Content-Type charset parameter returns JSON', async function () {

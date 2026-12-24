@@ -270,9 +270,13 @@ module.exports = {
   },
   NOPASSWORD_USER_NAME,
   getToken: (server, username) => {
+    const user = (server.app.securityStrategy.securityConfig.users || []).find(
+      (u) => u.username === username
+    )
     return jwt.sign(
       {
-        id: username
+        id: username,
+        ver: user && user.tokenVersion
       },
       server.app.securityStrategy.securityConfig.secretKey,
       {

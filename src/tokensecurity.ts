@@ -32,7 +32,7 @@ import {
 } from '@signalk/server-api'
 import ms, { StringValue } from 'ms'
 import cookieParser from 'cookie-parser'
-import { createHash, randomBytes } from 'crypto'
+import { createHash, randomBytes, randomInt } from 'crypto'
 
 const APPSTORE_BROWSE_PATHS = /^\/(available|plugin|icon)(\/|$)/
 
@@ -113,6 +113,8 @@ const BROWSER_LOGININFO_COOKIE_NAME = 'skLoginInfo'
 
 const LOGIN_FAILED_MESSAGE = 'Invalid username/password'
 const VALID_PERMISSIONS = new Set(['readonly', 'readwrite', 'admin'])
+// randomInt's largest range; rotations add 1 and stay exact in a double.
+const FIRST_TOKEN_VERSION_LIMIT = 2 ** 47
 
 const UNSAFE_IDENTIFIER_CHARS = /[/\\\0]/
 const INVALID_IDENTIFIER_MESSAGE =
@@ -167,6 +169,7 @@ interface AuthenticatedRequest {
 interface JWTPayload {
   id?: string
   device?: string
+  ver?: number
   exp?: number
   iat?: number
   rememberMe?: boolean
@@ -399,7 +402,8 @@ function tokenSecurityFactory(
     async createUser(externalUser: ExternalUser): Promise<void> {
       const newUser: User = {
         username: externalUser.username,
-        type: externalUser.type
+        type: externalUser.type,
+        tokenVersion: newUserTokenVersion()
       }
 
       if (isOIDCUserIdentifier(externalUser.providerData?.oidc)) {
@@ -584,6 +588,21 @@ function tokenSecurityFactory(
     res.clearCookie(BROWSER_LOGININFO_COOKIE_NAME)
   }
 
+  // A token names its account by username and the version the account got
+  // when it was created, so a later account of the same name does not take
+  // the tokens of a deleted one.
+  function newUserTokenVersion(): number {
+    return randomInt(1, FIRST_TOKEN_VERSION_LIMIT)
+  }
+
+  function userTokenPayload(
+    user: Pick<User, 'username' | 'tokenVersion'>
+  ): JWTPayload {
+    return user.tokenVersion === undefined
+      ? { id: user.username }
+      : { id: user.username, ver: user.tokenVersion }
+  }
+
   function generateJWT(
     userId: string,
     tokenExpiration?: string,
@@ -591,7 +610,11 @@ function tokenSecurityFactory(
   ): string {
     const configuration = getConfiguration()
     const theExpiration = tokenExpiration || configuration.expiration || '1h'
-    const payload: JWTPayload = { id: userId }
+    const payload = userTokenPayload(
+      configuration.users.find((u) => u.username === userId) ?? {
+        username: userId
+      }
+    )
     if (rememberMe) {
       payload.rememberMe = true
     }
@@ -982,7 +1005,7 @@ function tokenSecurityFactory(
             reject(err)
           } else if (matches === true && user && user.password) {
             // Only succeed if user exists AND password matched real hash
-            const payload: JWTPayload = { id: user.username }
+            const payload = userTokenPayload(user)
             if (rememberMe) {
               payload.rememberMe = true
             }
@@ -1068,7 +1091,9 @@ function tokenSecurityFactory(
     theExpiration: string
   ): void {
     const configuration = getConfiguration()
-    const payload: JWTPayload = { id: id }
+    const payload = userTokenPayload(
+      configuration.users.find((u) => u.username === id) ?? { username: id }
+    )
     const token = jwt.sign(payload, configuration.secretKey, {
       expiresIn: theExpiration as StringValue
     })
@@ -1214,7 +1239,8 @@ function tokenSecurityFactory(
 
     const newUser: User = {
       username,
-      type: user.type
+      type: user.type,
+      tokenVersion: newUserTokenVersion()
     }
 
     function finish(finalUser: User, err?: Error): void {
@@ -1725,7 +1751,7 @@ function tokenSecurityFactory(
       const user = options.users.find(
         (theUser) => theUser.username === payload.id
       )
-      if (user) {
+      if (user && (payload.ver ?? 0) === (user.tokenVersion ?? 0)) {
         principal = {
           identifier: user.username,
           permissions: user.type
@@ -1960,7 +1986,8 @@ function tokenSecurityFactory(
         theConfig.users.push({
           username: identifier,
           password: request.accessPassword,
-          type: body.permissions
+          type: body.permissions,
+          tokenVersion: newUserTokenVersion()
         })
       }
       approved = true
