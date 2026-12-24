@@ -1033,6 +1033,9 @@ module.exports = function (
           () =>
             new Promise((done) => {
               const config = getSecurityConfig(app)
+              const removed = config.devices?.find(
+                (d: Device) => d.clientId === clientId
+              )
               app.securityStrategy.deleteDevice(
                 config,
                 clientId,
@@ -1047,6 +1050,10 @@ module.exports = function (
                   } else if (updatedConfig) {
                     saveSecurityConfig(app, updatedConfig, (saveErr) => {
                       if (saveErr) {
+                        // The device is still on disk, so it keeps working.
+                        if (removed) {
+                          updatedConfig.devices.push(removed)
+                        }
                         console.log(saveErr)
                         res
                           .status(500)
