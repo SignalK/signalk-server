@@ -22,7 +22,15 @@ var settings = readJson(settingsPath)
 if (!settings) {
   process.exit(1)
 }
-var payload = { id: user }
+var account = (settings.users || []).find(function (u) {
+  return u.username === user
+})
+// The server takes a user token only with the version of the account it
+// names; accounts made by older servers have none.
+var payload =
+  account && account.tokenVersion !== undefined
+    ? { id: user, ver: account.tokenVersion }
+    : { id: user }
 
 var secretKey = settings.secretKey || readSecretKey(settingsPath)
 if (!secretKey) {

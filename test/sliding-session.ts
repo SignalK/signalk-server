@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import jwt from 'jsonwebtoken'
+import type { User } from '../src/security'
 import { freeport } from './ts-servertestutilities'
 import {
   startServerP,
@@ -10,7 +11,7 @@ import {
 interface TestServer {
   app: {
     securityStrategy: {
-      securityConfig: { secretKey: string }
+      securityConfig: { secretKey: string; users: User[] }
     }
     config: { settings: { port: number } }
   }
@@ -23,16 +24,18 @@ function getSecretKey(server: TestServer): string {
 
 function signToken(
   secretKey: string,
-  userId: string,
+  user: User,
   options: { iat: number; exp: number; rememberMe?: boolean }
 ): string {
   const payload: {
     id: string
+    ver?: number
     iat: number
     exp: number
     rememberMe?: boolean
   } = {
-    id: userId,
+    id: user.username,
+    ver: user.tokenVersion,
     iat: options.iat,
     exp: options.exp
   }
@@ -56,6 +59,7 @@ describe('Sliding session token refresh', function () {
   let server: TestServer
   let url: string
   let secretKey: string
+  let writeUser: User
 
   before(async function () {
     this.timeout(60000)
@@ -72,6 +76,9 @@ describe('Sliding session token refresh', function () {
     )) as unknown as TestServer
 
     secretKey = getSecretKey(server)
+    writeUser = server.app.securityStrategy.securityConfig.users.find(
+      (u) => u.username === WRITE_USER_NAME
+    )!
   })
 
   after(async function () {
@@ -117,7 +124,7 @@ describe('Sliding session token refresh', function () {
   describe('token refresh', function () {
     it('does not refresh a token before the midpoint', async function () {
       const now = Math.floor(Date.now() / 1000)
-      const token = signToken(secretKey, WRITE_USER_NAME, {
+      const token = signToken(secretKey, writeUser, {
         iat: now,
         exp: now + 60
       })
@@ -129,7 +136,7 @@ describe('Sliding session token refresh', function () {
 
     it('refreshes a token past the midpoint', async function () {
       const now = Math.floor(Date.now() / 1000)
-      const token = signToken(secretKey, WRITE_USER_NAME, {
+      const token = signToken(secretKey, writeUser, {
         iat: now - 60,
         exp: now + 10
       })
@@ -143,7 +150,7 @@ describe('Sliding session token refresh', function () {
 
     it('preserves rememberMe=true in refreshed cookie', async function () {
       const now = Math.floor(Date.now() / 1000)
-      const token = signToken(secretKey, WRITE_USER_NAME, {
+      const token = signToken(secretKey, writeUser, {
         iat: now - 60,
         exp: now + 10,
         rememberMe: true
@@ -158,7 +165,7 @@ describe('Sliding session token refresh', function () {
 
     it('refreshed cookie has no Max-Age when rememberMe is absent', async function () {
       const now = Math.floor(Date.now() / 1000)
-      const token = signToken(secretKey, WRITE_USER_NAME, {
+      const token = signToken(secretKey, writeUser, {
         iat: now - 60,
         exp: now + 10
       })
@@ -172,7 +179,7 @@ describe('Sliding session token refresh', function () {
 
     it('refreshed token is valid for subsequent requests', async function () {
       const now = Math.floor(Date.now() / 1000)
-      const token = signToken(secretKey, WRITE_USER_NAME, {
+      const token = signToken(secretKey, writeUser, {
         iat: now - 60,
         exp: now + 10
       })
