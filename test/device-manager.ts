@@ -19,8 +19,8 @@ import { parseDeviceInfo } from '../src/security'
 import * as distSecurity from '../dist/security'
 
 const expect = chai.expect
-// An open socket checks its token again after a minute.
-const TOKEN_RECHECK_MS = 61 * 1000
+// Past the one-hour expiry of the test token and the socket's next check.
+const TOKEN_EXPIRED_MS = 2 * 60 * 60 * 1000
 const SOCKET_CLOSE_WAIT_MS = 2000
 
 interface TestServer {
@@ -509,47 +509,90 @@ describe('Device Manager', function () {
       }
     })
 
-    it('closes a device socket that writes with a rotated token', async function () {
+    async function createDeviceSocket(
+      displayName: string,
+      expiration?: string
+    ) {
       const createResult = await fetch(`${url}/skServer/security/devices`, {
         method: 'POST',
         headers: adminHeaders(),
         body: JSON.stringify({
-          displayName: 'Rotated writer',
-          permissions: 'readwrite'
+          displayName,
+          permissions: 'readwrite',
+          expiration
         })
       })
       const { clientId, token } = await createResult.json()
       const socket = await openStream(token)
-      const update = (value: number) =>
-        socket.send(
-          JSON.stringify({
-            context: 'vessels.self',
-            updates: [{ values: [{ path: 'test.rotatedWriter', value }] }]
-          })
-        )
       const closed = new Promise<boolean>((resolve) => {
         socket.once('close', () => resolve(true))
         setTimeout(() => resolve(false), SOCKET_CLOSE_WAIT_MS)
       })
-      const now = Date.now
+      return { clientId, socket, closed }
+    }
+
+    it('closes the sockets of a device whose token is rotated', async function () {
+      const { clientId, socket, closed } =
+        await createDeviceSocket('Rotated device')
       try {
-        update(1)
         await fetch(`${url}/skServer/security/devices/${clientId}/token`, {
           method: 'POST',
           headers: adminHeaders()
         })
-        Date.now = () => now() + TOKEN_RECHECK_MS
+        expect(await closed).to.equal(true)
+      } finally {
+        socket.close()
+      }
+    })
+
+    it('closes the sockets of a deleted device', async function () {
+      const { clientId, socket, closed } =
+        await createDeviceSocket('Deleted device')
+      try {
+        await fetch(`${url}/skServer/security/devices/${clientId}`, {
+          method: 'DELETE',
+          headers: adminHeaders()
+        })
+        expect(await closed).to.equal(true)
+      } finally {
+        socket.close()
+      }
+    })
+
+    it('refuses a write on a socket whose token has expired', async function () {
+      const { socket, closed } = await createDeviceSocket(
+        'Expiring writer',
+        '1h'
+      )
+      const update = (value: number) =>
+        socket.send(
+          JSON.stringify({
+            context: 'vessels.self',
+            updates: [{ values: [{ path: 'test.expiringWriter', value }] }]
+          })
+        )
+      const stored = async () =>
+        (
+          await fetch(
+            `${url}/signalk/v1/api/vessels/self/test/expiringWriter/value`,
+            { headers: adminHeaders() }
+          )
+        ).json()
+      const now = Date.now
+      try {
+        update(1)
+        // The first write starts the socket's token check clock.
+        while ((await stored()) !== 1) {
+          await new Promise((resolve) => setTimeout(resolve, 20))
+        }
+        Date.now = () => now() + TOKEN_EXPIRED_MS
         update(2)
         expect(await closed).to.equal(true)
       } finally {
         Date.now = now
         socket.close()
       }
-      const stored = await fetch(
-        `${url}/signalk/v1/api/vessels/self/test/rotatedWriter/value`,
-        { headers: adminHeaders() }
-      )
-      expect(await stored.json()).to.equal(1)
+      expect(await stored()).to.equal(1)
     })
   })
 
@@ -1221,6 +1264,8 @@ describe('Device token regeneration with a file-backed security config', functio
   const ADMIN_USERNAME = 'regeneration-admin'
   const DEVICE_ID = 'regeneration-device'
   const REPORTING_DEVICE_ID = 'reporting-device'
+  const DELETED_DEVICE_ID = 'deleted-device'
+  const KEPT_DEVICE_ID = 'kept-device'
 
   let url: string
   let server: { stop: () => Promise<void> } | undefined
@@ -1258,8 +1303,16 @@ describe('Device token regeneration with a file-backed security config', functio
             config: {},
             description: 'reports its info during a regeneration',
             requestedPermissions: ''
-          }
-        ]
+          },
+          ...[DELETED_DEVICE_ID, KEPT_DEVICE_ID].map((clientId) => ({
+            clientId,
+            permissions: 'readonly',
+            config: {},
+            description: 'deleted during the test',
+            requestedPermissions: ''
+          }))
+        ],
+        allowDeviceAccessRequests: true
       })
     )
     server = await startServerFromConfigP(configDir)
@@ -1483,6 +1536,92 @@ describe('Device token regeneration with a file-backed security config', functio
     expect(await loginStatus(current)).to.equal('notLoggedIn')
     expect(await loginStatus(replacement)).to.equal('loggedIn')
   })
+
+  it('keeps a device deleted while another device is approved', async function () {
+    const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
+    const deletedToken = jwt.sign({ device: DELETED_DEVICE_ID }, SECRET_KEY)
+    expect(await loginStatus(deletedToken)).to.equal('loggedIn')
+    const requested = await fetch(`${url}/signalk/v1/access/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        clientId: 'approved-during-deletion',
+        description: 'approved while a deletion saves'
+      })
+    })
+    expect(requested.status).to.equal(202)
+
+    const rename = fs.promises.rename
+    let release = () => {}
+    const held = new Promise<void>((resolveHeld) => {
+      fs.promises.rename = async (from, to) => {
+        if (String(to).endsWith('security.json')) {
+          fs.promises.rename = rename
+          resolveHeld()
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+        }
+        return rename(from, to)
+      }
+    })
+    const adminHeaders = {
+      Cookie: `JAUTHENTICATION=${adminToken}`,
+      'Content-Type': 'application/json'
+    }
+    try {
+      const deleted = fetch(
+        `${url}/skServer/security/devices/${DELETED_DEVICE_ID}`,
+        { method: 'DELETE', headers: adminHeaders }
+      )
+      await held
+      const approvalQueued = adminWriteQueued()
+      const approved = fetch(
+        `${url}/skServer/security/access/requests/approved-during-deletion/approved`,
+        {
+          method: 'PUT',
+          headers: adminHeaders,
+          body: JSON.stringify({ permissions: 'readonly', expiration: '1y' })
+        }
+      )
+      await approvalQueued
+      release()
+      expect((await deleted).status).to.equal(200)
+      expect((await approved).status).to.equal(200)
+    } finally {
+      fs.promises.rename = rename
+      release()
+    }
+
+    expect(await loginStatus(deletedToken)).to.equal('notLoggedIn')
+  })
+
+  it('keeps a device whose deletion could not be saved', async function () {
+    const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
+    const keptToken = jwt.sign({ device: KEPT_DEVICE_ID }, SECRET_KEY)
+    const rename = fs.promises.rename
+    fs.promises.rename = async (from, to) => {
+      if (String(to).endsWith('security.json')) {
+        fs.promises.rename = rename
+        throw new Error('disk full')
+      }
+      return rename(from, to)
+    }
+    try {
+      const result = await fetch(
+        `${url}/skServer/security/devices/${KEPT_DEVICE_ID}`,
+        {
+          method: 'DELETE',
+          headers: { Cookie: `JAUTHENTICATION=${adminToken}` }
+        }
+      )
+      expect(result.status).to.equal(500)
+    } finally {
+      fs.promises.rename = rename
+    }
+
+    expect(await loginStatus(keptToken)).to.equal('loggedIn')
+  })
 })
 
 describe('DeviceTracker', function () {
@@ -1609,6 +1748,18 @@ describe('DeviceTracker', function () {
     const state = tracker.getState('device-again')!
     expect(state.connectionCount).to.equal(1)
     expect(state.isConnected).to.be.true
+
+    tracker.destroy()
+  })
+
+  it('reports a removed device as disconnected', function () {
+    const events: AdminDeviceEvent[] = []
+    const tracker = new DeviceTracker((e) => events.push(e as AdminDeviceEvent))
+
+    tracker.onConnect('device-removed', '10.0.0.1')
+    tracker.onDeviceRemoved('device-removed')
+
+    expect(events.map((e) => e.data.connected)).to.deep.equal([true, false])
 
     tracker.destroy()
   })
