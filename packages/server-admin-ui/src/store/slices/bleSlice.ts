@@ -46,6 +46,8 @@ export const BleConsumerListSchema = Type.Array(BleConsumerSchema)
 
 export const BleGatewaySchema = Type.Object({
   gatewayId: Type.String(),
+  providerId: Type.Optional(Type.String()),
+  hostname: OptionalNullable(Type.String()),
   online: Type.Boolean(),
   ipAddress: OptionalNullable(Type.String()),
   firmware: OptionalNullable(Type.String()),
