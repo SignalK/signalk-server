@@ -923,6 +923,11 @@ module.exports = function (
                   }
                   saveSecurityConfig(app, updatedConfig, (saveErr) => {
                     if (saveErr) {
+                      // Nobody received the device's token, so the running
+                      // server drops the record the disk does not have.
+                      updatedConfig.devices = updatedConfig.devices?.filter(
+                        (d: Device) => d.clientId !== result?.clientId
+                      )
                       console.log(saveErr)
                       res
                         .status(500)
