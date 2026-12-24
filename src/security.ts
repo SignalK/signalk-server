@@ -241,6 +241,8 @@ export interface SkPrincipal {
 /** Websocket connection carrying the auth state set by authorizeWS. */
 export interface WSConnection {
   lastTokenVerify?: number
+  // Seconds since the epoch, from the token's exp claim.
+  tokenExpiry?: number
   token?: string
   query?: { token?: string }
   headers?: Record<string, string | string[] | undefined>

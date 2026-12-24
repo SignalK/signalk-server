@@ -1642,7 +1642,9 @@ function tokenSecurityFactory(
     }
 
     const now = Date.now()
-    if (now - spark.lastTokenVerify > 60 * 1000) {
+    const expired =
+      spark.tokenExpiry !== undefined && now / 1000 > spark.tokenExpiry
+    if (expired || now - spark.lastTokenVerify > 60 * 1000) {
       debug('verify token')
       spark.lastTokenVerify = now
       strategy.authorizeWS(spark)
@@ -1747,6 +1749,7 @@ function tokenSecurityFactory(
     // The next check is counted from here, so a socket that stays silent
     // past its token's expiry is checked again on its first write.
     req.lastTokenVerify = Date.now()
+    req.tokenExpiry = payload?.exp
   }
 
   strategy.checkACL = (
