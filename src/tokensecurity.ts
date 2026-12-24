@@ -370,15 +370,17 @@ function tokenSecurityFactory(
    * Abstracts user storage so auth providers don't need to know about
    * the underlying storage mechanism (currently array, could be SQLite etc).
    */
-  function saveOptions(): Promise<void> {
+  // The running server takes the staged config only once it is saved.
+  function saveOptions(staged: TokenSecurityOptions): Promise<void> {
     return new Promise((resolve, reject) => {
       saveSecurityConfig(
         app as unknown as Parameters<typeof saveSecurityConfig>[0],
-        options,
+        staged,
         (err: Error | null) => {
           if (err) {
             reject(err)
           } else {
+            options = staged
             resolve()
           }
         }
@@ -430,8 +432,10 @@ function tokenSecurityFactory(
       }
 
       return queueSecurityConfigWrite(app, () => {
-        options.users.push(newUser)
-        return saveOptions()
+        if (options.users.some((u) => u.username === newUser.username)) {
+          throw new Error(`User already exists: ${newUser.username}`)
+        }
+        return saveOptions({ ...options, users: [...options.users, newUser] })
       })
     },
 
@@ -444,16 +448,29 @@ function tokenSecurityFactory(
         if (!user) {
           throw new Error(`User not found: ${username}`)
         }
+        const oidc = updates.providerData?.oidc
+        // The caller found the account by its OIDC identity; a record that
+        // took over the username meanwhile is another account.
+        if (
+          user.oidc &&
+          isOIDCUserIdentifier(oidc) &&
+          (user.oidc.sub !== oidc.sub || user.oidc.issuer !== oidc.issuer)
+        ) {
+          throw new Error(`User ${username} has another OIDC identity now`)
+        }
 
+        const updated: User = { ...user }
         if (updates.type) {
-          user.type = updates.type
+          updated.type = updates.type
+        }
+        if (isOIDCUserIdentifier(oidc)) {
+          updated.oidc = oidc
         }
 
-        if (isOIDCUserIdentifier(updates.providerData?.oidc)) {
-          user.oidc = updates.providerData.oidc
-        }
-
-        return saveOptions()
+        return saveOptions({
+          ...options,
+          users: options.users.map((u) => (u === user ? updated : u))
+        })
       })
     }
   }
@@ -896,11 +913,18 @@ function tokenSecurityFactory(
                 resolve()
                 return
               }
+              // An empty client secret keeps the one in force at this turn,
+              // which a write queued earlier may have changed.
+              const oidc = securityConfig.oidc && {
+                ...securityConfig.oidc,
+                clientSecret:
+                  securityConfig.oidc.clientSecret || options.oidc?.clientSecret
+              }
               saveSecurityConfig(
                 app as unknown as Parameters<typeof saveSecurityConfig>[0],
-                { ...options, oidc: securityConfig.oidc },
+                { ...options, oidc },
                 (err: Error | null) => {
-                  callback(err)
+                  callback(err, oidc)
                   resolve()
                 }
               )
@@ -1377,7 +1401,7 @@ function tokenSecurityFactory(
   strategy.generateDeviceToken = (
     theConfig: SecurityConfig,
     clientId: string
-  ): string | null => {
+  ): ReturnType<SecurityStrategy['generateDeviceToken']> => {
     assertConfigImmutability()
     const device = theConfig.devices?.find((d) => d.clientId === clientId)
     if (!device) return null
@@ -1389,8 +1413,12 @@ function tokenSecurityFactory(
     }
     device.tokenVersion = (device.tokenVersion ?? 0) + 1
     const payload: JWTPayload = { device: clientId, ver: device.tokenVersion }
-    options = theConfig as TokenSecurityOptions
-    return jwt.sign(payload, theConfig.secretKey, jwtOptions)
+    return {
+      token: jwt.sign(payload, theConfig.secretKey, jwtOptions),
+      commit: () => {
+        options = theConfig as TokenSecurityOptions
+      }
+    }
   }
 
   strategy.updateDevice = (
@@ -2043,14 +2071,17 @@ function tokenSecurityFactory(
         ]
       })
       request.token = token
-      completeRequest(request, {
-        statusCode: 200,
-        data: {
-          permission: approved ? 'APPROVED' : 'DENIED',
-          token
-        }
-      })
-      sendAccessRequestsUpdate()
+      try {
+        completeRequest(request, {
+          statusCode: 200,
+          data: {
+            permission: approved ? 'APPROVED' : 'DENIED',
+            token
+          }
+        })
+      } finally {
+        sendAccessRequestsUpdate()
+      }
     }
     cb(null, theConfig, commit)
   }

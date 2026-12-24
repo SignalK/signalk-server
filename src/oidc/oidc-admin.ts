@@ -38,10 +38,10 @@ export interface OIDCAdminDependencies {
   allowConfigure: (req: Request) => boolean
   /** Get the current security configuration */
   getSecurityConfig: () => SecurityConfigForOIDC
-  /** Save the security configuration */
+  /** Save the security configuration; the callback gets the OIDC section saved */
   saveSecurityConfig: (
     config: SecurityConfigForOIDC,
-    callback: (err?: Error | null) => void,
+    callback: (err?: Error | null, saved?: PartialOIDCConfig) => void,
     req?: Request
   ) => void
   /** Update OIDC config in memory (clears cache so changes take effect immediately) */
@@ -208,17 +208,19 @@ export function registerOIDCAdminRoutes(
       }
 
       // The GET endpoint redacts the client secret, so an empty field means
-      // "unchanged" rather than "cleared"
-      if (!newOidcConfig.clientSecret && config.oidc?.clientSecret) {
-        newOidcConfig.clientSecret = config.oidc.clientSecret
-      }
+      // "unchanged" rather than "cleared". It stays empty in the staged
+      // config: the save fills in the secret in force at its turn.
+      const validated =
+        !newOidcConfig.clientSecret && config.oidc?.clientSecret
+          ? { ...newOidcConfig, clientSecret: config.oidc.clientSecret }
+          : newOidcConfig
 
       // Environment variables take precedence at runtime, so validate what the
       // server will actually use. Only the submitted values are persisted,
       // keeping env-provided secrets out of security.json.
       const envConfig = parseEnvConfig()
       try {
-        validateOIDCConfig(mergeConfigs(newOidcConfig, envConfig))
+        validateOIDCConfig(mergeConfigs(validated, envConfig))
       } catch (err) {
         if (err instanceof OIDCError) {
           res.status(400).json({ error: err.message })
@@ -232,7 +234,7 @@ export function registerOIDCAdminRoutes(
 
       deps.saveSecurityConfig(
         staged,
-        (err) => {
+        (err, saved) => {
           if (err) {
             if ((err as Error & { statusCode?: number }).statusCode === 401) {
               res.status(401).json({ error: err.message })
@@ -244,7 +246,7 @@ export function registerOIDCAdminRoutes(
           }
           // Update in-memory config so changes take effect immediately
           if (deps.updateOIDCConfig) {
-            deps.updateOIDCConfig(newOidcConfig)
+            deps.updateOIDCConfig(saved ?? newOidcConfig)
           }
           res.json({ message: 'OIDC configuration saved' })
         },

@@ -71,7 +71,13 @@ export default function Devices() {
   const loginStatus = useLoginStatus()
   const [devices, setDevices] = useState<Device[]>([])
   const [selectedDevice, setSelectedDevice] = useState<Device | null>(null)
-  const [newToken, setNewToken] = useState<string | null>(null)
+  const [newToken, setNewToken] = useState<{
+    clientId: string
+    token: string
+  } | null>(null)
+  // Bumped whenever the form moves on, so a token that arrives later is
+  // never shown under another device or over a newer one.
+  const tokenRequest = useRef(0)
   const selectedDeviceRef = useRef<HTMLDivElement>(null)
 
   const loadDevices = useCallback(async (): Promise<Device[]> => {
@@ -168,22 +174,42 @@ export default function Devices() {
     ) {
       return
     }
-    const response = await fetch(
-      `${window.serverRoutesPrefix}/security/devices/${selectedDevice.clientId}/token`,
-      {
-        method: 'POST',
-        credentials: 'include'
+    const { clientId } = selectedDevice
+    const request = ++tokenRequest.current
+    setNewToken(null)
+    let response: Response
+    try {
+      response = await fetch(
+        `${window.serverRoutesPrefix}/security/devices/${clientId}/token`,
+        {
+          method: 'POST',
+          credentials: 'include'
+        }
+      )
+    } catch {
+      if (request === tokenRequest.current) {
+        alert('Unable to reach the server; no new token was issued')
       }
-    )
+      return
+    }
     const result = await response.json().catch(() => ({}))
+    if (request !== tokenRequest.current) {
+      if (response.ok) {
+        alert(
+          `The token issued for ${clientId} arrived after the form moved on, so it is not shown. Open the device and issue another one.`
+        )
+      }
+      return
+    }
     if (response.ok) {
-      setNewToken(result.token)
+      setNewToken({ clientId, token: result.token })
     } else {
       alert(result.error ?? 'Unable to issue a new token')
     }
   }
 
   const deviceClicked = (device: Device) => {
+    tokenRequest.current++
     setNewToken(null)
     setSelectedDevice(structuredClone(device))
     setTimeout(() => {
@@ -192,6 +218,7 @@ export default function Devices() {
   }
 
   const handleCancel = () => {
+    tokenRequest.current++
     setNewToken(null)
     setSelectedDevice(null)
   }
@@ -342,7 +369,7 @@ export default function Devices() {
                       <FontAwesomeIcon icon={faBan} /> Delete
                     </Button>
                   </div>
-                  {newToken && (
+                  {newToken?.clientId === selectedDevice.clientId && (
                     <Form.Group className="mt-2">
                       <Form.Label>
                         New token. It is shown only once; give it to the device
@@ -351,7 +378,7 @@ export default function Devices() {
                       <Form.Control
                         type="text"
                         readOnly
-                        value={newToken}
+                        value={newToken.token}
                         onClick={(e) => (e.target as HTMLInputElement).select()}
                       />
                     </Form.Group>

@@ -240,10 +240,15 @@ export interface SecurityStrategy {
     cb: ICallback<SecurityConfig>
   ) => void
 
+  /**
+   * Signs a token of the device's next version into theConfig. The running
+   * server keeps the current version until commit, called once theConfig
+   * is saved.
+   */
   generateDeviceToken: (
     theConfig: SecurityConfig,
     clientId: string
-  ) => string | null
+  ) => { token: string; commit: () => void } | null
 
   generateToken: (
     req: Request,

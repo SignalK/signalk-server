@@ -7,6 +7,7 @@ import { rimraf } from 'rimraf'
 import WebSocket from 'ws'
 import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
 import { startServerFromConfigP } from './servertestutilities'
+import { findRequest, updateRequest } from '../dist/requestResponse'
 
 const expect = chai.expect
 // Past the one-hour expiry of a test token and the socket's next check.
@@ -33,6 +34,7 @@ describe('Revocable device tokens', function () {
   const OIDC_ADMIN_DEVICE_ID = 'oidc-admin-device'
   const REAPPROVED_DEVICE_ID = 'reapproved-device'
   const ROTATED_THEN_REAPPROVED_ID = 'rotated-then-reapproved'
+  const ROTATING_DEVICE_ID = 'rotating-device'
 
   const seededDevices: Array<[string, string, number?]> = [
     [DEVICE_ID, 'readonly'],
@@ -47,7 +49,8 @@ describe('Revocable device tokens', function () {
     [DOWNGRADED_DEVICE_ID, 'admin'],
     [OIDC_ADMIN_DEVICE_ID, 'admin'],
     [REAPPROVED_DEVICE_ID, 'readonly'],
-    [ROTATED_THEN_REAPPROVED_ID, 'readonly']
+    [ROTATED_THEN_REAPPROVED_ID, 'readonly'],
+    [ROTATING_DEVICE_ID, 'readonly']
   ]
 
   let url: string
@@ -793,6 +796,146 @@ describe('Revocable device tokens', function () {
         release()
         first.close()
         second.close()
+      }
+    })
+
+    it('keeps the current token working while its rotation is saved', async function () {
+      const current = deviceToken(ROTATING_DEVICE_ID)
+      let duringSave: string | undefined
+      const rotated = await regenerateAround(async () => {
+        duringSave = await loginStatus(current)
+      }, ROTATING_DEVICE_ID)
+
+      expect(duringSave).to.equal('loggedIn')
+      expect(await loginStatus(current)).to.equal('notLoggedIn')
+      expect(await loginStatus(rotated)).to.equal('loggedIn')
+    })
+
+    it('refuses a decision on a request that was replaced while it waited', async function () {
+      const clientId = 'replaced-while-decided'
+      await requestAccess(clientId)
+      let decision: Promise<Response> | undefined
+      await regenerateAround(async () => {
+        const queued = adminWriteQueued()
+        decision = decide(clientId, 'approved')
+        await queued
+        const reviewed = findRequest(
+          (r) => r.state === 'PENDING' && r.accessIdentifier === clientId
+        )
+        await updateRequest(reviewed!.requestId, 'COMPLETED', {
+          statusCode: 400
+        })
+        await requestAccess(clientId)
+      })
+
+      expect((await decision!).status).to.equal(409)
+      expect(
+        findRequest(
+          (r) => r.state === 'PENDING' && r.accessIdentifier === clientId
+        )
+      ).to.not.equal(undefined)
+      expect(
+        strategy()
+          .getConfiguration()
+          .devices?.some((d) => d.clientId === clientId)
+      ).to.equal(false)
+    })
+
+    it('keeps a client secret saved while an OIDC update without one waited', async function () {
+      const issuer = 'https://secret-race.example.com'
+      const settings = (clientSecret: string) =>
+        fetch(`${url}/skServer/security/oidc`, {
+          method: 'PUT',
+          headers: adminHeaders(),
+          body: JSON.stringify({
+            enabled: false,
+            issuer,
+            clientId: 'freeboard',
+            clientSecret
+          })
+        })
+      expect((await settings('first-secret')).status).to.equal(200)
+
+      let withSecret: Promise<Response> | undefined
+      let withoutSecret: Promise<Response> | undefined
+      await regenerateAround(async () => {
+        const firstQueued = adminWriteQueued()
+        withSecret = settings('second-secret')
+        await firstQueued
+        const secondQueued = adminWriteQueued()
+        withoutSecret = settings('')
+        await secondQueued
+      })
+      expect((await withSecret!).status).to.equal(200)
+      expect((await withoutSecret!).status).to.equal(200)
+
+      const saved = JSON.parse(
+        fs.readFileSync(path.join(configDir!, 'security.json'), 'utf8')
+      )
+      expect(saved.oidc.clientSecret).to.equal('second-secret')
+      expect(
+        (
+          strategy().getConfiguration().oidc as
+            { clientSecret?: string } | undefined
+        )?.clientSecret
+      ).to.equal('second-secret')
+    })
+
+    it('answers a device and closes its old sockets when its new token expired before the reply', async function () {
+      const clientId = 'expires-before-reply'
+      const approved = await requestAndApprove(clientId)
+      const asking = await openStream(approved)
+      const other = await openStream(approved)
+      try {
+        const otherClosed = closedWithin(other, SHORT_TOKEN_EXPIRED_MS + 2000)
+        const completed = new Promise<{ accessRequest?: { token?: string } }>(
+          (resolve) => {
+            asking.on('message', (data) => {
+              const reply = JSON.parse(data.toString())
+              if (reply.state === 'COMPLETED') {
+                resolve(reply)
+              }
+            })
+          }
+        )
+        const pending = new Promise((resolve) =>
+          asking.once('message', resolve)
+        )
+        asking.send(
+          JSON.stringify({
+            requestId: 'expires-again',
+            accessRequest: { clientId, description: 'asks again' }
+          })
+        )
+        await pending
+        const { held, release } = holdNextSave()
+        let approval: Promise<Response> | undefined
+        try {
+          approval = fetch(
+            `${url}/skServer/security/access/requests/${clientId}/approved`,
+            {
+              method: 'PUT',
+              headers: adminHeaders(),
+              body: JSON.stringify({
+                permissions: 'readonly',
+                expiration: '1s'
+              })
+            }
+          )
+          await held
+          await new Promise((resolve) =>
+            setTimeout(resolve, SHORT_TOKEN_EXPIRED_MS)
+          )
+        } finally {
+          release()
+        }
+
+        expect((await approval!).status).to.equal(200)
+        expect((await completed).accessRequest?.token).to.be.a('string')
+        expect(await otherClosed).to.equal(true)
+      } finally {
+        asking.close()
+        other.close()
       }
     })
   })

@@ -955,11 +955,19 @@ function wsInterface(app: WsApp): WsApi {
             spark.skPendingAccessRequest = false
 
             if (res.accessRequest && res.accessRequest.token) {
+              const previousToken = spark.request.token
               spark.request.token = res.accessRequest.token
-              app.securityStrategy.authorizeWS(spark.request)
-              spark.request.source =
-                'ws.' +
-                spark.request.skPrincipal!.identifier.replace(/\./g, '_')
+              try {
+                app.securityStrategy.authorizeWS(spark.request)
+                spark.request.source =
+                  'ws.' +
+                  spark.request.skPrincipal!.identifier.replace(/\./g, '_')
+              } catch (err) {
+                // The client still gets its token, for example one that
+                // expired before this reply; the socket stays as it was.
+                spark.request.token = previousToken
+                debug('access request token not usable on this socket: %s', err)
+              }
             }
           }
           spark.write(res)

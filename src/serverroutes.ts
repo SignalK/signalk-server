@@ -58,7 +58,11 @@ import { createDebug, listKnownDebugs } from './debug'
 import { PluginManager } from './interfaces/plugins'
 import { getAuthor, Package, restoreModules } from './modules'
 import { getHttpPort, getSslPort } from './ports'
-import { queryRequest } from './requestResponse'
+import {
+  findRequest,
+  queryRequest,
+  Request as SkRequest
+} from './requestResponse'
 import {
   announceRevokedDeviceTokens,
   Device,
@@ -851,6 +855,15 @@ module.exports = function (
     }
   )
 
+  function findPendingAccessRequest(identifier: string): SkRequest | undefined {
+    return findRequest(
+      (r) =>
+        r.type === 'accessRequest' &&
+        r.state === 'PENDING' &&
+        r.accessIdentifier === identifier
+    )
+  }
+
   function regenerateDeviceToken(
     clientId: string,
     res: Response
@@ -865,9 +878,11 @@ module.exports = function (
         resolve()
         return
       }
-      const previousVersion = device.tokenVersion
-      const token = app.securityStrategy.generateDeviceToken(config, clientId)
-      if (!token) {
+      const generated = app.securityStrategy.generateDeviceToken(
+        config,
+        clientId
+      )
+      if (!generated) {
         // The expiry comes from the approved access request and cannot be
         // extended, so a new approval is the only way back.
         res.status(409).json({
@@ -878,14 +893,13 @@ module.exports = function (
       }
       saveSecurityConfig(app, config, (saveErr) => {
         if (saveErr) {
-          // The device keeps working with its current token when the new
-          // version could not be persisted.
-          device.tokenVersion = previousVersion
+          // Nothing was committed, so the device keeps its current token.
           console.log(saveErr)
           res.status(500).json({ error: 'Unable to save configuration' })
         } else {
+          generated.commit()
           announceRevokedDeviceTokens(app, clientId)
-          res.json({ token })
+          res.json({ token: generated.token })
         }
         resolve()
       })
@@ -1058,11 +1072,26 @@ module.exports = function (
         const setAccessRequestStatus =
           app.securityStrategy.setAccessRequestStatus
         const clientId = req.params.identifier
+        // The decision is about the request the admin saw. One that replaced
+        // it while the decision waited for its turn needs a decision of its own.
+        const reviewed = findPendingAccessRequest(clientId)
+        if (!reviewed) {
+          res.status(404).type('text/plain').send('Request not found')
+          return
+        }
         queueSecurityConfigWrite(
           req,
           res,
           () =>
             new Promise((done) => {
+              if (findPendingAccessRequest(clientId) !== reviewed) {
+                res
+                  .status(409)
+                  .type('text/plain')
+                  .send('The request is no longer pending; review it again')
+                done()
+                return
+              }
               const config = getSecurityConfig(app)
               const previous = config.devices?.find(
                 (d: Device) => d.clientId === clientId
@@ -1083,27 +1112,41 @@ module.exports = function (
                     return
                   }
                   saveSecurityConfig(app, updatedConfig, (saveErr: Error) => {
-                    commit(saveErr)
-                      .then(() => {
-                        if (saveErr) {
-                          console.log(saveErr)
+                    if (saveErr) {
+                      commit(saveErr).finally(() => {
+                        console.log(saveErr)
+                        res
+                          .status(500)
+                          .send('Unable to save configuration change')
+                        done()
+                      })
+                      return
+                    }
+                    commit(null)
+                      .then(
+                        () => {
+                          res.type('text/plain').send('Request updated')
+                        },
+                        (commitErr: Error) => {
+                          console.log(commitErr)
                           res
                             .status(500)
-                            .send('Unable to save configuration change')
-                          return
+                            .type('text/plain')
+                            .send(
+                              'Request saved, but the reply to the requester failed'
+                            )
                         }
-                        // The requester has its reply by now, also on a
-                        // socket of the device that asked again.
+                      )
+                      .finally(() => {
+                        // After the requester's reply, so a socket of the
+                        // device that asked again holds the new token by
+                        // then. The saved decision revokes the old tokens
+                        // even when that reply failed.
                         if (previous) {
                           announceRevokedDeviceTokens(app, clientId)
                         }
-                        res.type('text/plain').send('Request updated')
+                        done()
                       })
-                      .catch((commitErr: Error) => {
-                        console.log(commitErr)
-                        res.status(500).send('Unable update request')
-                      })
-                      .finally(done)
                   })
                 }
               )
