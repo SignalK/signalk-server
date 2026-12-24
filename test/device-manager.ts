@@ -18,6 +18,9 @@ import { DeviceTracker, type DeviceStateEvent } from '../src/deviceTracker'
 import { parseDeviceInfo } from '../src/security'
 
 const expect = chai.expect
+// An open socket checks its token again after a minute.
+const TOKEN_RECHECK_MS = 61 * 1000
+const SOCKET_CLOSE_WAIT_MS = 2000
 
 interface TestServer {
   app: {
@@ -503,6 +506,49 @@ describe('Device Manager', function () {
         userSocket.close()
         deviceSocket.close()
       }
+    })
+
+    it('closes a device socket that writes with a rotated token', async function () {
+      const createResult = await fetch(`${url}/skServer/security/devices`, {
+        method: 'POST',
+        headers: adminHeaders(),
+        body: JSON.stringify({
+          displayName: 'Rotated writer',
+          permissions: 'readwrite'
+        })
+      })
+      const { clientId, token } = await createResult.json()
+      const socket = await openStream(token)
+      const update = (value: number) =>
+        socket.send(
+          JSON.stringify({
+            context: 'vessels.self',
+            updates: [{ values: [{ path: 'test.rotatedWriter', value }] }]
+          })
+        )
+      const closed = new Promise<boolean>((resolve) => {
+        socket.once('close', () => resolve(true))
+        setTimeout(() => resolve(false), SOCKET_CLOSE_WAIT_MS)
+      })
+      const now = Date.now
+      try {
+        update(1)
+        await fetch(`${url}/skServer/security/devices/${clientId}/token`, {
+          method: 'POST',
+          headers: adminHeaders()
+        })
+        Date.now = () => now() + TOKEN_RECHECK_MS
+        update(2)
+        expect(await closed).to.equal(true)
+      } finally {
+        Date.now = now
+        socket.close()
+      }
+      const stored = await fetch(
+        `${url}/signalk/v1/api/vessels/self/test/rotatedWriter/value`,
+        { headers: adminHeaders() }
+      )
+      expect(await stored.json()).to.equal(1)
     })
   })
 
@@ -1174,6 +1220,7 @@ describe('Device token regeneration with a file-backed security config', functio
   const ADMIN_USERNAME = 'regeneration-admin'
   const DEVICE_ID = 'regeneration-device'
   const REPORTING_DEVICE_ID = 'reporting-device'
+  const BODY_READ_MS = 200
 
   let url: string
   let server: { stop: () => Promise<void> } | undefined
@@ -1228,56 +1275,27 @@ describe('Device token regeneration with a file-backed security config', functio
     }
   })
 
-  it('issues distinct versions to concurrent regenerations', async function () {
+  const regenerate = async (): Promise<string> => {
     const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
-    const regenerate = async (): Promise<string> => {
-      const result = await fetch(
-        `${url}/skServer/security/devices/${DEVICE_ID}/token`,
-        {
-          method: 'POST',
-          headers: { Cookie: `JAUTHENTICATION=${adminToken}` }
-        }
-      )
-      expect(result.status).to.equal(200)
-      return (await result.json()).token
-    }
-    const loginStatus = async (token: string): Promise<string> => {
-      const result = await fetch(`${url}/skServer/loginStatus?token=${token}`)
-      return (await result.json()).status
-    }
-
-    const tokens = await Promise.all([regenerate(), regenerate()])
-    const versions = tokens.map(
-      (token) => (jwt.decode(token) as { ver: number }).ver
+    const result = await fetch(
+      `${url}/skServer/security/devices/${DEVICE_ID}/token`,
+      {
+        method: 'POST',
+        headers: { Cookie: `JAUTHENTICATION=${adminToken}` }
+      }
     )
-    expect(versions).to.have.members([1, 2])
+    expect(result.status).to.equal(200)
+    return (await result.json()).token
+  }
 
-    const [latest, earlier] =
-      versions[0] > versions[1] ? tokens : [tokens[1], tokens[0]]
-    expect(await loginStatus(latest)).to.equal('loggedIn')
-    expect(await loginStatus(earlier)).to.equal('notLoggedIn')
-  })
+  const loginStatus = async (token: string): Promise<string> => {
+    const result = await fetch(`${url}/skServer/loginStatus?token=${token}`)
+    return (await result.json()).status
+  }
 
-  it('keeps a regeneration in force while another device reports its info', async function () {
-    const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
-    const reportingToken = jwt.sign({ device: REPORTING_DEVICE_ID }, SECRET_KEY)
-    const regenerate = async (): Promise<string> => {
-      const result = await fetch(
-        `${url}/skServer/security/devices/${DEVICE_ID}/token`,
-        {
-          method: 'POST',
-          headers: { Cookie: `JAUTHENTICATION=${adminToken}` }
-        }
-      )
-      expect(result.status).to.equal(200)
-      return (await result.json()).token
-    }
-    const loginStatus = async (token: string): Promise<string> => {
-      const result = await fetch(`${url}/skServer/loginStatus?token=${token}`)
-      return (await result.json()).status
-    }
-    const current = await regenerate()
-
+  // Runs a regeneration whose save waits until `during` has settled, then
+  // returns the token it issued.
+  async function regenerateAround(during: () => Promise<void>) {
     const rename = fs.promises.rename
     let release = () => {}
     const held = new Promise<void>((resolveHeld) => {
@@ -1292,11 +1310,49 @@ describe('Device token regeneration with a file-backed security config', functio
         return rename(from, to)
       }
     })
-    let rotated: Promise<string>
-    let reported: Promise<Response>
     try {
-      rotated = regenerate()
+      const rotated = regenerate()
       await held
+      await during()
+      release()
+      return await rotated
+    } finally {
+      fs.promises.rename = rename
+      release()
+    }
+  }
+
+  it('issues distinct versions to concurrent regenerations', async function () {
+    const tokens = await Promise.all([regenerate(), regenerate()])
+    const versions = tokens.map(
+      (token) => (jwt.decode(token) as { ver: number }).ver
+    )
+    expect(versions).to.have.members([1, 2])
+
+    const [latest, earlier] =
+      versions[0] > versions[1] ? tokens : [tokens[1], tokens[0]]
+    expect(await loginStatus(latest)).to.equal('loggedIn')
+    expect(await loginStatus(earlier)).to.equal('notLoggedIn')
+  })
+
+  it('keeps a regeneration in force while another device reports its info', async function () {
+    const reportingToken = jwt.sign({ device: REPORTING_DEVICE_ID }, SECRET_KEY)
+    const current = await regenerate()
+    const app = server as unknown as { app: NodeJS.EventEmitter }
+    let reported: Promise<Response> | undefined
+
+    const replacement = await regenerateAround(async () => {
+      // A device's first request reports its activity on authentication;
+      // its body is read after that, so the handler runs a little later.
+      const admitted = new Promise<void>((resolve) => {
+        const onAdminEvent = (event: { data?: { clientId?: string } }) => {
+          if (event.data?.clientId === REPORTING_DEVICE_ID) {
+            app.app.removeListener('serverAdminEvent', onAdminEvent)
+            resolve()
+          }
+        }
+        app.app.on('serverAdminEvent', onAdminEvent)
+      })
       reported = fetch(`${url}/skServer/device/info`, {
         method: 'PUT',
         headers: {
@@ -1305,13 +1361,110 @@ describe('Device token regeneration with a file-backed security config', functio
         },
         body: JSON.stringify({ softwareVersion: '4.0.0' })
       })
-      await new Promise((resolve) => setTimeout(resolve, 200))
+      await admitted
+      await new Promise((resolve) => setTimeout(resolve, BODY_READ_MS))
+    })
+    expect((await reported!).status).to.equal(200)
+
+    expect(await loginStatus(current)).to.equal('notLoggedIn')
+    expect(await loginStatus(replacement)).to.equal('loggedIn')
+  })
+
+  it('drops a report whose token was rotated while it waited', async function () {
+    const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
+    const current = await regenerate()
+    const rename = fs.promises.rename
+    let release = () => {}
+    const held = new Promise<void>((resolveHeld) => {
+      fs.promises.rename = async (from, to) => {
+        if (String(to).endsWith('security.json')) {
+          fs.promises.rename = rename
+          resolveHeld()
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+        }
+        return rename(from, to)
+      }
+    })
+    let reported: Promise<Response> | undefined
+    let rotated: Promise<string> | undefined
+    try {
+      // An earlier write holds the queue, the rotation waits behind it, and
+      // the report, still valid when it arrives, waits behind the rotation.
+      const renamed = fetch(
+        `${url}/skServer/security/devices/${REPORTING_DEVICE_ID}`,
+        {
+          method: 'PUT',
+          headers: {
+            Cookie: `JAUTHENTICATION=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ displayName: 'Holds the queue' })
+        }
+      )
+      await held
+      rotated = regenerate()
+      await new Promise((resolve) => setTimeout(resolve, BODY_READ_MS))
+      reported = fetch(`${url}/skServer/device/info`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${current}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ softwareVersion: '5.0.0' })
+      })
+      await new Promise((resolve) => setTimeout(resolve, BODY_READ_MS))
+      release()
+      expect((await renamed).status).to.equal(200)
     } finally {
       fs.promises.rename = rename
       release()
     }
-    const replacement = await rotated
-    expect((await reported).status).to.equal(200)
+    await rotated
+
+    expect((await reported).status).to.equal(401)
+    const stored = JSON.parse(
+      fs.readFileSync(path.join(configDir!, 'security.json'), 'utf8')
+    ).devices.find((d: { clientId: string }) => d.clientId === DEVICE_ID)
+    expect(stored.deviceInfo).to.be.undefined
+  })
+
+  it('keeps a regeneration in force while an admin updates a device', async function () {
+    const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
+    const current = await regenerate()
+    const strategy = (
+      server as unknown as {
+        app: { securityStrategy: { allowConfigure: (req: unknown) => boolean } }
+      }
+    ).app.securityStrategy
+    let updated: Promise<Response> | undefined
+
+    const replacement = await regenerateAround(async () => {
+      const allowConfigure = strategy.allowConfigure
+      // The handler checks this, then queues its write, in one turn.
+      const admitted = new Promise<void>((resolve) => {
+        strategy.allowConfigure = (req) => {
+          strategy.allowConfigure = allowConfigure
+          const allowed = allowConfigure(req)
+          setImmediate(resolve)
+          return allowed
+        }
+      })
+      updated = fetch(
+        `${url}/skServer/security/devices/${REPORTING_DEVICE_ID}`,
+        {
+          method: 'PUT',
+          headers: {
+            Cookie: `JAUTHENTICATION=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ displayName: 'Renamed during rotation' })
+        }
+      )
+      await admitted
+    })
+    expect((await updated!).status).to.equal(200)
 
     expect(await loginStatus(current)).to.equal('notLoggedIn')
     expect(await loginStatus(replacement)).to.equal('loggedIn')
