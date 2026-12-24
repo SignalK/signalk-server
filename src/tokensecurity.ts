@@ -32,7 +32,7 @@ import {
 } from '@signalk/server-api'
 import ms, { StringValue } from 'ms'
 import cookieParser from 'cookie-parser'
-import { createHash, randomBytes } from 'crypto'
+import { createHash, randomBytes, randomInt } from 'crypto'
 
 const APPSTORE_BROWSE_PATHS = /^\/(available|plugin|icon)(\/|$)/
 
@@ -118,6 +118,8 @@ const BROWSER_LOGININFO_COOKIE_NAME = 'skLoginInfo'
 
 const LOGIN_FAILED_MESSAGE = 'Invalid username/password'
 const VALID_PERMISSIONS = new Set(['readonly', 'readwrite', 'admin'])
+// randomInt's largest range; rotations add 1 and stay exact in a double.
+const FIRST_TOKEN_VERSION_LIMIT = 2 ** 47
 
 const UNSAFE_IDENTIFIER_CHARS = /[/\\\0]/
 const INVALID_IDENTIFIER_MESSAGE =
@@ -2047,14 +2049,14 @@ function tokenSecurityFactory(
       }
       if (request.clientRequest.accessRequest.clientId) {
         // An approval never reuses a token version: a device approved again
-        // takes the next one, and a new record starts from the clock, so the
+        // takes the next one, and a new record starts at a random one, so the
         // tokens of a deleted record with the same client ID stay revoked.
         const previous = theConfig.devices?.find(
           (d) => d.clientId === identifier
         )
         const tokenVersion = previous?.tokenVersion
           ? previous.tokenVersion + 1
-          : Date.now()
+          : randomInt(1, FIRST_TOKEN_VERSION_LIMIT)
         const payload: JWTPayload = { device: identifier, ver: tokenVersion }
         const jwtOptions: SignOptions = {}
 
