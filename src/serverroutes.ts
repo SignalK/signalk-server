@@ -831,16 +831,42 @@ module.exports = function (
   // so none writes back an older token version.
   let deviceRecordWrites = Promise.resolve()
 
+  // A device token checked when the request arrived may have been rotated,
+  // or its device deleted, by a write queued ahead of it.
+  function isPrincipalCurrent(principal: SkPrincipal | undefined): boolean {
+    if (principal?.principalType !== 'device') {
+      return true
+    }
+    const device = getSecurityConfig(app).devices?.find(
+      (d: Device) => d.clientId === principal.identifier
+    )
+    return (
+      device !== undefined &&
+      (device.tokenVersion ?? 0) === principal.tokenVersion
+    )
+  }
+
   function queueDeviceRecordWrite(
+    req: Request,
     res: Response,
     write: () => Promise<void>
   ): void {
-    deviceRecordWrites = deviceRecordWrites.then(write).catch((err) => {
-      console.log(err)
-      if (!res.headersSent) {
-        res.status(500).json({ error: 'Unable to save configuration' })
-      }
-    })
+    const principal = (req as Request & { skPrincipal?: SkPrincipal })
+      .skPrincipal
+    deviceRecordWrites = deviceRecordWrites
+      .then(() => {
+        if (!isPrincipalCurrent(principal)) {
+          res.status(401).json({ error: 'Device token is no longer valid' })
+          return
+        }
+        return write()
+      })
+      .catch((err) => {
+        console.log(err)
+        if (!res.headersSent) {
+          res.status(500).json({ error: 'Unable to save configuration' })
+        }
+      })
   }
 
   app.post(
@@ -865,6 +891,7 @@ module.exports = function (
           return
         }
         queueDeviceRecordWrite(
+          req,
           res,
           () =>
             new Promise((done) => {
@@ -917,6 +944,7 @@ module.exports = function (
         // The device reports its own hardware and software.
         const { deviceInfo: _deviceInfo, ...updates } = req.body
         queueDeviceRecordWrite(
+          req,
           res,
           () =>
             new Promise((done) => {
@@ -957,7 +985,7 @@ module.exports = function (
         res.status(400).json({ error: INVALID_DEVICE_INFO_MESSAGE })
         return
       }
-      queueDeviceRecordWrite(res, () =>
+      queueDeviceRecordWrite(req, res, () =>
         saveReportedDeviceInfo(principal, reported, res)
       )
     }
@@ -976,13 +1004,6 @@ module.exports = function (
       )
       if (!device) {
         res.status(404).json({ error: 'Device not found' })
-        resolve()
-        return
-      }
-      // The token was rotated, or the device deleted and approved again,
-      // while the report waited its turn.
-      if ((device.tokenVersion ?? 0) !== principal.tokenVersion) {
-        res.status(401).json({ error: 'Device token is no longer valid' })
         resolve()
         return
       }
@@ -1029,6 +1050,7 @@ module.exports = function (
       if (checkAllowConfigure(req, res)) {
         const clientId = req.params.uuid
         queueDeviceRecordWrite(
+          req,
           res,
           () =>
             new Promise((done) => {
@@ -1121,7 +1143,7 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/devices/:uuid/token`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        queueDeviceRecordWrite(res, () =>
+        queueDeviceRecordWrite(req, res, () =>
           regenerateDeviceToken(req.params.uuid, res)
         )
       }
@@ -1235,6 +1257,7 @@ module.exports = function (
         const setAccessRequestStatus =
           app.securityStrategy.setAccessRequestStatus
         queueDeviceRecordWrite(
+          req,
           res,
           () =>
             new Promise((done) => {
