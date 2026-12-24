@@ -16,6 +16,7 @@ import {
 } from './servertestutilities'
 import { DeviceTracker, type DeviceStateEvent } from '../src/deviceTracker'
 import { parseDeviceInfo } from '../src/security'
+import * as distSecurity from '../dist/security'
 
 const expect = chai.expect
 // An open socket checks its token again after a minute.
@@ -1220,7 +1221,6 @@ describe('Device token regeneration with a file-backed security config', functio
   const ADMIN_USERNAME = 'regeneration-admin'
   const DEVICE_ID = 'regeneration-device'
   const REPORTING_DEVICE_ID = 'reporting-device'
-  const BODY_READ_MS = 200
 
   let url: string
   let server: { stop: () => Promise<void> } | undefined
@@ -1293,6 +1293,44 @@ describe('Device token regeneration with a file-backed security config', functio
     return (await result.json()).status
   }
 
+  // Each route below queues its write in the same turn as the call watched
+  // here, so once it resolves the request has taken its place in the queue.
+  function nextCall<T extends object, K extends keyof T>(
+    target: T,
+    method: K
+  ): Promise<void> {
+    const original = target[method] as (...args: unknown[]) => unknown
+    return new Promise((resolve) => {
+      target[method] = ((...args: unknown[]) => {
+        target[method] = original as T[K]
+        setImmediate(resolve)
+        return original.apply(target, args)
+      }) as T[K]
+    })
+  }
+
+  // The server runs from dist, so the report handler calls this module's
+  // export.
+  const reportQueued = () =>
+    nextCall(
+      distSecurity as unknown as {
+        parseDeviceInfo: (value: unknown) => unknown
+      },
+      'parseDeviceInfo'
+    )
+
+  const adminWriteQueued = () =>
+    nextCall(
+      (
+        server as unknown as {
+          app: {
+            securityStrategy: { allowConfigure: (req: unknown) => boolean }
+          }
+        }
+      ).app.securityStrategy,
+      'allowConfigure'
+    )
+
   // Runs a regeneration whose save waits until `during` has settled, then
   // returns the token it issued.
   async function regenerateAround(during: () => Promise<void>) {
@@ -1338,21 +1376,10 @@ describe('Device token regeneration with a file-backed security config', functio
   it('keeps a regeneration in force while another device reports its info', async function () {
     const reportingToken = jwt.sign({ device: REPORTING_DEVICE_ID }, SECRET_KEY)
     const current = await regenerate()
-    const app = server as unknown as { app: NodeJS.EventEmitter }
     let reported: Promise<Response> | undefined
 
     const replacement = await regenerateAround(async () => {
-      // A device's first request reports its activity on authentication;
-      // its body is read after that, so the handler runs a little later.
-      const admitted = new Promise<void>((resolve) => {
-        const onAdminEvent = (event: { data?: { clientId?: string } }) => {
-          if (event.data?.clientId === REPORTING_DEVICE_ID) {
-            app.app.removeListener('serverAdminEvent', onAdminEvent)
-            resolve()
-          }
-        }
-        app.app.on('serverAdminEvent', onAdminEvent)
-      })
+      const queued = reportQueued()
       reported = fetch(`${url}/skServer/device/info`, {
         method: 'PUT',
         headers: {
@@ -1361,8 +1388,7 @@ describe('Device token regeneration with a file-backed security config', functio
         },
         body: JSON.stringify({ softwareVersion: '4.0.0' })
       })
-      await admitted
-      await new Promise((resolve) => setTimeout(resolve, BODY_READ_MS))
+      await queued
     })
     expect((await reported!).status).to.equal(200)
 
@@ -1404,8 +1430,10 @@ describe('Device token regeneration with a file-backed security config', functio
         }
       )
       await held
+      const rotationQueued = adminWriteQueued()
       rotated = regenerate()
-      await new Promise((resolve) => setTimeout(resolve, BODY_READ_MS))
+      await rotationQueued
+      const reportWaits = reportQueued()
       reported = fetch(`${url}/skServer/device/info`, {
         method: 'PUT',
         headers: {
@@ -1414,7 +1442,7 @@ describe('Device token regeneration with a file-backed security config', functio
         },
         body: JSON.stringify({ softwareVersion: '5.0.0' })
       })
-      await new Promise((resolve) => setTimeout(resolve, BODY_READ_MS))
+      await reportWaits
       release()
       expect((await renamed).status).to.equal(200)
     } finally {
@@ -1433,24 +1461,10 @@ describe('Device token regeneration with a file-backed security config', functio
   it('keeps a regeneration in force while an admin updates a device', async function () {
     const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
     const current = await regenerate()
-    const strategy = (
-      server as unknown as {
-        app: { securityStrategy: { allowConfigure: (req: unknown) => boolean } }
-      }
-    ).app.securityStrategy
     let updated: Promise<Response> | undefined
 
     const replacement = await regenerateAround(async () => {
-      const allowConfigure = strategy.allowConfigure
-      // The handler checks this, then queues its write, in one turn.
-      const admitted = new Promise<void>((resolve) => {
-        strategy.allowConfigure = (req) => {
-          strategy.allowConfigure = allowConfigure
-          const allowed = allowConfigure(req)
-          setImmediate(resolve)
-          return allowed
-        }
-      })
+      const queued = adminWriteQueued()
       updated = fetch(
         `${url}/skServer/security/devices/${REPORTING_DEVICE_ID}`,
         {
@@ -1462,7 +1476,7 @@ describe('Device token regeneration with a file-backed security config', functio
           body: JSON.stringify({ displayName: 'Renamed during rotation' })
         }
       )
-      await admitted
+      await queued
     })
     expect((await updated!).status).to.equal(200)
 
