@@ -718,6 +718,9 @@ function wsInterface(app: WsApp): WsApi {
               // message. Pattern mirrors tcp.ts:169/181.
               debug.enabled && debug('<' + JSON.stringify(parsedMsg))
 
+              if (typeof parsedMsg !== 'object' || parsedMsg === null) {
+                return
+              }
               // Writes are checked against the current token too, so a
               // revoked token stops writing even on a socket that is sent
               // nothing.
