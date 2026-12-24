@@ -28,6 +28,12 @@ describe('OIDC user identity', () => {
       ).to.throw(OIDCError)
     })
 
+    it('refuses an account deleted since the sign-in found it', () => {
+      expect(() => assertSameOIDCIdentity('skipper', undefined, verified))
+        .to.throw(OIDCError)
+        .with.property('code', 'USER_IDENTITY_CHANGED')
+    })
+
     it('refuses a local account without an OIDC identity', () => {
       expect(() =>
         assertSameOIDCIdentity('skipper', undefined, verified)

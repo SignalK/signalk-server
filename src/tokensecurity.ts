@@ -449,13 +449,14 @@ function tokenSecurityFactory(
     ): Promise<void> {
       return queueSecurityConfigWrite(app, () => {
         const user = options.users.find((u) => u.username === username)
+        const oidc = updates.providerData?.oidc
+        // The caller found the account by its OIDC identity; an account
+        // deleted since then has lost it too.
+        if (isOIDCUserIdentifier(oidc)) {
+          assertSameOIDCIdentity(username, user?.oidc, oidc)
+        }
         if (!user) {
           throw new Error(`User not found: ${username}`)
-        }
-        const oidc = updates.providerData?.oidc
-        // The caller found the account by its OIDC identity.
-        if (isOIDCUserIdentifier(oidc)) {
-          assertSameOIDCIdentity(username, user.oidc, oidc)
         }
 
         const updated: User = { ...user }

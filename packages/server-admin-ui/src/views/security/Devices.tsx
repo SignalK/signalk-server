@@ -68,6 +68,10 @@ function formatExpiry(device: Device): string {
   return `${minutes}m remaining`
 }
 
+// The server may have issued the token before its answer was lost.
+const lostAnswer = (clientId: string) =>
+  `The answer to the new token for ${clientId} did not arrive. A new token may have been issued, and then the device's current token no longer works. Issue another token if the device cannot connect.`
+
 export default function Devices() {
   const loginStatus = useLoginStatus()
   const [devices, setDevices] = useState<Device[]>([])
@@ -183,24 +187,24 @@ export default function Devices() {
     let response: Response
     try {
       response = await fetch(
-        `${window.serverRoutesPrefix}/security/devices/${clientId}/token`,
+        `${window.serverRoutesPrefix}/security/devices/${encodeURIComponent(clientId)}/token`,
         {
           method: 'POST',
           credentials: 'include'
         }
       )
     } catch {
-      // The server may have issued the token before the answer was lost.
-      setTokenNotice(
-        `The answer to the new token for ${clientId} did not arrive. A new token may have been issued, and then the device's current token no longer works. Issue another token if the device cannot connect.`
-      )
+      setTokenNotice(lostAnswer(clientId))
       return
     }
-    const result = await response.json().catch(() => ({}))
+    const result = await response.json().catch(() => undefined)
     if (!response.ok) {
       setTokenNotice(
-        `${result.error ?? 'Unable to issue a new token'} (${clientId})`
+        `${result?.error ?? 'Unable to issue a new token'} (${clientId})`
       )
+    } else if (typeof result?.token !== 'string') {
+      // The token was issued, but its body broke off on the way.
+      setTokenNotice(lostAnswer(clientId))
     } else if (request !== tokenRequest.current) {
       setTokenNotice(
         `The new token for ${clientId} arrived after the form moved on, so it is not shown, and the device's earlier token no longer works. Open the device and issue another one.`

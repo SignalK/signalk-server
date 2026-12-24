@@ -124,6 +124,37 @@ describe('Devices: new token', () => {
     expect(alertSpy).not.toHaveBeenCalled()
   })
 
+  it('says the outcome is unknown when the token body breaks off', async () => {
+    render(<Devices />)
+    await openDevice('Device A')
+    askForToken()
+    tokenRequests[0].resolve(new Response('{"tok', { status: 200 }))
+
+    expect(
+      await screen.findByText(/A new token may have been issued/)
+    ).toBeInTheDocument()
+  })
+
+  it('keeps reserved characters in the client ID of the token request', async () => {
+    devices.push({
+      clientId: 'device#c',
+      description: 'Device C',
+      permissions: 'readonly'
+    })
+    try {
+      render(<Devices />)
+      await openDevice('Device C')
+      askForToken()
+
+      expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+        '/skServer/security/devices/device%23c/token',
+        expect.anything()
+      )
+    } finally {
+      devices.pop()
+    }
+  })
+
   it('shows a refusal in the form, not in a popup', async () => {
     render(<Devices />)
     await openDevice('Device A')
