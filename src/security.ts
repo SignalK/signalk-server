@@ -26,7 +26,10 @@ import {
   statSync,
   writeFileSync
 } from 'fs'
-import { atomicWriteFile, atomicWriteOwnerOnlyFileSync } from './atomicWrite'
+import {
+  atomicWriteOwnerOnlyFile,
+  atomicWriteOwnerOnlyFileSync
+} from './atomicWrite'
 import _ from 'lodash'
 import path from 'path'
 import { generate } from 'selfsigned'
@@ -546,9 +549,8 @@ export function saveSecurityConfig(
       return
     }
     const configPath = pathForSecurityConfig(app)
-    atomicWriteFile(configPath, JSON.stringify(persisted, null, 2))
+    atomicWriteOwnerOnlyFile(configPath, JSON.stringify(persisted, null, 2))
       .then(() => {
-        chmodSync(configPath, '600')
         if (callback) {
           callback(null)
         }

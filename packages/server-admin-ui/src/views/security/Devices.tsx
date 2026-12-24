@@ -7,6 +7,7 @@ import {
   FormEvent
 } from 'react'
 import { useLoginStatus } from '../../store'
+import Alert from 'react-bootstrap/Alert'
 import Badge from 'react-bootstrap/Badge'
 import Button from 'react-bootstrap/Button'
 import Card from 'react-bootstrap/Card'
@@ -78,6 +79,7 @@ export default function Devices() {
   // Bumped whenever the form moves on, so a token that arrives later is
   // never shown under another device or over a newer one.
   const tokenRequest = useRef(0)
+  const [tokenNotice, setTokenNotice] = useState<string | null>(null)
   const selectedDeviceRef = useRef<HTMLDivElement>(null)
 
   const loadDevices = useCallback(async (): Promise<Device[]> => {
@@ -177,6 +179,7 @@ export default function Devices() {
     const { clientId } = selectedDevice
     const request = ++tokenRequest.current
     setNewToken(null)
+    setTokenNotice(null)
     let response: Response
     try {
       response = await fetch(
@@ -187,24 +190,23 @@ export default function Devices() {
         }
       )
     } catch {
-      if (request === tokenRequest.current) {
-        alert('Unable to reach the server; no new token was issued')
-      }
+      // The server may have issued the token before the answer was lost.
+      setTokenNotice(
+        `The answer to the new token for ${clientId} did not arrive. A new token may have been issued, and then the device's current token no longer works. Issue another token if the device cannot connect.`
+      )
       return
     }
     const result = await response.json().catch(() => ({}))
-    if (request !== tokenRequest.current) {
-      if (response.ok) {
-        alert(
-          `The token issued for ${clientId} arrived after the form moved on, so it is not shown. Open the device and issue another one.`
-        )
-      }
-      return
-    }
-    if (response.ok) {
-      setNewToken({ clientId, token: result.token })
+    if (!response.ok) {
+      setTokenNotice(
+        `${result.error ?? 'Unable to issue a new token'} (${clientId})`
+      )
+    } else if (request !== tokenRequest.current) {
+      setTokenNotice(
+        `The new token for ${clientId} arrived after the form moved on, so it is not shown, and the device's earlier token no longer works. Open the device and issue another one.`
+      )
     } else {
-      alert(result.error ?? 'Unable to issue a new token')
+      setNewToken({ clientId, token: result.token })
     }
   }
 
@@ -223,6 +225,17 @@ export default function Devices() {
     setSelectedDevice(null)
   }
 
+  const tokenNoticeAlert = tokenNotice && (
+    <Alert
+      variant="warning"
+      className="mt-2"
+      dismissible
+      onClose={() => setTokenNotice(null)}
+    >
+      {tokenNotice}
+    </Alert>
+  )
+
   return (
     <div className="animated fadeIn">
       {loginStatus.authenticationRequired === false && <EnableSecurity />}
@@ -233,6 +246,7 @@ export default function Devices() {
               <FontAwesomeIcon icon={faAlignJustify} /> Devices
             </Card.Header>
             <Card.Body>
+              {!selectedDevice && tokenNoticeAlert}
               <Table hover responsive bordered striped size="sm">
                 <thead>
                   <tr>
@@ -369,6 +383,7 @@ export default function Devices() {
                       <FontAwesomeIcon icon={faBan} /> Delete
                     </Button>
                   </div>
+                  {tokenNoticeAlert}
                   {newToken?.clientId === selectedDevice.clientId && (
                     <Form.Group className="mt-2">
                       <Form.Label>

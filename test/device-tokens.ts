@@ -938,5 +938,57 @@ describe('Revocable device tokens', function () {
         other.close()
       }
     })
+
+    it('refuses OIDC settings whose kept client secret was removed while they waited', async function () {
+      const oidc = (body: Record<string, unknown>) =>
+        fetch(`${url}/skServer/security/oidc`, {
+          method: 'PUT',
+          headers: adminHeaders(),
+          body: JSON.stringify(body)
+        })
+      const issuer = 'https://kept-secret.example.com'
+      expect(
+        (
+          await oidc({
+            enabled: false,
+            issuer,
+            clientId: 'freeboard',
+            clientSecret: 'kept-secret'
+          })
+        ).status
+      ).to.equal(200)
+
+      let withoutOidc: Promise<Response> | undefined
+      let enabling: Promise<Response> | undefined
+      await regenerateAround(async () => {
+        const configQueued = adminWriteQueued()
+        withoutOidc = fetch(`${url}/skServer/security/config`, {
+          method: 'PUT',
+          headers: adminHeaders(),
+          body: JSON.stringify({
+            allowDeviceAccessRequests: true,
+            allow_readonly: true,
+            expiration: '1h'
+          })
+        })
+        await configQueued
+        const oidcQueued = adminWriteQueued()
+        enabling = oidc({
+          enabled: true,
+          issuer,
+          clientId: 'freeboard',
+          clientSecret: '',
+          redirectUri: 'https://boat.example.com/signalk/v1/auth/oidc/callback'
+        })
+        await oidcQueued
+      })
+      expect((await withoutOidc!).status).to.equal(200)
+
+      expect((await enabling!).status).to.equal(400)
+      const saved = JSON.parse(
+        fs.readFileSync(path.join(configDir!, 'security.json'), 'utf8')
+      )
+      expect(saved.oidc?.enabled).to.not.equal(true)
+    })
   })
 })

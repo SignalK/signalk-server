@@ -86,7 +86,11 @@ import {
   ProviderUserLookup,
   PartialOIDCConfig,
   OIDCError,
-  OIDC_DEFAULTS
+  OIDC_DEFAULTS,
+  assertSameOIDCIdentity,
+  mergeConfigs,
+  parseEnvConfig,
+  validateOIDCConfig
 } from './oidc'
 import { SERVERROUTESPREFIX } from './constants'
 import { ICallback } from './types'
@@ -449,14 +453,9 @@ function tokenSecurityFactory(
           throw new Error(`User not found: ${username}`)
         }
         const oidc = updates.providerData?.oidc
-        // The caller found the account by its OIDC identity; a record that
-        // took over the username meanwhile is another account.
-        if (
-          user.oidc &&
-          isOIDCUserIdentifier(oidc) &&
-          (user.oidc.sub !== oidc.sub || user.oidc.issuer !== oidc.issuer)
-        ) {
-          throw new Error(`User ${username} has another OIDC identity now`)
+        // The caller found the account by its OIDC identity.
+        if (isOIDCUserIdentifier(oidc)) {
+          assertSameOIDCIdentity(username, user.oidc, oidc)
         }
 
         const updated: User = { ...user }
@@ -919,6 +918,17 @@ function tokenSecurityFactory(
                 ...securityConfig.oidc,
                 clientSecret:
                   securityConfig.oidc.clientSecret || options.oidc?.clientSecret
+              }
+              if (oidc) {
+                // The secret filled in here may differ from the one the
+                // route checked, so the settings are checked again.
+                try {
+                  validateOIDCConfig(mergeConfigs(oidc, parseEnvConfig()))
+                } catch (err) {
+                  callback(Object.assign(err as Error, { statusCode: 400 }))
+                  resolve()
+                  return
+                }
               }
               saveSecurityConfig(
                 app as unknown as Parameters<typeof saveSecurityConfig>[0],

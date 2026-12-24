@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import type { LoginStatus } from '../../store/types'
 import Devices from './Devices'
 
@@ -89,9 +89,11 @@ describe('Devices: new token', () => {
     await openDevice('Device B')
     tokenRequests[0].resolve(tokenResponse('token-of-a'))
 
-    await waitFor(() => expect(alertSpy).toHaveBeenCalled())
-    expect(alertSpy.mock.calls[0][0]).toContain('device-a')
+    expect(
+      await screen.findByText(/new token for device-a arrived after/)
+    ).toBeInTheDocument()
     expect(screen.queryByDisplayValue('token-of-a')).toBeNull()
+    expect(alertSpy).not.toHaveBeenCalled()
   })
 
   it('keeps the newer token when an earlier request answers last', async () => {
@@ -103,21 +105,38 @@ describe('Devices: new token', () => {
     expect(await screen.findByDisplayValue('newer')).toBeInTheDocument()
     tokenRequests[0].resolve(tokenResponse('older'))
 
-    await waitFor(() => expect(alertSpy).toHaveBeenCalled())
+    expect(
+      await screen.findByText(/new token for device-a arrived after/)
+    ).toBeInTheDocument()
     expect(screen.getByDisplayValue('newer')).toBeInTheDocument()
     expect(screen.queryByDisplayValue('older')).toBeNull()
   })
 
-  it('says so when the server cannot be reached', async () => {
+  it('says the outcome is unknown when the answer is lost', async () => {
     render(<Devices />)
     await openDevice('Device A')
     askForToken()
     tokenRequests[0].reject(new TypeError('Failed to fetch'))
 
-    await waitFor(() =>
-      expect(alertSpy).toHaveBeenCalledWith(
-        'Unable to reach the server; no new token was issued'
-      )
+    expect(
+      await screen.findByText(/A new token may have been issued/)
+    ).toBeInTheDocument()
+    expect(alertSpy).not.toHaveBeenCalled()
+  })
+
+  it('shows a refusal in the form, not in a popup', async () => {
+    render(<Devices />)
+    await openDevice('Device A')
+    askForToken()
+    tokenRequests[0].resolve(
+      new Response(JSON.stringify({ error: 'Device access has expired' }), {
+        status: 409
+      })
     )
+
+    expect(
+      await screen.findByText('Device access has expired (device-a)')
+    ).toBeInTheDocument()
+    expect(alertSpy).not.toHaveBeenCalled()
   })
 })

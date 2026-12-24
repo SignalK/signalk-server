@@ -236,8 +236,10 @@ export function registerOIDCAdminRoutes(
         staged,
         (err, saved) => {
           if (err) {
-            if ((err as Error & { statusCode?: number }).statusCode === 401) {
-              res.status(401).json({ error: err.message })
+            const statusCode = (err as Error & { statusCode?: number })
+              .statusCode
+            if (statusCode === 401 || statusCode === 400) {
+              res.status(statusCode).json({ error: err.message })
               return
             }
             console.log(err)

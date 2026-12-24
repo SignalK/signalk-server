@@ -50,10 +50,18 @@ export function atomicWriteOwnerOnlyFileSync(
   }
 }
 
-async function writeViaOwnTmp(filePath: string, data: string): Promise<void> {
+async function writeViaOwnTmp(
+  filePath: string,
+  data: string,
+  mode?: number
+): Promise<void> {
   const tmp = uniqueTmpPath(filePath)
   try {
-    await fs.promises.writeFile(tmp, data)
+    await fs.promises.writeFile(
+      tmp,
+      data,
+      mode === undefined ? undefined : { mode, flag: 'wx' }
+    )
     await fs.promises.rename(tmp, filePath)
   } catch (err) {
     try {
@@ -69,8 +77,25 @@ async function writeViaOwnTmp(filePath: string, data: string): Promise<void> {
 const writeQueues = new Map<string, Promise<void>>()
 
 export function atomicWriteFile(filePath: string, data: string): Promise<void> {
+  return queueWrite(filePath, data)
+}
+
+// The file is readable by its owner only from the moment it appears under
+// its name, so there is no permission change left to fail after the rename.
+export function atomicWriteOwnerOnlyFile(
+  filePath: string,
+  data: string
+): Promise<void> {
+  return queueWrite(filePath, data, OWNER_ONLY_MODE)
+}
+
+function queueWrite(
+  filePath: string,
+  data: string,
+  mode?: number
+): Promise<void> {
   const previous = writeQueues.get(filePath) ?? Promise.resolve()
-  const write = previous.then(() => writeViaOwnTmp(filePath, data))
+  const write = previous.then(() => writeViaOwnTmp(filePath, data, mode))
   const settled: Promise<void> = write
     .catch(() => undefined)
     .then(() => {
