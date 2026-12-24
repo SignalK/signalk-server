@@ -41,7 +41,8 @@ export interface OIDCAdminDependencies {
   /** Save the security configuration */
   saveSecurityConfig: (
     config: SecurityConfigForOIDC,
-    callback: (err?: Error | null) => void
+    callback: (err?: Error | null) => void,
+    req?: Request
   ) => void
   /** Update OIDC config in memory (clears cache so changes take effect immediately) */
   updateOIDCConfig?: (newOidcConfig: PartialOIDCConfig) => void
@@ -226,21 +227,29 @@ export function registerOIDCAdminRoutes(
         throw err
       }
 
-      // Update the config
-      config.oidc = newOidcConfig
+      // The running config changes only once the new settings are saved.
+      const staged = { ...config, oidc: newOidcConfig }
 
-      deps.saveSecurityConfig(config, (err) => {
-        if (err) {
-          console.log(err)
-          res.status(500).json({ error: 'Unable to save OIDC configuration' })
-          return
-        }
-        // Update in-memory config so changes take effect immediately
-        if (deps.updateOIDCConfig) {
-          deps.updateOIDCConfig(newOidcConfig)
-        }
-        res.json({ message: 'OIDC configuration saved' })
-      })
+      deps.saveSecurityConfig(
+        staged,
+        (err) => {
+          if (err) {
+            if ((err as Error & { statusCode?: number }).statusCode === 401) {
+              res.status(401).json({ error: err.message })
+              return
+            }
+            console.log(err)
+            res.status(500).json({ error: 'Unable to save OIDC configuration' })
+            return
+          }
+          // Update in-memory config so changes take effect immediately
+          if (deps.updateOIDCConfig) {
+            deps.updateOIDCConfig(newOidcConfig)
+          }
+          res.json({ message: 'OIDC configuration saved' })
+        },
+        req
+      )
     }
   )
 

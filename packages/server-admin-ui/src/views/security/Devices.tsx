@@ -71,6 +71,7 @@ export default function Devices() {
   const loginStatus = useLoginStatus()
   const [devices, setDevices] = useState<Device[]>([])
   const [selectedDevice, setSelectedDevice] = useState<Device | null>(null)
+  const [newToken, setNewToken] = useState<string | null>(null)
   const selectedDeviceRef = useRef<HTMLDivElement>(null)
 
   const loadDevices = useCallback(async (): Promise<Device[]> => {
@@ -158,7 +159,32 @@ export default function Devices() {
     refreshDevices()
   }
 
+  const handleNewToken = async () => {
+    if (!selectedDevice) return
+    if (
+      !confirm(
+        'Issue a new token? The device stops working with its current token until it is given the new one.'
+      )
+    ) {
+      return
+    }
+    const response = await fetch(
+      `${window.serverRoutesPrefix}/security/devices/${selectedDevice.clientId}/token`,
+      {
+        method: 'POST',
+        credentials: 'include'
+      }
+    )
+    const result = await response.json().catch(() => ({}))
+    if (response.ok) {
+      setNewToken(result.token)
+    } else {
+      alert(result.error ?? 'Unable to issue a new token')
+    }
+  }
+
   const deviceClicked = (device: Device) => {
+    setNewToken(null)
     setSelectedDevice(structuredClone(device))
     setTimeout(() => {
       selectedDeviceRef.current?.scrollIntoView()
@@ -166,6 +192,7 @@ export default function Devices() {
   }
 
   const handleCancel = () => {
+    setNewToken(null)
     setSelectedDevice(null)
   }
 
@@ -301,6 +328,13 @@ export default function Devices() {
                     </Button>
                     <Button
                       size="sm"
+                      variant="outline-info"
+                      onClick={handleNewToken}
+                    >
+                      New token
+                    </Button>
+                    <Button
+                      size="sm"
                       variant="danger"
                       className="ms-auto"
                       onClick={deleteDevice}
@@ -308,6 +342,20 @@ export default function Devices() {
                       <FontAwesomeIcon icon={faBan} /> Delete
                     </Button>
                   </div>
+                  {newToken && (
+                    <Form.Group className="mt-2">
+                      <Form.Label>
+                        New token. It is shown only once; give it to the device
+                        now.
+                      </Form.Label>
+                      <Form.Control
+                        type="text"
+                        readOnly
+                        value={newToken}
+                        onClick={(e) => (e.target as HTMLInputElement).select()}
+                      />
+                    </Form.Group>
+                  )}
                 </Card.Footer>
               </Card>
             </div>

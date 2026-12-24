@@ -32,7 +32,7 @@ import {
 } from '@signalk/server-api'
 import ms, { StringValue } from 'ms'
 import cookieParser from 'cookie-parser'
-import { createHash, randomBytes } from 'crypto'
+import { createHash, randomBytes, randomInt } from 'crypto'
 
 const APPSTORE_BROWSE_PATHS = /^\/(available|plugin|icon)(\/|$)/
 
@@ -53,7 +53,10 @@ import {
   DeviceDataUpdate,
   LoginStatusResponse,
   saveSecurityConfig,
+  queueSecurityConfigWrite,
+  isPrincipalCurrent,
   RequestStatusData,
+  AccessRequestStatusCallback,
   ACL,
   PluginRoutePermission,
   SecurityStrategy,
@@ -67,6 +70,7 @@ import {
 const {
   createRequest,
   updateRequest,
+  completeRequest,
   findRequest,
   filterRequests
 } = require('./requestResponse')
@@ -113,6 +117,8 @@ const BROWSER_LOGININFO_COOKIE_NAME = 'skLoginInfo'
 
 const LOGIN_FAILED_MESSAGE = 'Invalid username/password'
 const VALID_PERMISSIONS = new Set(['readonly', 'readwrite', 'admin'])
+// randomInt's largest range; rotations add 1 and stay exact in a double.
+const FIRST_TOKEN_VERSION_LIMIT = 2 ** 47
 
 const UNSAFE_IDENTIFIER_CHARS = /[/\\\0]/
 const INVALID_IDENTIFIER_MESSAGE =
@@ -167,6 +173,7 @@ interface AuthenticatedRequest {
 interface JWTPayload {
   id?: string
   device?: string
+  ver?: number
   exp?: number
   iat?: number
   rememberMe?: boolean
@@ -363,6 +370,22 @@ function tokenSecurityFactory(
    * Abstracts user storage so auth providers don't need to know about
    * the underlying storage mechanism (currently array, could be SQLite etc).
    */
+  function saveOptions(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      saveSecurityConfig(
+        app as unknown as Parameters<typeof saveSecurityConfig>[0],
+        options,
+        (err: Error | null) => {
+          if (err) {
+            reject(err)
+          } else {
+            resolve()
+          }
+        }
+      )
+    })
+  }
+
   const externalUserService: ExternalUserService = {
     async findUserByProvider(
       lookup: ProviderUserLookup
@@ -406,20 +429,9 @@ function tokenSecurityFactory(
         newUser.oidc = externalUser.providerData.oidc
       }
 
-      options.users.push(newUser)
-
-      return new Promise((resolve, reject) => {
-        saveSecurityConfig(
-          app as unknown as Parameters<typeof saveSecurityConfig>[0],
-          options,
-          (err: Error | null) => {
-            if (err) {
-              reject(err)
-            } else {
-              resolve()
-            }
-          }
-        )
+      return queueSecurityConfigWrite(app, () => {
+        options.users.push(newUser)
+        return saveOptions()
       })
     },
 
@@ -427,31 +439,21 @@ function tokenSecurityFactory(
       username: string,
       updates: { type?: string; providerData?: Record<string, unknown> }
     ): Promise<void> {
-      const user = options.users.find((u) => u.username === username)
-      if (!user) {
-        throw new Error(`User not found: ${username}`)
-      }
+      return queueSecurityConfigWrite(app, () => {
+        const user = options.users.find((u) => u.username === username)
+        if (!user) {
+          throw new Error(`User not found: ${username}`)
+        }
 
-      if (updates.type) {
-        user.type = updates.type
-      }
+        if (updates.type) {
+          user.type = updates.type
+        }
 
-      if (isOIDCUserIdentifier(updates.providerData?.oidc)) {
-        user.oidc = updates.providerData.oidc
-      }
+        if (isOIDCUserIdentifier(updates.providerData?.oidc)) {
+          user.oidc = updates.providerData.oidc
+        }
 
-      return new Promise((resolve, reject) => {
-        saveSecurityConfig(
-          app as unknown as Parameters<typeof saveSecurityConfig>[0],
-          options,
-          (err: Error | null) => {
-            if (err) {
-              reject(err)
-            } else {
-              resolve()
-            }
-          }
-        )
+        return saveOptions()
       })
     }
   }
@@ -877,12 +879,34 @@ function tokenSecurityFactory(
     registerOIDCAdminRoutes(app, {
       allowConfigure: (req: Request) => strategy.allowConfigure(req),
       getSecurityConfig: () => options,
-      saveSecurityConfig: (securityConfig, callback) =>
-        saveSecurityConfig(
-          app as unknown as Parameters<typeof saveSecurityConfig>[0],
-          securityConfig as unknown as SecurityConfig,
-          callback
-        ),
+      // The OIDC section joins the config in force at its turn, which may
+      // hold device records saved since the route read it.
+      saveSecurityConfig: (securityConfig, callback, req) => {
+        const principal = (req as AuthenticatedRequest | undefined)?.skPrincipal
+        queueSecurityConfigWrite(
+          app,
+          () =>
+            new Promise<void>((resolve) => {
+              if (!isPrincipalCurrent(options, principal)) {
+                callback(
+                  Object.assign(new Error('Device token is no longer valid'), {
+                    statusCode: 401
+                  })
+                )
+                resolve()
+                return
+              }
+              saveSecurityConfig(
+                app as unknown as Parameters<typeof saveSecurityConfig>[0],
+                { ...options, oidc: securityConfig.oidc },
+                (err: Error | null) => {
+                  callback(err)
+                  resolve()
+                }
+              )
+            })
+        ).catch(callback)
+      },
       updateOIDCConfig
     })
     ;[
@@ -1350,6 +1374,25 @@ function tokenSecurityFactory(
     callback(null, theConfig)
   }
 
+  strategy.generateDeviceToken = (
+    theConfig: SecurityConfig,
+    clientId: string
+  ): string | null => {
+    assertConfigImmutability()
+    const device = theConfig.devices?.find((d) => d.clientId === clientId)
+    if (!device) return null
+    const jwtOptions: SignOptions = {}
+    if (device.tokenExpiry) {
+      const remaining = device.tokenExpiry - Math.floor(Date.now() / 1000)
+      if (remaining <= 0) return null
+      jwtOptions.expiresIn = remaining
+    }
+    device.tokenVersion = (device.tokenVersion ?? 0) + 1
+    const payload: JWTPayload = { device: clientId, ver: device.tokenVersion }
+    options = theConfig as TokenSecurityOptions
+    return jwt.sign(payload, theConfig.secretKey, jwtOptions)
+  }
+
   strategy.updateDevice = (
     theConfig: SecurityConfig,
     clientId: string,
@@ -1537,7 +1580,9 @@ function tokenSecurityFactory(
     }
 
     const now = Date.now()
-    if (now - spark.lastTokenVerify > 60 * 1000) {
+    const expired =
+      spark.tokenExpiry !== undefined && now / 1000 > spark.tokenExpiry
+    if (expired || now - spark.lastTokenVerify > 60 * 1000) {
       debug('verify token')
       spark.lastTokenVerify = now
       strategy.authorizeWS(spark)
@@ -1639,6 +1684,10 @@ function tokenSecurityFactory(
 
     req.skPrincipal = principal
     req.skIsAuthenticated = true
+    // The next check is counted from here, so a socket that stays silent
+    // past its token's expiry is checked again on its first write.
+    req.lastTokenVerify = Date.now()
+    req.tokenExpiry = payload?.exp
   }
 
   strategy.checkACL = (
@@ -1728,17 +1777,20 @@ function tokenSecurityFactory(
       if (user) {
         principal = {
           identifier: user.username,
-          permissions: user.type
+          permissions: user.type,
+          principalType: 'user'
         }
       }
     } else if (payload.device && options.devices) {
       const device = options.devices.find(
         (aDevice) => aDevice.clientId === payload.device
       )
-      if (device) {
+      if (device && (payload.ver ?? 0) === (device.tokenVersion ?? 0)) {
         principal = {
           identifier: device.clientId,
-          permissions: device.permissions
+          permissions: device.permissions,
+          principalType: 'device',
+          tokenVersion: device.tokenVersion ?? 0
         }
       }
     }
@@ -1881,7 +1933,7 @@ function tokenSecurityFactory(
     identifier: string,
     status: string,
     body: RequestStatusData,
-    cb: ICallback<SecurityConfig>
+    cb: AccessRequestStatusCallback
   ): void => {
     const request = findRequest(
       (r: AccessRequest) =>
@@ -1896,26 +1948,10 @@ function tokenSecurityFactory(
       ? request.permissions
       : 'any'
 
-    app.handleMessage(CONFIG_PLUGINID, {
-      context: ('vessels.' + app.selfId) as Context,
-      updates: [
-        {
-          values: [
-            {
-              path: `notifications.security.accessRequest.${permissionPart}.${identifier}` as Path,
-              value: {
-                state: 'normal',
-                method: [],
-                message: `The device "${request.accessDescription}" has been ${status}`,
-                timestamp: new Date().toISOString()
-              }
-            }
-          ]
-        }
-      ]
-    })
-
     let approved: boolean
+    // Kept here until the approval is saved: a request that stays pending
+    // after a failed save, and is denied later, never carries it.
+    let token: string | undefined
     if (status === 'approved') {
       if (
         !request.clientRequest.requestedPermissions &&
@@ -1925,14 +1961,23 @@ function tokenSecurityFactory(
         return
       }
       if (request.clientRequest.accessRequest.clientId) {
-        const payload: JWTPayload = { device: identifier }
+        // An approval never reuses a token version: a device approved again
+        // takes the next one, and a new record starts at a random one, so the
+        // tokens of a deleted record with the same client ID stay revoked.
+        const previous = theConfig.devices?.find(
+          (d) => d.clientId === identifier
+        )
+        const tokenVersion = previous?.tokenVersion
+          ? previous.tokenVersion + 1
+          : randomInt(1, FIRST_TOKEN_VERSION_LIMIT)
+        const payload: JWTPayload = { device: identifier, ver: tokenVersion }
         const jwtOptions: SignOptions = {}
 
         const expiresIn = body.expiration || theConfig.expiration
         if (!isNever(expiresIn)) {
           jwtOptions.expiresIn = expiresIn as StringValue
         }
-        const token = jwt.sign(payload, theConfig.secretKey, jwtOptions)
+        token = jwt.sign(payload, theConfig.secretKey, jwtOptions)
         const decoded = jwt.decode(token) as JWTPayload
 
         if (!theConfig.devices) {
@@ -1953,9 +1998,9 @@ function tokenSecurityFactory(
           requestedPermissions: request.clientRequest.requestedPermissions
             ? 'true'
             : '',
-          tokenExpiry: decoded?.exp
+          tokenExpiry: decoded?.exp,
+          tokenVersion
         })
-        request.token = token
       } else {
         theConfig.users.push({
           username: identifier,
@@ -1971,22 +2016,43 @@ function tokenSecurityFactory(
       return
     }
 
-    options = theConfig as TokenSecurityOptions
-
-    updateRequest(request.requestId, 'COMPLETED', {
-      statusCode: 200,
-      data: {
-        permission: approved ? 'APPROVED' : 'DENIED',
-        token: request.token
+    // Nothing of the decision takes effect, and the requester hears nothing,
+    // until the route has saved it: a failed save leaves the running server
+    // with the records that are on disk.
+    const commit = async (saveError?: Error | null): Promise<void> => {
+      if (saveError) {
+        return
       }
-    })
-      .then(() => {
-        cb(null, theConfig)
-        sendAccessRequestsUpdate()
+      options = theConfig as TokenSecurityOptions
+      app.handleMessage(CONFIG_PLUGINID, {
+        context: ('vessels.' + app.selfId) as Context,
+        updates: [
+          {
+            values: [
+              {
+                path: `notifications.security.accessRequest.${permissionPart}.${identifier}` as Path,
+                value: {
+                  state: 'normal',
+                  method: [],
+                  message: `The device "${request.accessDescription}" has been ${status}`,
+                  timestamp: new Date().toISOString()
+                }
+              }
+            ]
+          }
+        ]
       })
-      .catch((err: Error) => {
-        cb(err)
+      request.token = token
+      completeRequest(request, {
+        statusCode: 200,
+        data: {
+          permission: approved ? 'APPROVED' : 'DENIED',
+          token
+        }
       })
+      sendAccessRequestsUpdate()
+    }
+    cb(null, theConfig, commit)
   }
 
   function validateAccessRequest(request: {

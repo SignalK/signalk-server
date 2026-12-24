@@ -60,13 +60,18 @@ import { getAuthor, Package, restoreModules } from './modules'
 import { getHttpPort, getSslPort } from './ports'
 import { queryRequest } from './requestResponse'
 import {
+  announceRevokedDeviceTokens,
+  Device,
   getRateLimitValidationOptions,
+  isPrincipalCurrent,
   pathForSecurityConfig,
+  queueSecurityConfigWrite as queueConfigWrite,
   SECRET_KEY_FILENAME,
   SecurityConfig,
   SecurityConfigGetter,
   SecurityConfigSaver,
   SecurityStrategy,
+  SkPrincipal,
   User,
   WithSecurityStrategy
 } from './security'
@@ -666,42 +671,61 @@ module.exports = function (
           return
         }
 
-        let config = getSecurityConfig(app)
         const configToSave = handleAdminUICORSOrigin(req.body)
-        config = app.securityStrategy.setConfig(config, configToSave)
-        saveSecurityConfig(app, config, (err) => {
-          if (err) {
-            console.log(err)
-            res.status(500)
-            res.json('Unable to save configuration change')
-            return
-          }
-          res.json('security config saved')
-        })
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              const config = app.securityStrategy.setConfig(
+                getSecurityConfig(app),
+                configToSave
+              )
+              saveSecurityConfig(app, config, (err) => {
+                if (err) {
+                  console.log(err)
+                  res.status(500)
+                  res.json('Unable to save configuration change')
+                } else {
+                  res.json('security config saved')
+                }
+                done()
+              })
+            })
+        )
       } else {
         res.status(401).send('Security config not allowed')
       }
     }
   )
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  function getConfigSavingCallback(success: any, failure: any, res: Response) {
+  function getConfigSavingCallback(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    success: any,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    failure: any,
+    res: Response,
+    onSettled: () => void = () => {}
+  ) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return (err: any, config: any) => {
       if (err) {
         console.log(err)
         res.status(500).type('text/plain').send(failure)
+        onSettled()
       } else if (config) {
         saveSecurityConfig(app, config, (theError) => {
           if (theError) {
             console.log(theError)
             res.status(500).send('Unable to save configuration change')
-            return
+          } else {
+            res.type('text/plain').send(success)
           }
-          res.type('text/plain').send(success)
+          onSettled()
         })
       } else {
         res.type('text/plain').send(success)
+        onSettled()
       }
     }
   }
@@ -725,20 +749,49 @@ module.exports = function (
     }
   )
 
+  function queueSecurityConfigWrite(
+    req: Request,
+    res: Response,
+    write: () => Promise<void>
+  ): void {
+    const principal = (req as Request & { skPrincipal?: SkPrincipal })
+      .skPrincipal
+    queueConfigWrite(app, () => {
+      if (!isPrincipalCurrent(getSecurityConfig(app), principal)) {
+        res.status(401).json({ error: 'Device token is no longer valid' })
+        return Promise.resolve()
+      }
+      return write()
+    }).catch((err) => {
+      console.log(err)
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Unable to save configuration' })
+      }
+    })
+  }
+
   app.put(
     `${SERVERROUTESPREFIX}/security/devices/:uuid`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.updateDevice(
-          config,
-          req.params.uuid,
-          req.body,
-          getConfigSavingCallback(
-            'Device updated',
-            'Unable to update device',
-            res
-          )
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              const config = getSecurityConfig(app)
+              app.securityStrategy.updateDevice(
+                config,
+                req.params.uuid,
+                req.body,
+                getConfigSavingCallback(
+                  'Device updated',
+                  'Unable to update device',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
@@ -748,15 +801,103 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/devices/:uuid`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.deleteDevice(
-          config,
-          req.params.uuid,
-          getConfigSavingCallback(
-            'Device deleted',
-            'Unable to delete device',
-            res
-          )
+        const clientId = req.params.uuid
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              const config = getSecurityConfig(app)
+              const removed = config.devices?.find(
+                (d: Device) => d.clientId === clientId
+              )
+              app.securityStrategy.deleteDevice(
+                config,
+                clientId,
+                (err, updatedConfig) => {
+                  if (err) {
+                    console.log(err)
+                    res
+                      .status(500)
+                      .type('text/plain')
+                      .send('Unable to delete device')
+                    done()
+                  } else if (updatedConfig) {
+                    saveSecurityConfig(app, updatedConfig, (saveErr) => {
+                      if (saveErr) {
+                        // The device is still on disk, so it keeps working.
+                        if (removed) {
+                          updatedConfig.devices.push(removed)
+                        }
+                        console.log(saveErr)
+                        res
+                          .status(500)
+                          .send('Unable to save configuration change')
+                      } else {
+                        announceRevokedDeviceTokens(app, clientId)
+                        res.type('text/plain').send('Device deleted')
+                      }
+                      done()
+                    })
+                  } else {
+                    res.type('text/plain').send('Device deleted')
+                    done()
+                  }
+                }
+              )
+            })
+        )
+      }
+    }
+  )
+
+  function regenerateDeviceToken(
+    clientId: string,
+    res: Response
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      const config = getSecurityConfig(app)
+      const device = config.devices?.find(
+        (d: Device) => d.clientId === clientId
+      )
+      if (!device) {
+        res.status(404).json({ error: 'Device not found' })
+        resolve()
+        return
+      }
+      const previousVersion = device.tokenVersion
+      const token = app.securityStrategy.generateDeviceToken(config, clientId)
+      if (!token) {
+        // The expiry comes from the approved access request and cannot be
+        // extended, so a new approval is the only way back.
+        res.status(409).json({
+          error: 'Device access has expired; delete the device and add it again'
+        })
+        resolve()
+        return
+      }
+      saveSecurityConfig(app, config, (saveErr) => {
+        if (saveErr) {
+          // The device keeps working with its current token when the new
+          // version could not be persisted.
+          device.tokenVersion = previousVersion
+          console.log(saveErr)
+          res.status(500).json({ error: 'Unable to save configuration' })
+        } else {
+          announceRevokedDeviceTokens(app, clientId)
+          res.json({ token })
+        }
+        resolve()
+      })
+    })
+  }
+
+  app.post(
+    `${SERVERROUTESPREFIX}/security/devices/:uuid/token`,
+    (req: Request, res: Response) => {
+      if (checkAllowConfigure(req, res)) {
+        queueSecurityConfigWrite(req, res, () =>
+          regenerateDeviceToken(req.params.uuid, res)
         )
       }
     }
@@ -776,12 +917,23 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/users/:id`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.updateUser(
-          config,
-          req.params.id,
-          req.body,
-          getConfigSavingCallback('User updated', 'Unable to add user', res)
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              app.securityStrategy.updateUser(
+                getSecurityConfig(app),
+                req.params.id,
+                req.body,
+                getConfigSavingCallback(
+                  'User updated',
+                  'Unable to add user',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
@@ -791,30 +943,49 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/users/:id`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
         const user = req.body
         user.userId = req.params.id
-        app.securityStrategy.addUser(config, user, (err, savedConfig) => {
-          if (err) {
-            const status =
-              err.message === 'User already exists' ||
-              (err as Error & { statusCode?: number }).statusCode === 400
-                ? 400
-                : 500
-            res.status(status).type('text/plain').send(err.message)
-          } else if (savedConfig) {
-            saveSecurityConfig(app, savedConfig, (saveErr) => {
-              if (saveErr) {
-                console.log(saveErr)
-                res.status(500).send('Unable to save configuration change')
-                return
-              }
-              res.type('text/plain').send('User added')
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              app.securityStrategy.addUser(
+                getSecurityConfig(app),
+                user,
+                (err, savedConfig) => {
+                  if (err) {
+                    const status =
+                      err.message === 'User already exists' ||
+                      (err as Error & { statusCode?: number }).statusCode ===
+                        400
+                        ? 400
+                        : 500
+                    res.status(status).type('text/plain').send(err.message)
+                    done()
+                  } else if (savedConfig) {
+                    saveSecurityConfig(app, savedConfig, (saveErr) => {
+                      if (saveErr) {
+                        console.log(saveErr)
+                        res
+                          .status(500)
+                          .send('Unable to save configuration change')
+                      } else {
+                        res.type('text/plain').send('User added')
+                      }
+                      done()
+                    })
+                  } else {
+                    res
+                      .status(500)
+                      .type('text/plain')
+                      .send('Unable to add user')
+                    done()
+                  }
+                }
+              )
             })
-          } else {
-            res.status(500).type('text/plain').send('Unable to add user')
-          }
-        })
+        )
       }
     }
   )
@@ -823,16 +994,23 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/user/:username/password`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.setPassword(
-          config,
-          req.params.username,
-          req.body,
-          getConfigSavingCallback(
-            'Password changed',
-            'Unable to change password',
-            res
-          )
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              app.securityStrategy.setPassword(
+                getSecurityConfig(app),
+                req.params.username,
+                req.body,
+                getConfigSavingCallback(
+                  'Password changed',
+                  'Unable to change password',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
@@ -842,11 +1020,22 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/users/:username`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.deleteUser(
-          config,
-          req.params.username,
-          getConfigSavingCallback('User deleted', 'Unable to delete user', res)
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              app.securityStrategy.deleteUser(
+                getSecurityConfig(app),
+                req.params.username,
+                getConfigSavingCallback(
+                  'User deleted',
+                  'Unable to delete user',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
@@ -866,17 +1055,59 @@ module.exports = function (
         return
       }
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.setAccessRequestStatus(
-          config,
-          req.params.identifier,
-          req.params.status,
-          req.body,
-          getConfigSavingCallback(
-            'Request updated',
-            'Unable update request',
-            res
-          )
+        const setAccessRequestStatus =
+          app.securityStrategy.setAccessRequestStatus
+        const clientId = req.params.identifier
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              const config = getSecurityConfig(app)
+              const previous = config.devices?.find(
+                (d: Device) => d.clientId === clientId
+              )
+              setAccessRequestStatus(
+                config,
+                clientId,
+                req.params.status,
+                req.body,
+                (err, updatedConfig, commit) => {
+                  if (err || !updatedConfig || !commit) {
+                    console.log(err)
+                    res
+                      .status(500)
+                      .type('text/plain')
+                      .send('Unable update request')
+                    done()
+                    return
+                  }
+                  saveSecurityConfig(app, updatedConfig, (saveErr: Error) => {
+                    commit(saveErr)
+                      .then(() => {
+                        if (saveErr) {
+                          console.log(saveErr)
+                          res
+                            .status(500)
+                            .send('Unable to save configuration change')
+                          return
+                        }
+                        // The requester has its reply by now, also on a
+                        // socket of the device that asked again.
+                        if (previous) {
+                          announceRevokedDeviceTokens(app, clientId)
+                        }
+                        res.type('text/plain').send('Request updated')
+                      })
+                      .catch((commitErr: Error) => {
+                        console.log(commitErr)
+                        res.status(500).send('Unable update request')
+                      })
+                      .finally(done)
+                  })
+                }
+              )
+            })
         )
       }
     }

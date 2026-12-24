@@ -21,6 +21,7 @@ import WebSocket from 'ws'
 import { getMetadata } from '@signalk/path-metadata'
 import {
   requestAccess,
+  DEVICE_TOKENS_REVOKED,
   InvalidTokenError,
   SecurityStrategy,
   SkPrincipal,
@@ -712,6 +713,24 @@ function wsInterface(app: WsApp): WsApi {
               // message. Pattern mirrors tcp.ts:169/181.
               debug.enabled && debug('<' + JSON.stringify(parsedMsg))
 
+              if (typeof parsedMsg !== 'object' || parsedMsg === null) {
+                return
+              }
+              // Writes are checked against the current token too, so a
+              // revoked token stops writing even on a socket that is sent
+              // nothing.
+              if (
+                canVerify &&
+                (parsedMsg.updates || parsedMsg.put || parsedMsg.delete)
+              ) {
+                try {
+                  app.securityStrategy.verifyWS(spark.request)
+                } catch (error) {
+                  handleVerifyWSError(spark, error as Error)
+                  return
+                }
+              }
+
               try {
                 if (parsedMsg.updates) {
                   processUpdates(app, pathSources, spark, parsedMsg)
@@ -801,11 +820,13 @@ function wsInterface(app: WsApp): WsApi {
 
         return primus
       })
+      app.on(DEVICE_TOKENS_REVOKED, closeRevokedDevice)
     },
 
     stop: function () {
       debug('Destroying primuses...')
       stopping = true
+      app.removeListener(DEVICE_TOKENS_REVOKED, closeRevokedDevice)
       clearTimeout(clientsEventTimer)
       primuses.forEach((primus) => {
         primus.forEach((primusSpark: unknown) => {
@@ -819,6 +840,32 @@ function wsInterface(app: WsApp): WsApi {
         primus.destroy({ close: false, timeout: 500, reconnect: false }, () => {
           /* noop */
         })
+      })
+    }
+  }
+
+  // A socket that already holds the device's new token, such as the one
+  // that asked again and got its approval, stays open.
+  function closeRevokedDevice(clientId: unknown): void {
+    const device = app.securityStrategy
+      .getConfiguration()
+      ?.devices?.find((d: { clientId: string }) => d.clientId === clientId)
+    const currentVersion =
+      device === undefined ? undefined : (device.tokenVersion ?? 0)
+    for (const primus of primuses) {
+      primus.forEach((primusSpark: unknown) => {
+        const spark = primusSpark as Spark
+        const principal = spark.request.skPrincipal
+        if (
+          principal?.principalType === 'device' &&
+          principal.identifier === clientId &&
+          principal.tokenVersion !== currentVersion
+        ) {
+          spark.end(
+            '{message: "Connection disconnected by security constraint"}',
+            { reconnect: true }
+          )
+        }
       })
     }
   }
