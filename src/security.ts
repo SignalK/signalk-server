@@ -477,6 +477,23 @@ export function startSecurity(
   }
 }
 
+const securityConfigWrites = new WeakMap<object, Promise<void>>()
+
+// Every write of the security config runs here, one at a time per server,
+// and reads and changes the config inside its turn: each sees what the
+// previous one saved, so none writes back an older token version.
+export function queueSecurityConfigWrite(
+  app: object,
+  write: () => Promise<void>
+): Promise<void> {
+  const turn = (securityConfigWrites.get(app) ?? Promise.resolve()).then(write)
+  securityConfigWrites.set(
+    app,
+    turn.catch(() => {})
+  )
+  return turn
+}
+
 export function getSecurityConfig(
   app: WithConfig & WithSecurityStrategy,
   forceRead = false

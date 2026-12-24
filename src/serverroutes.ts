@@ -68,6 +68,7 @@ import {
   INVALID_DEVICE_INFO_MESSAGE,
   parseDeviceInfo,
   pathForSecurityConfig,
+  queueSecurityConfigWrite as queueConfigWrite,
   SECRET_KEY_FILENAME,
   SecurityConfig,
   SecurityConfigGetter,
@@ -836,11 +837,6 @@ module.exports = function (
     }
   )
 
-  // Every write of the security config from these routes runs here, one at
-  // a time, and reads the config inside its turn: each sees what the
-  // previous one saved, so none writes back an older token version.
-  let securityConfigWrites = Promise.resolve()
-
   // A device token checked when the request arrived may have been rotated,
   // or its device deleted, by a write queued ahead of it.
   function isPrincipalCurrent(principal: SkPrincipal | undefined): boolean {
@@ -863,20 +859,18 @@ module.exports = function (
   ): void {
     const principal = (req as Request & { skPrincipal?: SkPrincipal })
       .skPrincipal
-    securityConfigWrites = securityConfigWrites
-      .then(() => {
-        if (!isPrincipalCurrent(principal)) {
-          res.status(401).json({ error: 'Device token is no longer valid' })
-          return
-        }
-        return write()
-      })
-      .catch((err) => {
-        console.log(err)
-        if (!res.headersSent) {
-          res.status(500).json({ error: 'Unable to save configuration' })
-        }
-      })
+    queueConfigWrite(app, () => {
+      if (!isPrincipalCurrent(principal)) {
+        res.status(401).json({ error: 'Device token is no longer valid' })
+        return Promise.resolve()
+      }
+      return write()
+    }).catch((err) => {
+      console.log(err)
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Unable to save configuration' })
+      }
+    })
   }
 
   app.post(

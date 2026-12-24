@@ -56,6 +56,7 @@ import {
   DeviceDataUpdate,
   LoginStatusResponse,
   saveSecurityConfig,
+  queueSecurityConfigWrite,
   RequestStatusData,
   AccessRequestStatusCallback,
   ACL,
@@ -375,6 +376,22 @@ function tokenSecurityFactory(
    * Abstracts user storage so auth providers don't need to know about
    * the underlying storage mechanism (currently array, could be SQLite etc).
    */
+  function saveOptions(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      saveSecurityConfig(
+        app as unknown as Parameters<typeof saveSecurityConfig>[0],
+        options,
+        (err: Error | null) => {
+          if (err) {
+            reject(err)
+          } else {
+            resolve()
+          }
+        }
+      )
+    })
+  }
+
   const externalUserService: ExternalUserService = {
     async findUserByProvider(
       lookup: ProviderUserLookup
@@ -418,20 +435,9 @@ function tokenSecurityFactory(
         newUser.oidc = externalUser.providerData.oidc
       }
 
-      options.users.push(newUser)
-
-      return new Promise((resolve, reject) => {
-        saveSecurityConfig(
-          app as unknown as Parameters<typeof saveSecurityConfig>[0],
-          options,
-          (err: Error | null) => {
-            if (err) {
-              reject(err)
-            } else {
-              resolve()
-            }
-          }
-        )
+      return queueSecurityConfigWrite(app, () => {
+        options.users.push(newUser)
+        return saveOptions()
       })
     },
 
@@ -439,31 +445,21 @@ function tokenSecurityFactory(
       username: string,
       updates: { type?: string; providerData?: Record<string, unknown> }
     ): Promise<void> {
-      const user = options.users.find((u) => u.username === username)
-      if (!user) {
-        throw new Error(`User not found: ${username}`)
-      }
+      return queueSecurityConfigWrite(app, () => {
+        const user = options.users.find((u) => u.username === username)
+        if (!user) {
+          throw new Error(`User not found: ${username}`)
+        }
 
-      if (updates.type) {
-        user.type = updates.type
-      }
+        if (updates.type) {
+          user.type = updates.type
+        }
 
-      if (isOIDCUserIdentifier(updates.providerData?.oidc)) {
-        user.oidc = updates.providerData.oidc
-      }
+        if (isOIDCUserIdentifier(updates.providerData?.oidc)) {
+          user.oidc = updates.providerData.oidc
+        }
 
-      return new Promise((resolve, reject) => {
-        saveSecurityConfig(
-          app as unknown as Parameters<typeof saveSecurityConfig>[0],
-          options,
-          (err: Error | null) => {
-            if (err) {
-              reject(err)
-            } else {
-              resolve()
-            }
-          }
-        )
+        return saveOptions()
       })
     }
   }
@@ -889,12 +885,24 @@ function tokenSecurityFactory(
     registerOIDCAdminRoutes(app, {
       allowConfigure: (req: Request) => strategy.allowConfigure(req),
       getSecurityConfig: () => options,
-      saveSecurityConfig: (securityConfig, callback) =>
-        saveSecurityConfig(
-          app as unknown as Parameters<typeof saveSecurityConfig>[0],
-          securityConfig as unknown as SecurityConfig,
-          callback
-        ),
+      // The OIDC section joins the config in force at its turn, which may
+      // hold device records saved since the route read it.
+      saveSecurityConfig: (securityConfig, callback) => {
+        queueSecurityConfigWrite(
+          app,
+          () =>
+            new Promise<void>((resolve) => {
+              saveSecurityConfig(
+                app as unknown as Parameters<typeof saveSecurityConfig>[0],
+                { ...options, oidc: securityConfig.oidc },
+                (err: Error | null) => {
+                  callback(err)
+                  resolve()
+                }
+              )
+            })
+        ).catch(callback)
+      },
       updateOIDCConfig
     })
     ;[
