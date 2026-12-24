@@ -56,8 +56,14 @@ const {
   installModule,
   removeModule,
   stopBeforeRemove,
-  getPluginDataSize
+  getPluginDataSize,
+  installServerDependencies
 } = require('../modules')
+const {
+  bundledServerDependenciesVersion,
+  installedServerDependenciesVersion,
+  hasInstalledApps
+} = require('../plugin-dependencies')
 const {
   isTheServerModule,
   findModulesWithKeyword,
@@ -121,16 +127,37 @@ const INSTALLED_DETAIL_REFRESH_CONCURRENCY = 2
 // Entries assembled between two yields to the event loop in the store list.
 const ENTRIES_PER_YIELD = 100
 
+// Config directories this process has already brought in step with the
+// server. The server version cannot change without a new process, so a server
+// reload, which restarts the App Store while npm work of the previous App
+// Store may still be running, never installs them again.
+const librariesCheckedFor = new Set()
+
+// The npm work of each config directory: the job running, the jobs waiting
+// for it, the operations since startup with their logs, and a counter of
+// changes to that install state. A reload replaces the App Store while npm may
+// still run for the previous one, so this outlives the App Store: only one npm
+// process at a time writes to a config directory, and the replacement sees the
+// operations a job of the previous App Store records. Each queued job runs
+// through the App Store that queued it. The offline copy of the store list is
+// written only from a list assembled with no operation running and none since
+// the counter was read, so it never shows one that has finished.
+const npmWorkByConfigPath = new Map()
+
+function npmWorkFor(configPath) {
+  let work = npmWorkByConfigPath.get(configPath)
+  if (!work) {
+    work = { running: undefined, queue: [], operations: {}, stateVersion: 0 }
+    npmWorkByConfigPath.set(configPath, work)
+  }
+  return work
+}
+
 module.exports = function (app) {
   let appStoreEventsBuilt = 0
   let appStoreEventSent = 0
-  let moduleInstalling
-  const modulesInstalledSinceStartup = {}
-  const moduleInstallQueue = []
-  // Counts changes to the install state. The offline copy is written only
-  // from a list assembled with no operation running and none since, so it
-  // never shows one that has finished.
-  let installStateVersion = 0
+  const npmWork = npmWorkFor(app.config.configPath)
+  const modulesInstalledSinceStartup = npmWork.operations
   const cache = createCache(app.config.configPath)
   const registry = createRegistryClient({
     cacheDir: `${app.config.configPath}/appstore-cache`
@@ -166,6 +193,7 @@ module.exports = function (app) {
   }
 
   return {
+    updatePluginLibrariesAfterServerUpdate,
     start: function () {
       app.post(
         [
@@ -198,9 +226,13 @@ module.exports = function (app) {
                 res.status(404)
                 res.json('No such webapp or plugin available:' + name)
               } else {
-                if (moduleInstalling) {
-                  installStateVersion++
-                  moduleInstallQueue.push({ name: name, version: version })
+                if (npmWork.running) {
+                  npmWork.stateVersion++
+                  npmWork.queue.push({
+                    name: name,
+                    version: version,
+                    run: () => installSKModule(name, version)
+                  })
                   sendAppStoreChangedEvent()
                 } else {
                   installSKModule(name, version)
@@ -239,12 +271,12 @@ module.exports = function (app) {
                 res.json('No such webapp or plugin available:' + name)
               } else {
                 const deleteData = req.body && req.body.deleteData === true
-                if (moduleInstalling) {
-                  installStateVersion++
-                  moduleInstallQueue.push({
+                if (npmWork.running) {
+                  npmWork.stateVersion++
+                  npmWork.queue.push({
                     name: name,
                     isRemove: true,
-                    deleteData: deleteData
+                    run: () => removeSKModule(name, deleteData)
                   })
                   sendAppStoreChangedEvent()
                 } else {
@@ -320,9 +352,8 @@ module.exports = function (app) {
         const installedNames = getInstalledPackageNames()
         // A refresh from here on retires the list this request builds.
         const listedIn = iconProbeGeneration
-        const installsAt = installStateVersion
-        const installsIdle =
-          !moduleInstalling && moduleInstallQueue.length === 0
+        const installsAt = npmWork.stateVersion
+        const installsIdle = !npmWork.running && npmWork.queue.length === 0
         let storeAvailable = true
 
         try {
@@ -374,7 +405,7 @@ module.exports = function (app) {
               storeAvailable &&
               installsIdle &&
               listedIn === iconProbeGeneration &&
-              installsAt === installStateVersion
+              installsAt === npmWork.stateVersion
             ) {
               cache.writeList(result)
             }
@@ -542,11 +573,12 @@ module.exports = function (app) {
                 pkgName === name
                   ? version
                   : resolveLatestVersion(pkgName, plugins, webapps)
-              if (moduleInstalling) {
-                installStateVersion++
-                moduleInstallQueue.push({
+              if (npmWork.running) {
+                npmWork.stateVersion++
+                npmWork.queue.push({
                   name: pkgName,
-                  version: pkgVersion
+                  version: pkgVersion,
+                  run: () => installSKModule(pkgName, pkgVersion)
                 })
               } else {
                 installSKModule(pkgName, pkgVersion)
@@ -578,7 +610,7 @@ module.exports = function (app) {
     if (passGeneration !== iconProbeGeneration) return null
     // An install or removal finishing during the build changes what it
     // read about the installed copy, and evicts the cached detail.
-    const installsAt = installStateVersion
+    const installsAt = npmWork.stateVersion
     const [plugins, webapps] = lists ?? (await findPluginsAndWebapps())
     const match =
       plugins.find((p) => p.package.name === name) ||
@@ -637,7 +669,7 @@ module.exports = function (app) {
       (npmNotice === undefined ||
         (cachedDetail.deprecationMessage ?? '') === npmNotice) &&
       // Checked last: the README read above can span an install's end.
-      installsAt === installStateVersion
+      installsAt === npmWork.stateVersion
     ) {
       return cachedDetail
     }
@@ -858,11 +890,11 @@ module.exports = function (app) {
     if (
       cacheable &&
       passGeneration === iconProbeGeneration &&
-      installsAt === installStateVersion
+      installsAt === npmWork.stateVersion
     ) {
       await cache.writePluginDetail(detail, isInstalled)
     }
-    if (installsAt !== installStateVersion) {
+    if (installsAt !== npmWork.stateVersion) {
       // The local copy these links point at may be gone; the CDN ones stay.
       delete detail.installedIconUrl
       delete detail.installedScreenshotUrls
@@ -1449,8 +1481,10 @@ module.exports = function (app) {
   // otherwise a hand-off mid-list could show two operations running.
   function installStateSnapshot() {
     const queued = new Map()
-    for (const entry of moduleInstallQueue) {
-      if (!queued.has(entry.name)) queued.set(entry.name, { ...entry })
+    for (const entry of npmWork.queue) {
+      if (entry.name !== undefined && !queued.has(entry.name)) {
+        queued.set(entry.name, { ...entry })
+      }
     }
     const operations = new Map()
     for (const [name, operation] of Object.entries(
@@ -1462,7 +1496,7 @@ module.exports = function (app) {
         code: operation.code
       })
     }
-    return { queued, operations, active: moduleInstalling?.name }
+    return { queued, operations, active: npmWork.running?.name }
   }
 
   // getPlugin() and getWebApp() scan every installed module; the store
@@ -1779,6 +1813,62 @@ module.exports = function (app) {
     return npm || null
   }
 
+  function startNextQueued() {
+    const next = npmWork.queue.shift()
+    if (next) {
+      next.run()
+    }
+  }
+
+  // Runs in the install queue, as it changes the same node_modules an App
+  // Store install does. Plugins already running keep the copies they loaded.
+  function installServerDependenciesNow(version) {
+    npmWork.running = { output: [], isServerDependencies: true }
+    console.log(
+      `Installing @signalk/server-dependencies@${version} for plugins`
+    )
+    installServerDependencies(
+      app.config,
+      version,
+      (output) => debug.enabled && debug(`npm: ${output}`),
+      (output) => debug.enabled && debug(`npm: ${output}`),
+      (code) => {
+        npmWork.running = undefined
+        if (code === 0) {
+          console.log(
+            'Plugin libraries follow the server now; plugins load them at the next restart'
+          )
+        } else {
+          console.error(
+            `Installing @signalk/server-dependencies failed (npm exit code ${code}); retrying at the next start`
+          )
+        }
+        startNextQueued()
+      }
+    )
+  }
+
+  function updatePluginLibrariesAfterServerUpdate() {
+    const { configPath, appPath } = app.config
+    if (configPath === appPath || librariesCheckedFor.has(configPath)) {
+      return
+    }
+    librariesCheckedFor.add(configPath)
+    const version = bundledServerDependenciesVersion()
+    if (
+      !version ||
+      version === installedServerDependenciesVersion(configPath) ||
+      !hasInstalledApps(configPath)
+    ) {
+      return
+    }
+    if (npmWork.running) {
+      npmWork.queue.push({ run: () => installServerDependenciesNow(version) })
+    } else {
+      installServerDependenciesNow(version)
+    }
+  }
+
   // The admin UI shows the last event it receives. Builds can finish out of
   // order, so one older than the last sent stays unsent.
   function sendAppStoreChangedEvent() {
@@ -1844,14 +1934,14 @@ module.exports = function (app) {
     // screenshot URLs) that an install or removal invalidates without
     // changing the npm version loadPluginDetail matches on.
     cache.invalidatePluginDetail(module)
-    installStateVersion++
-    moduleInstalling = {
+    npmWork.stateVersion++
+    npmWork.running = {
       name: module,
       output: [],
       version: version,
       isRemove: isRemove
     }
-    modulesInstalledSinceStartup[module] = moduleInstalling
+    modulesInstalledSinceStartup[module] = npmWork.running
 
     sendAppStoreChangedEvent()
 
@@ -1876,22 +1966,15 @@ module.exports = function (app) {
       const evicted = cache.invalidatePluginDetail(module)
       debug.enabled && debug('close: ' + module)
       modulesInstalledSinceStartup[module].code = code
-      moduleInstalling = undefined
-      installStateVersion++
+      npmWork.running = undefined
+      npmWork.stateVersion++
       debug.enabled && debug(`child process exited with code ${code}`)
 
       if (isRemove && pluginId) {
         delete app.providerStatus[pluginId]
       }
 
-      if (moduleInstallQueue.length) {
-        const next = moduleInstallQueue.splice(0, 1)[0]
-        if (next.isRemove) {
-          removeSKModule(next.name, next.deleteData)
-        } else {
-          installSKModule(next.name, next.version)
-        }
-      }
+      startNextQueued()
 
       evicted.then(sendAppStoreChangedEvent)
     }

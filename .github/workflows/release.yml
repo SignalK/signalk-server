@@ -60,6 +60,19 @@ jobs:
             npm publish --access public
           fi
 
+      - name: Publish server-dependencies
+        run: |
+          LOCAL_VERSION=$(awk '/"version":/{gsub(/("|",)/,"",$2);print $2}' packages/server-dependencies/package.json)
+          if ! npm view @signalk/server-dependencies@$LOCAL_VERSION version &>/dev/null; then
+            cd packages/server-dependencies
+            # The version follows the server's, betas included
+            if [[ "$LOCAL_VERSION" == *-* ]]; then
+              npm publish --access public --tag beta
+            else
+              npm publish --access public
+            fi
+          fi
+
       - name: Publish course-provider
         run: |
           LOCAL_VERSION=$(awk '/"version":/{gsub(/("|",)/,"",$2);print $2}' packages/course-provider-plugin/package.json)

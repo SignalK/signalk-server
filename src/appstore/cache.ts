@@ -46,25 +46,43 @@ export interface AppStoreCache {
   cacheRoot(): string
 }
 
+interface ChangeQueues {
+  list: Promise<void>
+  detail: Promise<void>
+}
+
+// One set of queues per cache directory: a reload replaces the App Store, and
+// with it its cache, while an install of the previous App Store still runs, so
+// its eviction must also come after writes the new one has queued.
+const changeQueuesByRoot = new Map<string, ChangeQueues>()
+
+function changeQueuesFor(root: string): ChangeQueues {
+  let queues = changeQueuesByRoot.get(root)
+  if (!queues) {
+    queues = { list: Promise.resolve(), detail: Promise.resolve() }
+    changeQueuesByRoot.set(root, queues)
+  }
+  return queues
+}
+
 export function createCache(configPath: string): AppStoreCache {
   const root = path.join(configPath, 'appstore-cache')
   const listFile = path.join(root, 'list.json')
   const pluginsDir = path.join(root, 'plugins')
 
+  const changes = changeQueuesFor(root)
   // List writes and invalidations run one after another in call order, so
   // a slow write can neither bring back an invalidated list nor replace a
   // newer one.
-  let listChange: Promise<void> = Promise.resolve()
   function queueListChange(change: () => Promise<void>): Promise<void> {
-    listChange = listChange.then(change)
-    return listChange
+    changes.list = changes.list.then(change)
+    return changes.list
   }
   // The same for plugin details, so an invalidation is not undone by a
   // write that started before it.
-  let detailChange: Promise<void> = Promise.resolve()
   function queueDetailChange(change: () => Promise<void>): Promise<void> {
-    detailChange = detailChange.then(change)
-    return detailChange
+    changes.detail = changes.detail.then(change)
+    return changes.detail
   }
 
   function detailFile(name: string): string {

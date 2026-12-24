@@ -163,6 +163,39 @@ describe('appstore/cache', () => {
     expect(await cache.readPluginDetail('signalk-a')).to.equal(undefined)
   })
 
+  it('evicts a detail another cache of the directory was writing', async () => {
+    const dir = tmpDir()
+    const writer = createCache(dir)
+    const evicter = createCache(dir)
+    const rename = holdFirstRename()
+    const heldRename = fs.promises.rename
+    const rm = fs.promises.rm
+    let renamed = false
+    const rmAfterRename: boolean[] = []
+    fs.promises.rename = (async (...args: Parameters<typeof heldRename>) => {
+      await heldRename(...args)
+      renamed = true
+    }) as typeof heldRename
+    fs.promises.rm = (async (...args: Parameters<typeof rm>) => {
+      rmAfterRename.push(renamed)
+      return rm(...args)
+    }) as typeof rm
+    try {
+      const write = writer.writePluginDetail(samplePayload('signalk-a'), true)
+      await renameEntered(rename, write)
+      const invalidate = evicter.invalidatePluginDetail('signalk-a')
+      await settled(invalidate)
+      rename.release()
+      await Promise.all([write, invalidate])
+    } finally {
+      fs.promises.rm = rm
+      rename.release()
+      rename.restore()
+    }
+    expect(rmAfterRename).to.deep.equal([true])
+    expect(await evicter.readPluginDetail('signalk-a')).to.equal(undefined)
+  })
+
   it('retains installed plugin detail indefinitely', async () => {
     const dir = tmpDir()
     const cache = createCache(dir)
