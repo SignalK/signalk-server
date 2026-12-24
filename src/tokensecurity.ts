@@ -73,6 +73,7 @@ import {
 const {
   createRequest,
   updateRequest,
+  completeRequest,
   findRequest,
   filterRequests
 } = require('./requestResponse')
@@ -2022,6 +2023,9 @@ function tokenSecurityFactory(
       : 'any'
 
     let approved: boolean
+    // Kept here until the approval is saved: a request that stays pending
+    // after a failed save, and is denied later, never carries it.
+    let token: string | undefined
     if (status === 'approved') {
       if (
         !request.clientRequest.requestedPermissions &&
@@ -2047,7 +2051,7 @@ function tokenSecurityFactory(
         if (!isNever(expiresIn)) {
           jwtOptions.expiresIn = expiresIn as StringValue
         }
-        const token = jwt.sign(payload, theConfig.secretKey, jwtOptions)
+        token = jwt.sign(payload, theConfig.secretKey, jwtOptions)
         const decoded = jwt.decode(token) as JWTPayload
 
         if (!theConfig.devices) {
@@ -2087,7 +2091,6 @@ function tokenSecurityFactory(
           },
           deviceInfo: parseDeviceInfo(accessReq.device)
         })
-        request.token = token
       } else {
         theConfig.users.push({
           username: identifier,
@@ -2129,11 +2132,12 @@ function tokenSecurityFactory(
           }
         ]
       })
-      await updateRequest(request.requestId, 'COMPLETED', {
+      request.token = token
+      completeRequest(request, {
         statusCode: 200,
         data: {
           permission: approved ? 'APPROVED' : 'DENIED',
-          token: request.token
+          token
         }
       })
       sendAccessRequestsUpdate()
