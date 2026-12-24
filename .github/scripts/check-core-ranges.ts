@@ -19,7 +19,7 @@
  */
 
 import { execFileSync } from 'child_process'
-import { readFileSync } from 'fs'
+import { appendFileSync, readFileSync } from 'fs'
 import { basename, resolve } from 'path'
 
 // @canboat/ts-pgns is deliberately excluded: its own version policy states
@@ -38,11 +38,16 @@ export const CORE_PACKAGES = [
 
 const CORE_PACKAGE_SET = new Set(CORE_PACKAGES)
 
-const EXACT_VERSION_RE = /^=?\s*\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/
+const EXACT_VERSION_RE =
+  /^=?\s*v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/
+// npm: aliases, git, file, tarball URLs and GitHub shorthands: npm view cannot
+// judge these as ranges of the package itself.
+const NON_REGISTRY_SPEC_RE = /^[a-z][a-z0-9+.-]*:|\//i
 const SEMVER_PARTS = 3
 
 export interface PackageManifest {
   dependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
   peerDependencies?: Record<string, string>
 }
 
@@ -104,8 +109,13 @@ export function checkCoreRanges(
   registry: Registry,
   { heldBack = 'warning' }: CheckOptions = {}
 ): CheckResult {
+  // npm installs a name listed in both dependencies and optionalDependencies
+  // as optional, so the dependencies range is not what it resolves.
+  const optional = pkg.optionalDependencies ?? {}
   const declared = [
-    ...Object.entries(pkg.dependencies ?? {}),
+    ...Object.entries(pkg.dependencies ?? {}).filter(
+      ([name]) => !Object.hasOwn(optional, name)
+    ),
     ...Object.entries(pkg.peerDependencies ?? {})
   ]
   const seen = new Set<string>()
@@ -117,6 +127,19 @@ export function checkCoreRanges(
     if (!CORE_PACKAGE_SET.has(name)) continue
     if (seen.has(name + '@' + range)) continue
     seen.add(name + '@' + range)
+
+    if (NON_REGISTRY_SPEC_RE.test(range.trim())) {
+      skipped++
+      findings.push({
+        level: 'notice',
+        message:
+          name +
+          '@' +
+          range +
+          ' is not a registry range (alias, git, file or URL spec) — skipping'
+      })
+      continue
+    }
 
     let latest: string
     let releases: string[]
@@ -314,6 +337,21 @@ function escapeCommandData(message: string): string {
     .replace(/\n/g, '%0A')
 }
 
+export type CheckOutcome = 'error' | 'incomplete' | 'warning' | 'success'
+
+// One word for the job summary: skipped lookups are "incomplete" rather than
+// a pass, since part of the manifest went unchecked.
+export function checkOutcome({
+  findings,
+  errors,
+  skipped
+}: CheckResult): CheckOutcome {
+  if (errors > 0) return 'error'
+  if (skipped > 0) return 'incomplete'
+  if (findings.some((f) => f.level === 'warning')) return 'warning'
+  return 'success'
+}
+
 function heldBackLevelFromEnv(): HeldBackLevel {
   return process.env.CORE_RANGE_HELD_BACK === 'error' ? 'error' : 'warning'
 }
@@ -321,9 +359,16 @@ function heldBackLevelFromEnv(): HeldBackLevel {
 function main(): void {
   const manifest = readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')
   const pkg = JSON.parse(manifest) as PackageManifest
-  const { findings, errors, skipped } = checkCoreRanges(pkg, npmRegistry(), {
+  const result = checkCoreRanges(pkg, npmRegistry(), {
     heldBack: heldBackLevelFromEnv()
   })
+  const { findings, errors, skipped } = result
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      'result=' + checkOutcome(result) + '\n'
+    )
+  }
   for (const { level, message } of findings) {
     console.log('::' + level + '::' + escapeCommandData(message))
   }

@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import {
   checkCoreRanges,
+  checkOutcome,
   CheckResult,
   NoMatchError,
   Registry
@@ -295,5 +296,82 @@ describe('plugin-ci core package range check', () => {
       registry
     )
     expect(r.findings).to.have.length(1)
+  })
+
+  it('warns on exact pins written with a v prefix or build metadata', () => {
+    // npm resolves each of these to 2.30.0
+    const exact: Registry = {
+      latest: registry.latest,
+      releases: registry.releases,
+      matching: () => ['2.30.0']
+    }
+    for (const pin of ['v2.30.0', '=v2.30.0', '2.30.0+build.1']) {
+      const r = checkCoreRanges(
+        { dependencies: { '@signalk/server-api': pin } },
+        exact
+      )
+      expect(levels(r), pin).to.deep.equal(['warning'])
+    }
+  })
+
+  it('skips an npm: alias without asking the registry', () => {
+    const neverAsked: Registry = {
+      latest: registry.latest,
+      releases: registry.releases,
+      matching() {
+        throw new NoMatchError('no match')
+      }
+    }
+    const r = checkCoreRanges(
+      { dependencies: { '@signalk/server-api': 'npm:@other/api@^2.0.0' } },
+      neverAsked
+    )
+    expect(r.errors).to.equal(0)
+    expect(r.skipped).to.equal(1)
+  })
+
+  it('ignores a dependencies range that optionalDependencies overrides', () => {
+    const r = checkCoreRanges(
+      {
+        dependencies: { '@signalk/server-api': '^99.0.0' },
+        optionalDependencies: { '@signalk/server-api': '^2.5.0' }
+      },
+      registry
+    )
+    expect(r.errors).to.equal(0)
+    expect(r.findings).to.be.empty
+  })
+
+  it('reports skipped lookups as incomplete, not as a pass', () => {
+    const r = checkCoreRanges(
+      { dependencies: { '@signalk/server-api': 'github:foo/bar' } },
+      registry
+    )
+    expect(checkOutcome(r)).to.equal('incomplete')
+    expect(
+      checkOutcome(
+        checkCoreRanges(
+          { dependencies: { '@signalk/server-api': '^2.5.0' } },
+          registry
+        )
+      )
+    ).to.equal('success')
+    expect(
+      checkOutcome(
+        checkCoreRanges(
+          { dependencies: { '@signalk/server-api': '2.9' } },
+          registry
+        )
+      )
+    ).to.equal('warning')
+    expect(
+      checkOutcome(
+        checkCoreRanges(
+          { dependencies: { '@signalk/server-api': '2.9' } },
+          registry,
+          { heldBack: 'error' }
+        )
+      )
+    ).to.equal('error')
   })
 })
