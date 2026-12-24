@@ -58,6 +58,10 @@ on:
         description: 'Node version that runs build-command once; every desktop and integration job tests that build output (default: 24)'
         type: string
         default: '24'
+      fail-on-held-back-core-ranges:
+        description: 'Fail the job when a range on a shared core package (@signalk/server-api, @canboat/canboatjs, ...) excludes the newest release in its major line. A warning when false (default). The job still runs every other check before it fails.'
+        type: boolean
+        default: false
       artifact-name-suffix:
         description: 'Suffix for the artifact names (build output and test results), needed only when one caller run uses this workflow more than once'
         type: string
@@ -692,6 +696,39 @@ jobs:
           console.log('Plugin package.json validation passed');
           VALIDATE
           node /tmp/validate-pkg.js
+
+      - name: Check shared core package ranges
+        id: core-ranges
+        # The registry answer is platform-independent, and spawning npm from
+        # node is fragile on Windows — Linux jobs only. Run the checked-out
+        # TypeScript helper with tsx (no build/tsconfig needed); pin the tsx
+        # version so CI doesn't pull whatever npm serves at runtime.
+        # The helper comes from the commit of this workflow file
+        # (job.workflow_repository / job.workflow_sha, the reusable
+        # workflow's own origin, not the caller's), so script and workflow
+        # never drift. It goes to RUNNER_TEMP, outside the plugin tree, where
+        # no later check sees it.
+        # A failure here must not hide what the later checks would find, so
+        # the job carries on and "Fail on core package ranges" ends it, and
+        # only for a result of "error": a download failure, a timeout or a
+        # crash of the check itself never fails the job.
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env:
+          CORE_RANGE_HELD_BACK: ${{ inputs.fail-on-held-back-core-ranges && 'error' || 'warning' }}
+          WORKFLOW_REPO: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          SCRIPT="$RUNNER_TEMP/check-core-ranges.ts"
+          URL="https://raw.githubusercontent.com/$WORKFLOW_REPO/$WORKFLOW_SHA/.github/scripts/check-core-ranges.ts"
+          if ! curl -fsSL --retry 2 --max-time 30 -o "$SCRIPT" "$URL"; then
+            echo "::notice::Could not download the core package range check — skipping"
+            echo "result=incomplete" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          npx --yes tsx@4.23.1 "$SCRIPT"
 
       - name: Install dependencies
         # Retry once on transient failure. npm install / npm ci occasionally
@@ -1922,6 +1959,9 @@ jobs:
         shell: bash
         env:
           VALIDATE_PKG: ${{ steps.validate-pkg.outcome }}
+          # The check reports its own result; without one (timeout, crash)
+          # it did not finish, which does not fail the job.
+          CORE_RANGES: ${{ steps.core-ranges.outputs.result || (steps.core-ranges.outcome == 'failure' && 'incomplete') || steps.core-ranges.outcome }}
           VALIDATE_ENTRY: ${{ steps.validate-entry.outcome }}
           VALIDATE_SCHEMA: ${{ steps.validate-schema.outcome }}
           LIFECYCLE_CHECK: ${{ steps.lifecycle-check.outcome }}
@@ -1943,7 +1983,9 @@ jobs:
           icon() {
             case "$1" in
               success)  echo "pass" ;;
-              failure)  echo "FAIL" ;;
+              failure|error) echo "FAIL" ;;
+              warning)  echo "warn" ;;
+              incomplete) echo "incomplete" ;;
               skipped)  echo "skip" ;;
               *)        echo "—" ;;
             esac
@@ -1958,6 +2000,7 @@ jobs:
             echo "| Check | Result |"
             echo "|-------|--------|"
             echo "| package.json valid | $(icon "$VALIDATE_PKG") |"
+            echo "| Core package range check | $(icon "$CORE_RANGES") |"
             echo "| Entry point exports function | $(icon "$VALIDATE_ENTRY") |"
             echo "| plugin.schema() valid | $(icon "$VALIDATE_SCHEMA") |"
             echo "| start/stop/restart lifecycle | $(icon "$LIFECYCLE_CHECK") |"
@@ -1967,6 +2010,13 @@ jobs:
             echo "| Tests / coverage | $(icon "$TESTS") |"
             echo "| No stray files after build | $(icon "$STRAY_FILES") |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on core package ranges
+        if: steps.core-ranges.outputs.result == 'error'
+        shell: bash
+        run: |
+          echo "::error::Shared core package range check failed, see its step above"
+          exit 1
 
       - name: Upload test artifacts
         if: always()
