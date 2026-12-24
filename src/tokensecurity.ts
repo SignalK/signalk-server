@@ -1744,6 +1744,9 @@ function tokenSecurityFactory(
 
     req.skPrincipal = principal
     req.skIsAuthenticated = true
+    // The next check is counted from here, so a socket that stays silent
+    // past its token's expiry is checked again on its first write.
+    req.lastTokenVerify = Date.now()
   }
 
   strategy.checkACL = (
