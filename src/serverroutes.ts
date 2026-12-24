@@ -737,18 +737,28 @@ module.exports = function (
           return
         }
 
-        let config = getSecurityConfig(app)
         const configToSave = handleAdminUICORSOrigin(req.body)
-        config = app.securityStrategy.setConfig(config, configToSave)
-        saveSecurityConfig(app, config, (err) => {
-          if (err) {
-            console.log(err)
-            res.status(500)
-            res.json('Unable to save configuration change')
-            return
-          }
-          res.json('security config saved')
-        })
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              const config = app.securityStrategy.setConfig(
+                getSecurityConfig(app),
+                configToSave
+              )
+              saveSecurityConfig(app, config, (err) => {
+                if (err) {
+                  console.log(err)
+                  res.status(500)
+                  res.json('Unable to save configuration change')
+                } else {
+                  res.json('security config saved')
+                }
+                done()
+              })
+            })
+        )
       } else {
         res.status(401).send('Security config not allowed')
       }
@@ -826,10 +836,10 @@ module.exports = function (
     }
   )
 
-  // Every write of device records runs here, one at a time, and reads the
-  // security config inside its turn: each sees what the previous one saved,
-  // so none writes back an older token version.
-  let deviceRecordWrites = Promise.resolve()
+  // Every write of the security config from these routes runs here, one at
+  // a time, and reads the config inside its turn: each sees what the
+  // previous one saved, so none writes back an older token version.
+  let securityConfigWrites = Promise.resolve()
 
   // A device token checked when the request arrived may have been rotated,
   // or its device deleted, by a write queued ahead of it.
@@ -846,14 +856,14 @@ module.exports = function (
     )
   }
 
-  function queueDeviceRecordWrite(
+  function queueSecurityConfigWrite(
     req: Request,
     res: Response,
     write: () => Promise<void>
   ): void {
     const principal = (req as Request & { skPrincipal?: SkPrincipal })
       .skPrincipal
-    deviceRecordWrites = deviceRecordWrites
+    securityConfigWrites = securityConfigWrites
       .then(() => {
         if (!isPrincipalCurrent(principal)) {
           res.status(401).json({ error: 'Device token is no longer valid' })
@@ -890,7 +900,7 @@ module.exports = function (
           res.status(400).json({ error: 'Invalid dashboard value' })
           return
         }
-        queueDeviceRecordWrite(
+        queueSecurityConfigWrite(
           req,
           res,
           () =>
@@ -943,7 +953,7 @@ module.exports = function (
         }
         // The device reports its own hardware and software.
         const { deviceInfo: _deviceInfo, ...updates } = req.body
-        queueDeviceRecordWrite(
+        queueSecurityConfigWrite(
           req,
           res,
           () =>
@@ -985,7 +995,7 @@ module.exports = function (
         res.status(400).json({ error: INVALID_DEVICE_INFO_MESSAGE })
         return
       }
-      queueDeviceRecordWrite(req, res, () =>
+      queueSecurityConfigWrite(req, res, () =>
         saveReportedDeviceInfo(principal, reported, res)
       )
     }
@@ -1049,7 +1059,7 @@ module.exports = function (
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
         const clientId = req.params.uuid
-        queueDeviceRecordWrite(
+        queueSecurityConfigWrite(
           req,
           res,
           () =>
@@ -1143,7 +1153,7 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/devices/:uuid/token`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        queueDeviceRecordWrite(req, res, () =>
+        queueSecurityConfigWrite(req, res, () =>
           regenerateDeviceToken(req.params.uuid, res)
         )
       }
@@ -1164,12 +1174,23 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/users/:id`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.updateUser(
-          config,
-          req.params.id,
-          req.body,
-          getConfigSavingCallback('User updated', 'Unable to add user', res)
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              app.securityStrategy.updateUser(
+                getSecurityConfig(app),
+                req.params.id,
+                req.body,
+                getConfigSavingCallback(
+                  'User updated',
+                  'Unable to add user',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
@@ -1179,30 +1200,49 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/users/:id`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
         const user = req.body
         user.userId = req.params.id
-        app.securityStrategy.addUser(config, user, (err, savedConfig) => {
-          if (err) {
-            const status =
-              err.message === 'User already exists' ||
-              (err as Error & { statusCode?: number }).statusCode === 400
-                ? 400
-                : 500
-            res.status(status).type('text/plain').send(err.message)
-          } else if (savedConfig) {
-            saveSecurityConfig(app, savedConfig, (saveErr) => {
-              if (saveErr) {
-                console.log(saveErr)
-                res.status(500).send('Unable to save configuration change')
-                return
-              }
-              res.type('text/plain').send('User added')
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              app.securityStrategy.addUser(
+                getSecurityConfig(app),
+                user,
+                (err, savedConfig) => {
+                  if (err) {
+                    const status =
+                      err.message === 'User already exists' ||
+                      (err as Error & { statusCode?: number }).statusCode ===
+                        400
+                        ? 400
+                        : 500
+                    res.status(status).type('text/plain').send(err.message)
+                    done()
+                  } else if (savedConfig) {
+                    saveSecurityConfig(app, savedConfig, (saveErr) => {
+                      if (saveErr) {
+                        console.log(saveErr)
+                        res
+                          .status(500)
+                          .send('Unable to save configuration change')
+                      } else {
+                        res.type('text/plain').send('User added')
+                      }
+                      done()
+                    })
+                  } else {
+                    res
+                      .status(500)
+                      .type('text/plain')
+                      .send('Unable to add user')
+                    done()
+                  }
+                }
+              )
             })
-          } else {
-            res.status(500).type('text/plain').send('Unable to add user')
-          }
-        })
+        )
       }
     }
   )
@@ -1211,16 +1251,23 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/user/:username/password`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.setPassword(
-          config,
-          req.params.username,
-          req.body,
-          getConfigSavingCallback(
-            'Password changed',
-            'Unable to change password',
-            res
-          )
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              app.securityStrategy.setPassword(
+                getSecurityConfig(app),
+                req.params.username,
+                req.body,
+                getConfigSavingCallback(
+                  'Password changed',
+                  'Unable to change password',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
@@ -1230,11 +1277,22 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/users/:username`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.deleteUser(
-          config,
-          req.params.username,
-          getConfigSavingCallback('User deleted', 'Unable to delete user', res)
+        queueSecurityConfigWrite(
+          req,
+          res,
+          () =>
+            new Promise((done) => {
+              app.securityStrategy.deleteUser(
+                getSecurityConfig(app),
+                req.params.username,
+                getConfigSavingCallback(
+                  'User deleted',
+                  'Unable to delete user',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
@@ -1257,7 +1315,7 @@ module.exports = function (
         const setAccessRequestStatus =
           app.securityStrategy.setAccessRequestStatus
         const clientId = req.params.identifier
-        queueDeviceRecordWrite(
+        queueSecurityConfigWrite(
           req,
           res,
           () =>
