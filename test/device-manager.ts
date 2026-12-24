@@ -581,7 +581,7 @@ describe('Device Manager', function () {
       const now = Date.now
       try {
         update(1)
-        // The first write starts the socket's token check clock.
+        // The first write is checked against a token that is still valid.
         while ((await stored()) !== 1) {
           await new Promise((resolve) => setTimeout(resolve, 20))
         }
@@ -593,6 +593,32 @@ describe('Device Manager', function () {
         socket.close()
       }
       expect(await stored()).to.equal(1)
+    })
+
+    it('refuses the first write on a socket whose token has expired', async function () {
+      const { socket, closed } = await createDeviceSocket(
+        'Expired before its first write',
+        '1h'
+      )
+      const now = Date.now
+      try {
+        Date.now = () => now() + TOKEN_EXPIRED_MS
+        socket.send(
+          JSON.stringify({
+            context: 'vessels.self',
+            updates: [{ values: [{ path: 'test.firstWrite', value: 1 }] }]
+          })
+        )
+        expect(await closed).to.equal(true)
+      } finally {
+        Date.now = now
+        socket.close()
+      }
+      const stored = await fetch(
+        `${url}/signalk/v1/api/vessels/self/test/firstWrite/value`,
+        { headers: adminHeaders() }
+      )
+      expect(stored.status).to.equal(404)
     })
   })
 
@@ -1383,7 +1409,9 @@ describe('Device token regeneration with a file-backed security config', functio
             })
           )
         ],
-        allowDeviceAccessRequests: true
+        allowDeviceAccessRequests: true,
+        // Devices ask for access over sockets without a token.
+        allow_readonly: true
       })
     )
     server = await startServerFromConfigP(configDir)
@@ -1771,6 +1799,177 @@ describe('Device token regeneration with a file-backed security config', functio
     expect((await (await fetch(`${url}${href}`)).json()).state).to.equal(
       'PENDING'
     )
+  })
+  // Holds the next save of security.json until the returned release runs.
+  function holdNextSave() {
+    const rename = fs.promises.rename
+    let release = () => {}
+    const held = new Promise<void>((resolveHeld) => {
+      fs.promises.rename = async (from, to) => {
+        if (String(to).endsWith('security.json')) {
+          fs.promises.rename = rename
+          resolveHeld()
+          await new Promise<void>((resolve) => {
+            release = resolve
+          })
+        }
+        return rename(from, to)
+      }
+    })
+    return {
+      held,
+      release: () => {
+        fs.promises.rename = rename
+        release()
+      }
+    }
+  }
+
+  function failNextSave() {
+    const rename = fs.promises.rename
+    fs.promises.rename = async (from, to) => {
+      if (String(to).endsWith('security.json')) {
+        fs.promises.rename = rename
+        throw new Error('disk full')
+      }
+      return rename(from, to)
+    }
+    return () => {
+      fs.promises.rename = rename
+    }
+  }
+
+  const adminHeaders = () => ({
+    Cookie: `JAUTHENTICATION=${jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)}`,
+    'Content-Type': 'application/json'
+  })
+
+  const decide = (clientId: string, status: 'approved' | 'denied') =>
+    fetch(`${url}/skServer/security/access/requests/${clientId}/${status}`, {
+      method: 'PUT',
+      headers: adminHeaders(),
+      body: JSON.stringify({ permissions: 'readonly', expiration: '1y' })
+    })
+
+  it('gives no token to a request denied after its approval could not be saved', async function () {
+    const clientId = 'denied-after-failed-save'
+    const href = await requestAccess(clientId)
+    const restore = failNextSave()
+    try {
+      expect((await decide(clientId, 'approved')).status).to.equal(500)
+    } finally {
+      restore()
+    }
+    expect((await decide(clientId, 'denied')).status).to.equal(200)
+
+    const result = await (await fetch(`${url}${href}`)).json()
+    expect(result.accessRequest.permission).to.equal('DENIED')
+    expect(result.accessRequest.token).to.equal(undefined)
+  })
+
+  it('answers the socket that asked when another reuses its request ID', async function () {
+    const openSocket = (): Promise<WebSocket> =>
+      new Promise((resolve, reject) => {
+        const socket = new WebSocket(
+          `${url.replace('http', 'ws')}/signalk/v1/stream?subscribe=none`
+        )
+        socket.once('message', () => resolve(socket))
+        socket.once('error', reject)
+      })
+    const ask = (socket: WebSocket, clientId: string) => {
+      const replies: Array<{
+        state?: string
+        accessRequest?: { token?: string }
+      }> = []
+      socket.on('message', (data) => replies.push(JSON.parse(data.toString())))
+      const pending = new Promise((resolve) => socket.once('message', resolve))
+      socket.send(
+        JSON.stringify({
+          requestId: 'reused-request-id',
+          accessRequest: { clientId, description: 'reuses a request ID' }
+        })
+      )
+      return { replies, pending }
+    }
+    const first = await openSocket()
+    const second = await openSocket()
+    const { held, release } = holdNextSave()
+    try {
+      const asked = ask(first, 'first-asker')
+      await asked.pending
+      const approval = decide('first-asker', 'approved')
+      await held
+      const reused = ask(second, 'second-asker')
+      await reused.pending
+      release()
+      expect((await approval).status).to.equal(200)
+      while (!asked.replies.some((r) => r.state === 'COMPLETED')) {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+
+      const token = asked.replies.find((r) => r.state === 'COMPLETED')
+        ?.accessRequest?.token
+      expect((jwt.decode(token!) as { device: string }).device).to.equal(
+        'first-asker'
+      )
+      expect(reused.replies.some((r) => r.state === 'COMPLETED')).to.equal(
+        false
+      )
+    } finally {
+      release()
+      first.close()
+      second.close()
+    }
+  })
+
+  it('keeps a regeneration in force while a user with a password is added', async function () {
+    let added: Promise<Response> | undefined
+    const rotated = await regenerateAround(async () => {
+      const userQueued = adminWriteQueued()
+      added = fetch(`${url}/skServer/security/users/added-during-rotation`, {
+        method: 'POST',
+        headers: adminHeaders(),
+        body: JSON.stringify({ type: 'readonly', password: 'a password' })
+      })
+      await userQueued
+    })
+    expect((await added!).status).to.equal(200)
+
+    expect(await loginStatus(rotated)).to.equal('loggedIn')
+  })
+
+  it('drops a created device whose save failed', async function () {
+    const restore = failNextSave()
+    try {
+      const result = await fetch(`${url}/skServer/security/devices`, {
+        method: 'POST',
+        headers: adminHeaders(),
+        body: JSON.stringify({
+          displayName: 'Never saved',
+          permissions: 'readonly',
+          expiration: '1y'
+        })
+      })
+      expect(result.status).to.equal(500)
+    } finally {
+      restore()
+    }
+    // The admin list reads the file; the running server checks tokens
+    // against its own copy.
+    const running = (
+      server as unknown as {
+        app: {
+          securityStrategy: {
+            getConfiguration: () => {
+              devices?: Array<{ displayName?: string }>
+            }
+          }
+        }
+      }
+    ).app.securityStrategy.getConfiguration()
+    expect(
+      running.devices?.some((d) => d.displayName === 'Never saved')
+    ).to.equal(false)
   })
 })
 
