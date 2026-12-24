@@ -1225,17 +1225,26 @@ module.exports = function (
         return
       }
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
-        app.securityStrategy.setAccessRequestStatus(
-          config,
-          req.params.identifier,
-          req.params.status,
-          req.body,
-          getConfigSavingCallback(
-            'Request updated',
-            'Unable update request',
-            res
-          )
+        const setAccessRequestStatus =
+          app.securityStrategy.setAccessRequestStatus
+        queueDeviceRecordWrite(
+          res,
+          () =>
+            new Promise((done) => {
+              const config = getSecurityConfig(app)
+              setAccessRequestStatus(
+                config,
+                req.params.identifier,
+                req.params.status,
+                req.body,
+                getConfigSavingCallback(
+                  'Request updated',
+                  'Unable update request',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
