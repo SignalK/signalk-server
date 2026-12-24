@@ -58,6 +58,10 @@ on:
         description: 'Node version that runs build-command once; every desktop and integration job tests that build output (default: 24)'
         type: string
         default: '24'
+      fail-on-held-back-core-ranges:
+        description: 'Fail the job when a range on a shared core package (@signalk/server-api, @canboat/canboatjs, ...) excludes the newest release in its major line. A warning when false (default). The job still runs every other check before it fails.'
+        type: boolean
+        default: false
       artifact-name-suffix:
         description: 'Suffix for the artifact names (build output and test results), needed only when one caller run uses this workflow more than once'
         type: string
@@ -716,8 +720,13 @@ jobs:
         # node is fragile on Windows — Linux jobs only. Run the checked-out
         # TypeScript helper with tsx (no build/tsconfig needed); pin the tsx
         # version so CI doesn't pull whatever npm serves at runtime.
+        # A failure here must not hide what the later checks would find, so
+        # the job carries on and "Fail on core package ranges" ends it.
         if: runner.os == 'Linux'
+        continue-on-error: true
         shell: bash
+        env:
+          CORE_RANGE_HELD_BACK: ${{ inputs.fail-on-held-back-core-ranges && 'error' || 'warning' }}
         run: npx --yes tsx@4.23.1 "$GITHUB_WORKSPACE/.signalk-ci/.github/scripts/check-core-ranges.ts"
 
       - name: Install dependencies
@@ -1997,6 +2006,13 @@ jobs:
             echo "| Tests / coverage | $(icon "$TESTS") |"
             echo "| No stray files after build | $(icon "$STRAY_FILES") |"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on core package ranges
+        if: steps.core-ranges.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error::Shared core package range check failed, see its step above"
+          exit 1
 
       - name: Upload test artifacts
         if: always()

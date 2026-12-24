@@ -121,13 +121,24 @@ describe('plugin-ci core package range check', () => {
     expect(r.findings[0].message).to.include('matches no published version')
   })
 
-  it('errors when a range excludes the newest release in its major', () => {
+  it('warns by default when a range excludes the newest release in its major', () => {
     const r = checkCoreRanges(
       { dependencies: { '@signalk/server-api': '2.9' } },
       registry
     )
+    expect(r.errors).to.equal(0)
+    expect(levels(r)).to.deep.equal(['warning'])
+    expect(r.findings[0].message).to.include('excludes 2.30.0')
+  })
+
+  it('errors on a held-back range when asked to', () => {
+    const r = checkCoreRanges(
+      { dependencies: { '@signalk/server-api': '2.9' } },
+      registry,
+      { heldBack: 'error' }
+    )
     expect(r.errors).to.equal(1)
-    expect(levels(r)).to.include('error')
+    expect(levels(r)).to.deep.equal(['error'])
     expect(r.findings[0].message).to.include('excludes 2.30.0')
   })
 
@@ -174,7 +185,8 @@ describe('plugin-ci core package range check', () => {
     // plugin pinned to 2.x.
     const r = checkCoreRanges(
       { dependencies: { '@canboat/canboatjs': '2.5.0 - 2.9.0 || ^3.0.0' } },
-      registry
+      registry,
+      { heldBack: 'error' }
     )
     expect(r.errors).to.equal(1)
     expect(r.findings[0].message).to.include('excludes 2.12.3')
@@ -209,7 +221,8 @@ describe('plugin-ci core package range check', () => {
   it('checks peerDependencies as well as dependencies', () => {
     const r = checkCoreRanges(
       { peerDependencies: { '@signalk/server-api': '2.9' } },
-      registry
+      registry,
+      { heldBack: 'error' }
     )
     expect(r.errors).to.equal(1)
   })
@@ -281,6 +294,6 @@ describe('plugin-ci core package range check', () => {
       },
       registry
     )
-    expect(r.errors).to.equal(1)
+    expect(r.findings).to.have.length(1)
   })
 })

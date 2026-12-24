@@ -6,10 +6,12 @@
  * packages shared across the server ecosystem. npm resolves that copy to the
  * newest version that satisfies EVERY installed plugin's range, so one
  * plugin's tight range holds the shared copy back for all plugins on the
- * server. This check errors when a plugin's declared range excludes the
- * newest release in the major line the range itself targets. A newer major
- * is never an error — staying on the current major is a legitimate
- * compatibility choice — it only gets an advisory notice.
+ * server. This check flags a plugin's declared range that excludes the
+ * newest release in the major line the range itself targets: a warning by
+ * default, since the plugin itself still works, or an error when the caller
+ * opts in. A range that matches no published version is always an error, as
+ * npm install fails on it. A newer major is never more than an advisory
+ * notice — staying on the current major is a legitimate compatibility choice.
  *
  * The pure logic (checkCoreRanges) takes an injected registry accessor so it
  * can be unit-tested without a live npm/registry. The CLI wrapper at the
@@ -49,6 +51,12 @@ export type FindingLevel = 'error' | 'warning' | 'notice'
 export interface Finding {
   level: FindingLevel
   message: string
+}
+
+export type HeldBackLevel = 'error' | 'warning'
+
+export interface CheckOptions {
+  heldBack?: HeldBackLevel
 }
 
 export interface CheckResult {
@@ -93,7 +101,8 @@ function newest(versions: string[]): string {
 
 export function checkCoreRanges(
   pkg: PackageManifest,
-  registry: Registry
+  registry: Registry,
+  { heldBack = 'warning' }: CheckOptions = {}
 ): CheckResult {
   const declared = [
     ...Object.entries(pkg.dependencies ?? {}),
@@ -172,16 +181,16 @@ export function checkCoreRanges(
     // pinned to that major. Judge each targeted major independently; use the
     // highest only for the exact-pin warning and newer-major advisory.
     const targetMajors = [...new Set(matching.map(major))].sort((a, b) => a - b)
-    let heldBack = false
+    let isHeldBack = false
     for (const targetMajor of targetMajors) {
       const inMajor = releases.filter((v) => major(v) === targetMajor)
       if (inMajor.length === 0) continue
       const newestInMajor = newest(inMajor)
       if (!matching.includes(newestInMajor)) {
-        heldBack = true
-        errors++
+        isHeldBack = true
+        if (heldBack === 'error') errors++
         findings.push({
-          level: 'error',
+          level: heldBack,
           message:
             name +
             ' range "' +
@@ -202,7 +211,7 @@ export function checkCoreRanges(
         })
       }
     }
-    if (heldBack) continue
+    if (isHeldBack) continue
 
     // The exact-pin and newer-major advisories reference the newest stable
     // release in the highest targeted major. When that major has only
@@ -305,17 +314,26 @@ function escapeCommandData(message: string): string {
     .replace(/\n/g, '%0A')
 }
 
+function heldBackLevelFromEnv(): HeldBackLevel {
+  return process.env.CORE_RANGE_HELD_BACK === 'error' ? 'error' : 'warning'
+}
+
 function main(): void {
   const manifest = readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')
   const pkg = JSON.parse(manifest) as PackageManifest
-  const { findings, errors, skipped } = checkCoreRanges(pkg, npmRegistry())
+  const { findings, errors, skipped } = checkCoreRanges(pkg, npmRegistry(), {
+    heldBack: heldBackLevelFromEnv()
+  })
   for (const { level, message } of findings) {
     console.log('::' + level + '::' + escapeCommandData(message))
   }
   if (errors > 0) process.exit(1)
+  const warnings = findings.filter((f) => f.level === 'warning').length
   console.log(
-    skipped > 0
+    warnings > 0 || skipped > 0
       ? 'Shared core package range check completed with ' +
+          warnings +
+          ' warning(s) and ' +
           skipped +
           ' skipped lookup(s)'
       : 'Shared core package ranges OK'

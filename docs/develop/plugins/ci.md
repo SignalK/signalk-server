@@ -66,7 +66,7 @@ The desktop jobs (Linux, Linux arm64, macOS, Windows) run these checks, even if 
 
 **package.json** — `signalk-node-server-plugin` keyword, `main` or `exports` field, `engines.node` declaration
 
-**Shared core package ranges** (Linux desktop jobs only) — Errors when a `dependencies`/`peerDependencies` range on a core package shared across the server ecosystem (`@signalk/server-api`, `@signalk/streams`, `@canboat/canboatjs`, …) excludes the newest release in the major version line the range targets. All plugins on a server share one hoisted copy of these, resolved to the newest version that satisfies every installed plugin's range — a single tight range holds the shared copy back for every other plugin. Exact pins get a warning (they cause the same hold-back on the next release), and a newer major being available is an advisory notice, never an error — staying on the current major is a legitimate compatibility choice. Restricted to the Linux jobs because the registry answer is platform-independent.
+**Shared core package ranges** (Linux desktop jobs only) — Warns when a `dependencies`/`peerDependencies` range on a core package shared across the server ecosystem (`@signalk/server-api`, `@signalk/streams`, `@canboat/canboatjs`, …) excludes the newest release in the major version line the range targets. All plugins on a server share one hoisted copy of these, resolved to the newest version that satisfies every installed plugin's range — a single tight range holds the shared copy back for every other plugin. Set `fail-on-held-back-core-ranges: true` to make this an error. A range that matches no published version is always an error, since npm cannot install it. Either error fails the job only after its other checks and tests have run, so it does not hide their results. Exact pins get a warning (they cause the same hold-back on the next release), and a newer major being available is an advisory notice, never an error — staying on the current major is a legitimate compatibility choice. Restricted to the Linux jobs because the registry answer is platform-independent.
 
 **Entry point** — After build, verifies the plugin exports a constructor function
 
@@ -106,19 +106,20 @@ jobs:
       node-versions: '["24"]'
 ```
 
-| Input                        | Default                      | Description                                                                                                              |
-| ---------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `test-command`               | `npm test`                   | Command to run your test suite                                                                                           |
-| `build-command`              | `npm run build --if-present` | Build command                                                                                                            |
-| `format-check-command`       | _(empty)_                    | Blocking format check (e.g. `npm run prettier:check`, `npx biome check .`); skipped when empty                           |
-| `coverage-command`           | _(empty)_                    | Runs tests with coverage (e.g. `npm run coverage`); replaces the standard test run and writes output to the step summary |
-| `node-versions`              | see below                    | Node versions for the desktop and integration jobs                                                                       |
-| `platforms`                  | Linux x64 and arm64          | Desktop platforms to test on: any of `"linux"`, `"linux-arm64"`, `"macos"`, `"windows"`                                  |
-| `build-node-version`         | `24`                         | Node version that runs the build once, on Linux                                                                          |
-| `artifact-name-suffix`       | _(empty)_                    | Suffix for the artifact names; set it only when one workflow run calls plugin-ci more than once                          |
-| `enable-armv7`               | `false`                      | Deprecated and ignored — there is no armv7 platform                                                                      |
-| `enable-signalk-integration` | `false`                      | Start SignalK server for integration tests                                                                               |
-| `signalk-server-versions`    | `["latest"]`                 | JSON array of signalk-server versions; the integration job fans out over each                                            |
+| Input                           | Default                      | Description                                                                                                              |
+| ------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `test-command`                  | `npm test`                   | Command to run your test suite                                                                                           |
+| `build-command`                 | `npm run build --if-present` | Build command                                                                                                            |
+| `format-check-command`          | _(empty)_                    | Blocking format check (e.g. `npm run prettier:check`, `npx biome check .`); skipped when empty                           |
+| `coverage-command`              | _(empty)_                    | Runs tests with coverage (e.g. `npm run coverage`); replaces the standard test run and writes output to the step summary |
+| `node-versions`                 | see below                    | Node versions for the desktop and integration jobs                                                                       |
+| `platforms`                     | Linux x64 and arm64          | Desktop platforms to test on: any of `"linux"`, `"linux-arm64"`, `"macos"`, `"windows"`                                  |
+| `build-node-version`            | `24`                         | Node version that runs the build once, on Linux                                                                          |
+| `fail-on-held-back-core-ranges` | `false`                      | Fail the job, instead of warning, when a shared core package range excludes the newest release in its major              |
+| `artifact-name-suffix`          | _(empty)_                    | Suffix for the artifact names; set it only when one workflow run calls plugin-ci more than once                          |
+| `enable-armv7`                  | `false`                      | Deprecated and ignored — there is no armv7 platform                                                                      |
+| `enable-signalk-integration`    | `false`                      | Start SignalK server for integration tests                                                                               |
+| `signalk-server-versions`       | `["latest"]`                 | JSON array of signalk-server versions; the integration job fans out over each                                            |
 
 The `node-versions` default is every Node.js version Signal K Server supports; the [workflow input](https://github.com/SignalK/signalk-server/blob/master/.github/workflows/plugin-ci.yml) holds the current list, and its validation rejects versions the server does not support.
 
