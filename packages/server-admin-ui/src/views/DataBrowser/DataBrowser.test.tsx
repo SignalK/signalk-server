@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
+import { useStore } from '../../store'
 import DataBrowser from './DataBrowser'
 
 const sendMock = vi.fn()
@@ -15,6 +16,8 @@ vi.mock('../../hooks/useWebSocket', () => ({
 vi.mock('./VirtualizedDataTable', () => ({ default: () => null }))
 
 const BACKGROUND_DELAY_MS = 60_000
+const SUBSCRIBE_DEBOUNCE_MS = 350
+const SHOWN_PATH = 'navigation.speedOverGround'
 
 let hidden = false
 
@@ -33,6 +36,9 @@ const isUnsubscribeAll = (msg: { unsubscribe?: Array<{ path: string }> }) =>
 const isDiscovery = (msg: { subscribe?: unknown[] }) =>
   Array.isArray(msg.subscribe) && msg.subscribe.length === 0
 
+const isSubscribeToShownPath = (msg: { subscribe?: Array<{ path: string }> }) =>
+  msg.subscribe?.some(({ path }) => path === SHOWN_PATH) ?? false
+
 describe('DataBrowser in a background tab', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -43,6 +49,7 @@ describe('DataBrowser in a background tab', () => {
     })
     localStorage.clear()
     sendMock.mockClear()
+    useStore.getState().clearData()
     vi.stubGlobal(
       'fetch',
       vi.fn(() => Promise.resolve({ json: () => Promise.resolve({}) }))
@@ -56,6 +63,11 @@ describe('DataBrowser in a background tab', () => {
   })
 
   it('unsubscribes after the tab stays hidden and resubscribes on return', () => {
+    useStore.getState().updatePath('self', `${SHOWN_PATH}$n2k.1`, {
+      path: SHOWN_PATH,
+      $source: 'n2k.1',
+      value: 3.2
+    })
     render(<DataBrowser />)
     expect(sentMessages().some(isDiscovery)).toBe(true)
     sendMock.mockClear()
@@ -69,6 +81,10 @@ describe('DataBrowser in a background tab', () => {
 
     setHidden(false)
     expect(sentMessages().some(isDiscovery)).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(SUBSCRIBE_DEBOUNCE_MS)
+    })
+    expect(sentMessages().some(isSubscribeToShownPath)).toBe(true)
   })
 
   it('keeps streaming through a short tab switch', () => {
