@@ -1843,7 +1843,8 @@ function tokenSecurityFactory(
         principal = {
           identifier: device.clientId,
           permissions: device.permissions,
-          principalType: 'device'
+          principalType: 'device',
+          tokenVersion: device.tokenVersion ?? 0
         }
       }
     }

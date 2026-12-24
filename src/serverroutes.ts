@@ -755,24 +755,33 @@ module.exports = function (
     }
   )
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  function getConfigSavingCallback(success: any, failure: any, res: Response) {
+  function getConfigSavingCallback(
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    success: any,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    failure: any,
+    res: Response,
+    onSettled: () => void = () => {}
+  ) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     return (err: any, config: any) => {
       if (err) {
         console.log(err)
         res.status(500).type('text/plain').send(failure)
+        onSettled()
       } else if (config) {
         saveSecurityConfig(app, config, (theError) => {
           if (theError) {
             console.log(theError)
             res.status(500).send('Unable to save configuration change')
-            return
+          } else {
+            res.type('text/plain').send(success)
           }
-          res.type('text/plain').send(success)
+          onSettled()
         })
       } else {
         res.type('text/plain').send(success)
+        onSettled()
       }
     }
   }
@@ -817,6 +826,23 @@ module.exports = function (
     }
   )
 
+  // Every write of device records runs here, one at a time, and reads the
+  // security config inside its turn: each sees what the previous one saved,
+  // so none writes back an older token version.
+  let deviceRecordWrites = Promise.resolve()
+
+  function queueDeviceRecordWrite(
+    res: Response,
+    write: () => Promise<void>
+  ): void {
+    deviceRecordWrites = deviceRecordWrites.then(write).catch((err) => {
+      console.log(err)
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Unable to save configuration' })
+      }
+    })
+  }
+
   app.post(
     `${SERVERROUTESPREFIX}/security/devices`,
     (req: Request, res: Response) => {
@@ -838,34 +864,40 @@ module.exports = function (
           res.status(400).json({ error: 'Invalid dashboard value' })
           return
         }
-        const config = getSecurityConfig(app)
-        app.securityStrategy.createDevice(
-          config,
-          {
-            displayName,
-            permissions,
-            expiration,
-            dashboard: req.body.dashboard
-          },
-          (err, updatedConfig, result) => {
-            if (err) {
-              console.log(err)
-              res.status(500).json({ error: 'Unable to create device' })
-            } else if (updatedConfig) {
-              saveSecurityConfig(app, updatedConfig, (saveErr) => {
-                if (saveErr) {
-                  console.log(saveErr)
-                  res
-                    .status(500)
-                    .json({ error: 'Unable to save configuration' })
-                  return
+        queueDeviceRecordWrite(
+          res,
+          () =>
+            new Promise((done) => {
+              const config = getSecurityConfig(app)
+              app.securityStrategy.createDevice(
+                config,
+                {
+                  displayName,
+                  permissions,
+                  expiration,
+                  dashboard: req.body.dashboard
+                },
+                (err, updatedConfig, result) => {
+                  if (err || !updatedConfig) {
+                    console.log(err)
+                    res.status(500).json({ error: 'Unable to create device' })
+                    done()
+                    return
+                  }
+                  saveSecurityConfig(app, updatedConfig, (saveErr) => {
+                    if (saveErr) {
+                      console.log(saveErr)
+                      res
+                        .status(500)
+                        .json({ error: 'Unable to save configuration' })
+                    } else {
+                      res.json(result)
+                    }
+                    done()
+                  })
                 }
-                res.json(result)
-              })
-            } else {
-              res.status(500).json({ error: 'Unable to create device' })
-            }
-          }
+              )
+            })
         )
       }
     }
@@ -884,26 +916,27 @@ module.exports = function (
         }
         // The device reports its own hardware and software.
         const { deviceInfo: _deviceInfo, ...updates } = req.body
-        const config = getSecurityConfig(app)
-        app.securityStrategy.updateDevice(
-          config,
-          req.params.uuid,
-          updates,
-          getConfigSavingCallback(
-            'Device updated',
-            'Unable to update device',
-            res
-          )
+        queueDeviceRecordWrite(
+          res,
+          () =>
+            new Promise((done) => {
+              const config = getSecurityConfig(app)
+              app.securityStrategy.updateDevice(
+                config,
+                req.params.uuid,
+                updates,
+                getConfigSavingCallback(
+                  'Device updated',
+                  'Unable to update device',
+                  res,
+                  done
+                )
+              )
+            })
         )
       }
     }
   )
-
-  // Token regenerations and device reports run one at a time: each reads
-  // the security config the previous one saved, so a report never writes
-  // back an older token version, and a failed save restores the version its
-  // own request read.
-  let deviceRecordWrites = Promise.resolve()
 
   app.put(
     `${SERVERROUTESPREFIX}/device/info`,
@@ -924,20 +957,18 @@ module.exports = function (
         res.status(400).json({ error: INVALID_DEVICE_INFO_MESSAGE })
         return
       }
-      deviceRecordWrites = deviceRecordWrites
-        .then(() => saveReportedDeviceInfo(principal.identifier, reported, res))
-        .catch((err) => {
-          console.log(err)
-          res.status(500).json({ error: 'Unable to update device' })
-        })
+      queueDeviceRecordWrite(res, () =>
+        saveReportedDeviceInfo(principal, reported, res)
+      )
     }
   )
 
   function saveReportedDeviceInfo(
-    clientId: string,
+    principal: SkPrincipal,
     reported: DeviceInfo,
     res: Response
   ): Promise<void> {
+    const clientId = principal.identifier
     return new Promise((resolve) => {
       const config = getSecurityConfig(app)
       const device = config.devices?.find(
@@ -945,6 +976,13 @@ module.exports = function (
       )
       if (!device) {
         res.status(404).json({ error: 'Device not found' })
+        resolve()
+        return
+      }
+      // The token was rotated, or the device deleted and approved again,
+      // while the report waited its turn.
+      if ((device.tokenVersion ?? 0) !== principal.tokenVersion) {
+        res.status(401).json({ error: 'Device token is no longer valid' })
         resolve()
         return
       }
@@ -989,29 +1027,43 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/devices/:uuid`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        const config = getSecurityConfig(app)
         const clientId = req.params.uuid
-        app.securityStrategy.deleteDevice(
-          config,
-          clientId,
-          (err, updatedConfig) => {
-            if (err) {
-              console.log(err)
-              res.status(500).type('text/plain').send('Unable to delete device')
-            } else if (updatedConfig) {
-              saveSecurityConfig(app, updatedConfig, (saveErr) => {
-                if (saveErr) {
-                  console.log(saveErr)
-                  res.status(500).send('Unable to save configuration change')
-                  return
+        queueDeviceRecordWrite(
+          res,
+          () =>
+            new Promise((done) => {
+              const config = getSecurityConfig(app)
+              app.securityStrategy.deleteDevice(
+                config,
+                clientId,
+                (err, updatedConfig) => {
+                  if (err) {
+                    console.log(err)
+                    res
+                      .status(500)
+                      .type('text/plain')
+                      .send('Unable to delete device')
+                    done()
+                  } else if (updatedConfig) {
+                    saveSecurityConfig(app, updatedConfig, (saveErr) => {
+                      if (saveErr) {
+                        console.log(saveErr)
+                        res
+                          .status(500)
+                          .send('Unable to save configuration change')
+                      } else {
+                        app.deviceTracker?.onDeviceRemoved(clientId)
+                        res.type('text/plain').send('Device deleted')
+                      }
+                      done()
+                    })
+                  } else {
+                    res.type('text/plain').send('Device deleted')
+                    done()
+                  }
                 }
-                app.deviceTracker?.onDeviceRemoved(clientId)
-                res.type('text/plain').send('Device deleted')
-              })
-            } else {
-              res.type('text/plain').send('Device deleted')
-            }
-          }
+              )
+            })
         )
       }
     }
@@ -1061,12 +1113,9 @@ module.exports = function (
     `${SERVERROUTESPREFIX}/security/devices/:uuid/token`,
     (req: Request, res: Response) => {
       if (checkAllowConfigure(req, res)) {
-        deviceRecordWrites = deviceRecordWrites
-          .then(() => regenerateDeviceToken(req.params.uuid, res))
-          .catch((err) => {
-            console.log(err)
-            res.status(500).json({ error: 'Unable to generate token' })
-          })
+        queueDeviceRecordWrite(res, () =>
+          regenerateDeviceToken(req.params.uuid, res)
+        )
       }
     }
   )

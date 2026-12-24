@@ -234,6 +234,8 @@ export interface SkPrincipal {
   permissions: string
   // Absent for the anonymous readonly principal.
   principalType?: 'user' | 'device'
+  // The version of the device token it authenticated with.
+  tokenVersion?: number
 }
 
 /** Websocket connection carrying the auth state set by authorizeWS. */
