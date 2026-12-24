@@ -38,10 +38,11 @@ export interface OIDCAdminDependencies {
   allowConfigure: (req: Request) => boolean
   /** Get the current security configuration */
   getSecurityConfig: () => SecurityConfigForOIDC
-  /** Save the security configuration */
+  /** Save the security configuration; the callback gets the OIDC section saved */
   saveSecurityConfig: (
     config: SecurityConfigForOIDC,
-    callback: (err?: Error | null) => void
+    callback: (err?: Error | null, saved?: PartialOIDCConfig) => void,
+    req?: Request
   ) => void
   /** Update OIDC config in memory (clears cache so changes take effect immediately) */
   updateOIDCConfig?: (newOidcConfig: PartialOIDCConfig) => void
@@ -207,17 +208,19 @@ export function registerOIDCAdminRoutes(
       }
 
       // The GET endpoint redacts the client secret, so an empty field means
-      // "unchanged" rather than "cleared"
-      if (!newOidcConfig.clientSecret && config.oidc?.clientSecret) {
-        newOidcConfig.clientSecret = config.oidc.clientSecret
-      }
+      // "unchanged" rather than "cleared". It stays empty in the staged
+      // config: the save fills in the secret in force at its turn.
+      const validated =
+        !newOidcConfig.clientSecret && config.oidc?.clientSecret
+          ? { ...newOidcConfig, clientSecret: config.oidc.clientSecret }
+          : newOidcConfig
 
       // Environment variables take precedence at runtime, so validate what the
       // server will actually use. Only the submitted values are persisted,
       // keeping env-provided secrets out of security.json.
       const envConfig = parseEnvConfig()
       try {
-        validateOIDCConfig(mergeConfigs(newOidcConfig, envConfig))
+        validateOIDCConfig(mergeConfigs(validated, envConfig))
       } catch (err) {
         if (err instanceof OIDCError) {
           res.status(400).json({ error: err.message })
@@ -226,21 +229,31 @@ export function registerOIDCAdminRoutes(
         throw err
       }
 
-      // Update the config
-      config.oidc = newOidcConfig
+      // The running config changes only once the new settings are saved.
+      const staged = { ...config, oidc: newOidcConfig }
 
-      deps.saveSecurityConfig(config, (err) => {
-        if (err) {
-          console.log(err)
-          res.status(500).json({ error: 'Unable to save OIDC configuration' })
-          return
-        }
-        // Update in-memory config so changes take effect immediately
-        if (deps.updateOIDCConfig) {
-          deps.updateOIDCConfig(newOidcConfig)
-        }
-        res.json({ message: 'OIDC configuration saved' })
-      })
+      deps.saveSecurityConfig(
+        staged,
+        (err, saved) => {
+          if (err) {
+            const statusCode = (err as Error & { statusCode?: number })
+              .statusCode
+            if (statusCode === 401 || statusCode === 400) {
+              res.status(statusCode).json({ error: err.message })
+              return
+            }
+            console.log(err)
+            res.status(500).json({ error: 'Unable to save OIDC configuration' })
+            return
+          }
+          // Update in-memory config so changes take effect immediately
+          if (deps.updateOIDCConfig) {
+            deps.updateOIDCConfig(saved ?? newOidcConfig)
+          }
+          res.json({ message: 'OIDC configuration saved' })
+        },
+        req
+      )
     }
   )
 

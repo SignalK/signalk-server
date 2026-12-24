@@ -210,6 +210,10 @@ export async function findOrCreateOIDCUser(
         user.type = mappedPermission
         user.providerData = oidcMetadata
       } catch (err) {
+        // The account is not the one this identity signed in as any more.
+        if (err instanceof OIDCError && err.code === 'USER_IDENTITY_CHANGED') {
+          throw err
+        }
         console.error('Failed to update OIDC user:', err)
       }
     }

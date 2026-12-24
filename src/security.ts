@@ -26,7 +26,10 @@ import {
   statSync,
   writeFileSync
 } from 'fs'
-import { atomicWriteFile, atomicWriteOwnerOnlyFileSync } from './atomicWrite'
+import {
+  atomicWriteOwnerOnlyFile,
+  atomicWriteOwnerOnlyFileSync
+} from './atomicWrite'
 import _ from 'lodash'
 import path from 'path'
 import { generate } from 'selfsigned'
@@ -120,6 +123,9 @@ export interface Device {
   description: string
   requestedPermissions: string
   tokenExpiry?: number
+  // Bumped on every token regeneration; tokens carrying an older version
+  // are rejected, so regenerating revokes earlier tokens.
+  tokenVersion?: number
 }
 
 export interface DeviceDataUpdate {
@@ -162,11 +168,17 @@ export interface RequestStatusData {
 export interface SkPrincipal {
   identifier: string
   permissions: string
+  // Absent for the anonymous readonly principal.
+  principalType?: 'user' | 'device'
+  // The version of the device token it authenticated with.
+  tokenVersion?: number
 }
 
 /** Websocket connection carrying the auth state set by authorizeWS. */
 export interface WSConnection {
   lastTokenVerify?: number
+  // Seconds since the epoch, from the token's exp claim.
+  tokenExpiry?: number
   token?: string
   query?: { token?: string }
   headers?: Record<string, string | string[] | undefined>
@@ -183,6 +195,14 @@ export interface LoginResponse {
   timeToLive?: number | null
 }
 
+// The decision is applied, and the requester answered, only once the caller
+// has saved the configuration and passed the outcome to commit.
+export type AccessRequestStatusCallback = (
+  error: Error | null,
+  config?: SecurityConfig,
+  commit?: (saveError?: Error | null) => Promise<void>
+) => void
+
 export interface SecurityStrategy {
   isDummy: () => boolean
   allowReadOnly: () => boolean
@@ -198,7 +218,7 @@ export interface SecurityStrategy {
     identifier: string,
     status: string,
     body: RequestStatusData,
-    cb: ICallback<SecurityConfig>
+    cb: AccessRequestStatusCallback
   ) => void
   getAccessRequestsResponse: any
 
@@ -222,6 +242,16 @@ export interface SecurityStrategy {
     clientId: string,
     cb: ICallback<SecurityConfig>
   ) => void
+
+  /**
+   * Signs a token of the device's next version into theConfig. The running
+   * server keeps the current version until commit, called once theConfig
+   * is saved.
+   */
+  generateDeviceToken: (
+    theConfig: SecurityConfig,
+    clientId: string
+  ) => { token: string; commit: () => void } | null
 
   generateToken: (
     req: Request,
@@ -365,6 +395,54 @@ export function startSecurity(
   }
 }
 
+const securityConfigWrites = new WeakMap<object, Promise<void>>()
+
+// Every write of the security config runs here, one at a time per server,
+// and reads and changes the config inside its turn: each sees what the
+// previous one saved, so none writes back an older token version.
+export function queueSecurityConfigWrite(
+  app: object,
+  write: () => Promise<void>
+): Promise<void> {
+  const turn = (securityConfigWrites.get(app) ?? Promise.resolve()).then(write)
+  securityConfigWrites.set(
+    app,
+    turn.catch(() => {})
+  )
+  return turn
+}
+
+// A device token checked when the request arrived may have been rotated,
+// its device deleted or its permissions changed by a write queued ahead of
+// it.
+export function isPrincipalCurrent(
+  config: Pick<SecurityConfig, 'devices'>,
+  principal: SkPrincipal | undefined
+): boolean {
+  if (principal?.principalType !== 'device') {
+    return true
+  }
+  const device = config.devices?.find(
+    (d) => d.clientId === principal.identifier
+  )
+  return (
+    device !== undefined &&
+    (device.tokenVersion ?? 0) === principal.tokenVersion &&
+    device.permissions === principal.permissions
+  )
+}
+
+export const DEVICE_TOKENS_REVOKED = 'deviceTokensRevoked'
+
+// Sockets authenticated with the device's earlier tokens listen for this
+// and close, so a revoked token stops at once rather than at its next check.
+export function announceRevokedDeviceTokens(
+  app: { emit: (event: string, ...args: unknown[]) => boolean },
+  clientId: string
+): void {
+  app.emit(DEVICE_TOKENS_REVOKED, clientId)
+}
+
 export function getSecurityConfig(
   app: WithConfig & WithSecurityStrategy,
   forceRead = false
@@ -471,9 +549,8 @@ export function saveSecurityConfig(
       return
     }
     const configPath = pathForSecurityConfig(app)
-    atomicWriteFile(configPath, JSON.stringify(persisted, null, 2))
+    atomicWriteOwnerOnlyFile(configPath, JSON.stringify(persisted, null, 2))
       .then(() => {
-        chmodSync(configPath, '600')
         if (callback) {
           callback(null)
         }

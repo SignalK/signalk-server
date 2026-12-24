@@ -153,6 +153,7 @@ export type OIDCErrorCode =
   | 'PKCE_FAILED'
   | 'NOT_CONFIGURED'
   | 'USER_CREATION_DENIED'
+  | 'USER_IDENTITY_CHANGED'
 
 /**
  * OIDC Error class
