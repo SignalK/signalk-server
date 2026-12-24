@@ -12,6 +12,7 @@ import { faLink } from '@fortawesome/free-solid-svg-icons/faLink'
 import { faPlug } from '@fortawesome/free-solid-svg-icons/faPlug'
 import { faMicrochip } from '@fortawesome/free-solid-svg-icons/faMicrochip'
 import { useStore, useShallow } from '../../store'
+import type { BleGateway } from '../../store/slices/bleSlice'
 
 const MILLISECONDS_PER_SECOND = 1000
 
@@ -58,6 +59,14 @@ function rssiColor(rssi: number): string {
   return 'danger'
 }
 
+function gatewayName(gw: BleGateway): string {
+  return gw.hostname || gw.gatewayId
+}
+
+function gatewayProviderId(gw: BleGateway): string {
+  return gw.providerId ?? `ble:gateway:${gw.gatewayId}`
+}
+
 export default function BLEManager() {
   const { devices, consumers, gateways, bleSettings, wsConnected, advCount } =
     useStore(
@@ -87,6 +96,9 @@ export default function BLEManager() {
   }, [])
 
   const hasGateways = gateways.length > 0
+  const gatewayNames = new Map(
+    gateways.map((gw) => [gatewayProviderId(gw), gatewayName(gw)])
+  )
   const hasConsumers = consumers.length > 0
   const localManaged = bleSettings?.localBluetoothManaged ?? false
   const localBLESupported = bleSettings?.localBLESupported ?? true
@@ -187,7 +199,12 @@ export default function BLEManager() {
                 {gateways.map((gw) => (
                   <tr key={gw.gatewayId}>
                     <td>
-                      <strong>{gw.gatewayId}</strong>
+                      <strong>{gatewayName(gw)}</strong>
+                      {gatewayName(gw) !== gw.gatewayId && (
+                        <div className="small text-body-secondary">
+                          {gw.gatewayId}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <code>{gw.ipAddress || '-'}</code>
@@ -415,8 +432,9 @@ export default function BLEManager() {
                             key={s.providerId}
                             bg="secondary"
                             className="me-1"
+                            title={s.providerId}
                           >
-                            {s.providerId} ({s.rssi})
+                            {`${gatewayNames.get(s.providerId) ?? s.providerId} (${s.rssi})`}
                           </Badge>
                         ))}
                       </td>
