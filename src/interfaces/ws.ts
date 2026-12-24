@@ -855,14 +855,22 @@ function wsInterface(app: WsApp): WsApi {
     }
   }
 
+  // A socket that already holds the device's new token, such as the one
+  // that asked again and got its approval, stays open.
   function closeRevokedDevice(clientId: string): void {
+    const device = app.securityStrategy
+      .getConfiguration()
+      ?.devices?.find((d: { clientId: string }) => d.clientId === clientId)
+    const currentVersion =
+      device === undefined ? undefined : (device.tokenVersion ?? 0)
     for (const primus of primuses) {
       primus.forEach((primusSpark: unknown) => {
         const spark = primusSpark as Spark
         const principal = spark.request.skPrincipal
         if (
           principal?.principalType === 'device' &&
-          principal.identifier === clientId
+          principal.identifier === clientId &&
+          principal.tokenVersion !== currentVersion
         ) {
           spark.end(
             '{message: "Connection disconnected by security constraint"}',
