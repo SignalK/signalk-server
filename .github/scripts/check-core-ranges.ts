@@ -40,9 +40,10 @@ const CORE_PACKAGE_SET = new Set(CORE_PACKAGES)
 
 const EXACT_VERSION_RE =
   /^=?\s*v?\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/
-// npm: aliases, git, file, tarball URLs and GitHub shorthands: npm view cannot
-// judge these as ranges of the package itself.
-const NON_REGISTRY_SPEC_RE = /^[a-z][a-z0-9+.-]*:|\//i
+// npm: aliases, git, file, tarball URLs, GitHub shorthands and local tarballs
+// (npm takes a spec ending in .tgz, .tar.gz or .tar as a file): npm view
+// cannot judge these as ranges of the package itself.
+const NON_REGISTRY_SPEC_RE = /^[a-z][a-z0-9+.-]*:|\/|\.(tgz|tar\.gz|tar)$/i
 const SEMVER_PARTS = 3
 
 export interface PackageManifest {

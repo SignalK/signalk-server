@@ -374,4 +374,22 @@ describe('plugin-ci core package range check', () => {
       )
     ).to.equal('error')
   })
+
+  it('skips a bare local tarball filename without asking the registry', () => {
+    const neverAsked: Registry = {
+      latest: registry.latest,
+      releases: registry.releases,
+      matching() {
+        throw new NoMatchError('no match')
+      }
+    }
+    for (const spec of ['core.tgz', 'core.tar.gz', 'core.tar']) {
+      const r = checkCoreRanges(
+        { dependencies: { '@signalk/server-api': spec } },
+        neverAsked
+      )
+      expect(r.errors, spec).to.equal(0)
+      expect(r.skipped, spec).to.equal(1)
+    }
+  })
 })
