@@ -1256,23 +1256,55 @@ module.exports = function (
       if (checkAllowConfigure(req, res)) {
         const setAccessRequestStatus =
           app.securityStrategy.setAccessRequestStatus
+        const clientId = req.params.identifier
         queueDeviceRecordWrite(
           req,
           res,
           () =>
             new Promise((done) => {
               const config = getSecurityConfig(app)
+              const previous = config.devices?.find(
+                (d: Device) => d.clientId === clientId
+              )
               setAccessRequestStatus(
                 config,
-                req.params.identifier,
+                clientId,
                 req.params.status,
                 req.body,
-                getConfigSavingCallback(
-                  'Request updated',
-                  'Unable update request',
-                  res,
-                  done
-                )
+                (err, updatedConfig, commit) => {
+                  if (err || !updatedConfig || !commit) {
+                    console.log(err)
+                    res
+                      .status(500)
+                      .type('text/plain')
+                      .send('Unable update request')
+                    done()
+                    return
+                  }
+                  saveSecurityConfig(app, updatedConfig, (saveErr: Error) => {
+                    commit(saveErr)
+                      .then(() => {
+                        if (saveErr) {
+                          console.log(saveErr)
+                          res
+                            .status(500)
+                            .send('Unable to save configuration change')
+                          return
+                        }
+                        // The requester has its reply by now, also on a
+                        // socket of the device that asked again.
+                        if (previous) {
+                          app.deviceTracker?.onTokensRevoked(clientId)
+                        }
+                        res.type('text/plain').send('Request updated')
+                      })
+                      .catch((commitErr: Error) => {
+                        console.log(commitErr)
+                        res.status(500).send('Unable update request')
+                      })
+                      .finally(done)
+                  })
+                }
               )
             })
         )

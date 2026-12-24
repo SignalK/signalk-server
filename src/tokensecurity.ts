@@ -57,6 +57,7 @@ import {
   LoginStatusResponse,
   saveSecurityConfig,
   RequestStatusData,
+  AccessRequestStatusCallback,
   ACL,
   PluginRoutePermission,
   SecurityStrategy,
@@ -2005,7 +2006,7 @@ function tokenSecurityFactory(
     identifier: string,
     status: string,
     body: RequestStatusData,
-    cb: ICallback<SecurityConfig>
+    cb: AccessRequestStatusCallback
   ): void => {
     const request = findRequest(
       (r: AccessRequest) =>
@@ -2019,25 +2020,6 @@ function tokenSecurityFactory(
     const permissionPart = request.requestedPermissions
       ? request.permissions
       : 'any'
-
-    app.handleMessage(CONFIG_PLUGINID, {
-      context: ('vessels.' + app.selfId) as Context,
-      updates: [
-        {
-          values: [
-            {
-              path: `notifications.security.accessRequest.${permissionPart}.${identifier}` as Path,
-              value: {
-                state: 'normal',
-                method: [],
-                message: `The device "${request.accessDescription}" has been ${status}`,
-                timestamp: new Date().toISOString()
-              }
-            }
-          ]
-        }
-      ]
-    })
 
     let approved: boolean
     if (status === 'approved') {
@@ -2106,11 +2088,6 @@ function tokenSecurityFactory(
           deviceInfo: parseDeviceInfo(accessReq.device)
         })
         request.token = token
-        if (previous) {
-          ;(
-            app as unknown as { deviceTracker?: DeviceTrackerType }
-          ).deviceTracker?.onTokensRevoked(identifier)
-        }
       } else {
         theConfig.users.push({
           username: identifier,
@@ -2126,22 +2103,42 @@ function tokenSecurityFactory(
       return
     }
 
-    options = theConfig as TokenSecurityOptions
-
-    updateRequest(request.requestId, 'COMPLETED', {
-      statusCode: 200,
-      data: {
-        permission: approved ? 'APPROVED' : 'DENIED',
-        token: request.token
+    // Nothing of the decision takes effect, and the requester hears nothing,
+    // until the route has saved it: a failed save leaves the running server
+    // with the records that are on disk.
+    const commit = async (saveError?: Error | null): Promise<void> => {
+      if (saveError) {
+        return
       }
-    })
-      .then(() => {
-        cb(null, theConfig)
-        sendAccessRequestsUpdate()
+      options = theConfig as TokenSecurityOptions
+      app.handleMessage(CONFIG_PLUGINID, {
+        context: ('vessels.' + app.selfId) as Context,
+        updates: [
+          {
+            values: [
+              {
+                path: `notifications.security.accessRequest.${permissionPart}.${identifier}` as Path,
+                value: {
+                  state: 'normal',
+                  method: [],
+                  message: `The device "${request.accessDescription}" has been ${status}`,
+                  timestamp: new Date().toISOString()
+                }
+              }
+            ]
+          }
+        ]
       })
-      .catch((err: Error) => {
-        cb(err)
+      await updateRequest(request.requestId, 'COMPLETED', {
+        statusCode: 200,
+        data: {
+          permission: approved ? 'APPROVED' : 'DENIED',
+          token: request.token
+        }
       })
+      sendAccessRequestsUpdate()
+    }
+    cb(null, theConfig, commit)
   }
 
   function validateAccessRequest(request: {

@@ -257,6 +257,14 @@ export interface LoginResponse {
   timeToLive?: number | null
 }
 
+// The decision is applied, and the requester answered, only once the caller
+// has saved the configuration and passed the outcome to commit.
+export type AccessRequestStatusCallback = (
+  error: Error | null,
+  config?: SecurityConfig,
+  commit?: (saveError?: Error | null) => Promise<void>
+) => void
+
 export interface SecurityStrategy {
   isDummy: () => boolean
   allowReadOnly: () => boolean
@@ -272,7 +280,7 @@ export interface SecurityStrategy {
     identifier: string,
     status: string,
     body: RequestStatusData,
-    cb: ICallback<SecurityConfig>
+    cb: AccessRequestStatusCallback
   ) => void
   getAccessRequestsResponse: any
 
