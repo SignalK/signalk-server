@@ -1229,6 +1229,66 @@ describe('Device identity', function () {
     ).to.not.equal(true)
   })
 
+  it('answers a device that asks again on its socket before closing its old sockets', async function () {
+    const clientId = 'identity-ws-reapproved'
+    const approved = await requestAndApprove(clientId, {})
+    const openStream = (): Promise<WebSocket> =>
+      new Promise((resolve, reject) => {
+        const socket = new WebSocket(
+          `${url.replace('http', 'ws')}/signalk/v1/stream?subscribe=none`,
+          { headers: { Cookie: `JAUTHENTICATION=${approved}` } }
+        )
+        socket.once('message', () => resolve(socket))
+        socket.once('error', reject)
+      })
+    const asking = await openStream()
+    const other = await openStream()
+    try {
+      const otherClosed = new Promise<boolean>((resolve) => {
+        other.once('close', () => resolve(true))
+        setTimeout(() => resolve(false), SOCKET_CLOSE_WAIT_MS)
+      })
+      const replies: Array<{ state?: string; accessRequest?: unknown }> = []
+      const completed = new Promise<void>((resolve) => {
+        asking.on('message', (data) => {
+          const reply = JSON.parse(data.toString())
+          replies.push(reply)
+          if (reply.state === 'COMPLETED') {
+            resolve()
+          }
+        })
+        asking.once('close', () => resolve())
+      })
+      const pending = new Promise((resolve) => asking.once('message', resolve))
+      asking.send(
+        JSON.stringify({
+          requestId: 'again',
+          accessRequest: { clientId, description: 'asks again' }
+        })
+      )
+      await pending
+      const approveResult = await fetch(
+        `${url}/skServer/security/access/requests/${clientId}/approved`,
+        {
+          method: 'PUT',
+          headers: adminHeaders(),
+          body: JSON.stringify({ expiration: '1y', permissions: 'readonly' })
+        }
+      )
+      expect(approveResult.status).to.equal(200)
+      await completed
+
+      const reply = replies.find((r) => r.state === 'COMPLETED') as
+        { accessRequest?: { token?: string } } | undefined
+      expect(reply?.accessRequest?.token).to.be.a('string')
+      expect(await otherClosed).to.equal(true)
+      expect(asking.readyState).to.equal(WebSocket.OPEN)
+    } finally {
+      asking.close()
+      other.close()
+    }
+  })
+
   it('reports the User-Agent of a WebSocket connection', async function () {
     const token = await requestAndApprove('identity-ws', {})
 
@@ -1266,6 +1326,8 @@ describe('Device token regeneration with a file-backed security config', functio
   const REPORTING_DEVICE_ID = 'reporting-device'
   const DELETED_DEVICE_ID = 'deleted-device'
   const KEPT_DEVICE_ID = 'kept-device'
+  const ADMIN_DEVICE_ID = 'admin-device'
+  const REAPPROVED_DEVICE_ID = 'reapproved-device'
 
   let url: string
   let server: { stop: () => Promise<void> } | undefined
@@ -1304,13 +1366,22 @@ describe('Device token regeneration with a file-backed security config', functio
             description: 'reports its info during a regeneration',
             requestedPermissions: ''
           },
-          ...[DELETED_DEVICE_ID, KEPT_DEVICE_ID].map((clientId) => ({
-            clientId,
-            permissions: 'readonly',
+          {
+            clientId: ADMIN_DEVICE_ID,
+            permissions: 'admin',
             config: {},
-            description: 'deleted during the test',
+            description: 'approves while its token is rotated',
             requestedPermissions: ''
-          }))
+          },
+          ...[DELETED_DEVICE_ID, KEPT_DEVICE_ID, REAPPROVED_DEVICE_ID].map(
+            (clientId) => ({
+              clientId,
+              permissions: 'readonly',
+              config: {},
+              description: 'deleted during the test',
+              requestedPermissions: ''
+            })
+          )
         ],
         allowDeviceAccessRequests: true
       })
@@ -1328,10 +1399,10 @@ describe('Device token regeneration with a file-backed security config', functio
     }
   })
 
-  const regenerate = async (): Promise<string> => {
+  const regenerate = async (clientId = DEVICE_ID): Promise<string> => {
     const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
     const result = await fetch(
-      `${url}/skServer/security/devices/${DEVICE_ID}/token`,
+      `${url}/skServer/security/devices/${clientId}/token`,
       {
         method: 'POST',
         headers: { Cookie: `JAUTHENTICATION=${adminToken}` }
@@ -1386,7 +1457,10 @@ describe('Device token regeneration with a file-backed security config', functio
 
   // Runs a regeneration whose save waits until `during` has settled, then
   // returns the token it issued.
-  async function regenerateAround(during: () => Promise<void>) {
+  async function regenerateAround(
+    during: () => Promise<void>,
+    clientId = DEVICE_ID
+  ) {
     const rename = fs.promises.rename
     let release = () => {}
     const held = new Promise<void>((resolveHeld) => {
@@ -1402,7 +1476,7 @@ describe('Device token regeneration with a file-backed security config', functio
       }
     })
     try {
-      const rotated = regenerate()
+      const rotated = regenerate(clientId)
       await held
       await during()
       release()
@@ -1621,6 +1695,82 @@ describe('Device token regeneration with a file-backed security config', functio
     }
 
     expect(await loginStatus(keptToken)).to.equal('loggedIn')
+  })
+  const requestAccess = async (clientId: string): Promise<string> => {
+    const requested = await fetch(`${url}/signalk/v1/access/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId, description: 'asks for access' })
+    })
+    expect(requested.status).to.equal(202)
+    return (await requested.json()).href
+  }
+
+  it('refuses an approval by an admin device rotated while the approval waited', async function () {
+    const clientId = 'approved-by-rotated-admin'
+    const href = await requestAccess(clientId)
+    const adminDeviceToken = jwt.sign({ device: ADMIN_DEVICE_ID }, SECRET_KEY)
+    let rotatedAdmin: Promise<string> | undefined
+    let approval: Promise<Response> | undefined
+    await regenerateAround(async () => {
+      const rotationQueued = adminWriteQueued()
+      rotatedAdmin = regenerate(ADMIN_DEVICE_ID)
+      await rotationQueued
+      const approvalQueued = adminWriteQueued()
+      approval = fetch(
+        `${url}/skServer/security/access/requests/${clientId}/approved`,
+        {
+          method: 'PUT',
+          headers: {
+            Cookie: `JAUTHENTICATION=${adminDeviceToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ permissions: 'readonly', expiration: '1y' })
+        }
+      )
+      await approvalQueued
+    })
+    await rotatedAdmin
+
+    expect((await approval!).status).to.equal(401)
+    expect((await (await fetch(`${url}${href}`)).json()).state).to.equal(
+      'PENDING'
+    )
+  })
+
+  it('keeps the tokens of a device whose approval could not be saved', async function () {
+    const oldToken = jwt.sign({ device: REAPPROVED_DEVICE_ID }, SECRET_KEY)
+    const adminToken = jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)
+    const href = await requestAccess(REAPPROVED_DEVICE_ID)
+    const rename = fs.promises.rename
+    fs.promises.rename = async (from, to) => {
+      if (String(to).endsWith('security.json')) {
+        fs.promises.rename = rename
+        throw new Error('disk full')
+      }
+      return rename(from, to)
+    }
+    try {
+      const result = await fetch(
+        `${url}/skServer/security/access/requests/${REAPPROVED_DEVICE_ID}/approved`,
+        {
+          method: 'PUT',
+          headers: {
+            Cookie: `JAUTHENTICATION=${adminToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ permissions: 'readonly', expiration: '1y' })
+        }
+      )
+      expect(result.status).to.equal(500)
+    } finally {
+      fs.promises.rename = rename
+    }
+
+    expect(await loginStatus(oldToken)).to.equal('loggedIn')
+    expect((await (await fetch(`${url}${href}`)).json()).state).to.equal(
+      'PENDING'
+    )
   })
 })
 
