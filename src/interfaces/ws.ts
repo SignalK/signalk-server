@@ -718,6 +718,21 @@ function wsInterface(app: WsApp): WsApi {
               // message. Pattern mirrors tcp.ts:169/181.
               debug.enabled && debug('<' + JSON.stringify(parsedMsg))
 
+              // Writes are checked against the current token too, so a
+              // revoked token stops writing even on a socket that is sent
+              // nothing.
+              if (
+                canVerify &&
+                (parsedMsg.updates || parsedMsg.put || parsedMsg.delete)
+              ) {
+                try {
+                  app.securityStrategy.verifyWS(spark.request)
+                } catch (error) {
+                  handleVerifyWSError(spark, error as Error)
+                  return
+                }
+              }
+
               try {
                 if (parsedMsg.updates) {
                   processUpdates(app, pathSources, spark, parsedMsg)
