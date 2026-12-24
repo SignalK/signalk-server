@@ -1102,6 +1102,7 @@ module.exports = function (
           console.log(saveErr)
           res.status(500).json({ error: 'Unable to save configuration' })
         } else {
+          app.deviceTracker?.onTokensRevoked(clientId)
           res.json({ token })
         }
         resolve()

@@ -128,8 +128,20 @@ export class DeviceTracker extends EventEmitter {
   }
 
   onDeviceRemoved(clientId: string): void {
+    const state = this.devices.get(clientId)
     this.devices.delete(clientId)
     this.lastHttpActivity.delete(clientId)
+    this.onTokensRevoked(clientId)
+    if (state?.isConnected) {
+      this.emitChange({ clientId, connected: false })
+    }
+  }
+
+  // Sockets authenticated with the device's earlier tokens listen for this
+  // and close, so a revoked token stops at once rather than at its next
+  // check.
+  onTokensRevoked(clientId: string): void {
+    this.emit('tokensRevoked', clientId)
   }
 
   getState(clientId: string): DeviceRuntimeState | undefined {

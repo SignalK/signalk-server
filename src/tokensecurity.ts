@@ -2106,6 +2106,11 @@ function tokenSecurityFactory(
           deviceInfo: parseDeviceInfo(accessReq.device)
         })
         request.token = token
+        if (previous) {
+          ;(
+            app as unknown as { deviceTracker?: DeviceTrackerType }
+          ).deviceTracker?.onTokensRevoked(identifier)
+        }
       } else {
         theConfig.users.push({
           username: identifier,

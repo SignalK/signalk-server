@@ -828,11 +828,13 @@ function wsInterface(app: WsApp): WsApi {
 
         return primus
       })
+      app.deviceTracker?.on('tokensRevoked', closeRevokedDevice)
     },
 
     stop: function () {
       debug('Destroying primuses...')
       stopping = true
+      app.deviceTracker?.removeListener('tokensRevoked', closeRevokedDevice)
       clearTimeout(clientsEventTimer)
       primuses.forEach((primus) => {
         primus.forEach((primusSpark: unknown) => {
@@ -846,6 +848,24 @@ function wsInterface(app: WsApp): WsApi {
         primus.destroy({ close: false, timeout: 500, reconnect: false }, () => {
           /* noop */
         })
+      })
+    }
+  }
+
+  function closeRevokedDevice(clientId: string): void {
+    for (const primus of primuses) {
+      primus.forEach((primusSpark: unknown) => {
+        const spark = primusSpark as Spark
+        const principal = spark.request.skPrincipal
+        if (
+          principal?.principalType === 'device' &&
+          principal.identifier === clientId
+        ) {
+          spark.end(
+            '{message: "Connection disconnected by security constraint"}',
+            { reconnect: true }
+          )
+        }
       })
     }
   }
