@@ -22,6 +22,8 @@ const expect = chai.expect
 // Past the one-hour expiry of the test token and the socket's next check.
 const TOKEN_EXPIRED_MS = 2 * 60 * 60 * 1000
 const SOCKET_CLOSE_WAIT_MS = 2000
+// A 2 s token's exp is rounded to whole seconds.
+const SHORT_TOKEN_EXPIRED_MS = 3500
 
 interface TestServer {
   app: {
@@ -593,6 +595,36 @@ describe('Device Manager', function () {
         socket.close()
       }
       expect(await stored()).to.equal(1)
+    })
+
+    it('refuses a write on a socket whose token expired within the check interval', async function () {
+      const { socket } = await createDeviceSocket(
+        'Expires shortly after connecting',
+        '2s'
+      )
+      try {
+        await new Promise((resolve) =>
+          setTimeout(resolve, SHORT_TOKEN_EXPIRED_MS)
+        )
+        const closed = new Promise<boolean>((resolve) => {
+          socket.once('close', () => resolve(true))
+          setTimeout(() => resolve(false), SOCKET_CLOSE_WAIT_MS)
+        })
+        socket.send(
+          JSON.stringify({
+            context: 'vessels.self',
+            updates: [{ values: [{ path: 'test.shortLived', value: 1 }] }]
+          })
+        )
+        expect(await closed).to.equal(true)
+      } finally {
+        socket.close()
+      }
+      const stored = await fetch(
+        `${url}/signalk/v1/api/vessels/self/test/shortLived/value`,
+        { headers: adminHeaders() }
+      )
+      expect(stored.status).to.equal(404)
     })
 
     it('refuses the first write on a socket whose token has expired', async function () {
@@ -1936,6 +1968,36 @@ describe('Device token regeneration with a file-backed security config', functio
     expect((await added!).status).to.equal(200)
 
     expect(await loginStatus(rotated)).to.equal('loggedIn')
+  })
+
+  it('keeps an approval saved while the OIDC settings are saved', async function () {
+    const clientId = 'approved-during-oidc-save'
+    await requestAccess(clientId)
+    const { held, release } = holdNextSave()
+    let oidcSaved: Promise<Response> | undefined
+    try {
+      const approval = decide(clientId, 'approved')
+      await held
+      const oidcQueued = adminWriteQueued()
+      oidcSaved = fetch(`${url}/skServer/security/oidc`, {
+        method: 'PUT',
+        headers: adminHeaders(),
+        body: JSON.stringify({ enabled: false })
+      })
+      await oidcQueued
+      release()
+      expect((await approval).status).to.equal(200)
+      expect((await oidcSaved).status).to.equal(200)
+    } finally {
+      release()
+    }
+
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(configDir!, 'security.json'), 'utf8')
+    )
+    expect(
+      saved.devices.some((d: { clientId: string }) => d.clientId === clientId)
+    ).to.equal(true)
   })
 
   it('drops a created device whose save failed', async function () {
