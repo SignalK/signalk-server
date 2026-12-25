@@ -264,6 +264,47 @@ describe('path-level displaces unknown incumbent', () => {
     assert(accepted(r2), 'unknown n2k accepted after configured timeout')
   })
 
+  describe('unlisted source next to a ranked backup', () => {
+    const PATH = 'navigation.speedOverGround'
+    const START = 1000000
+    const sender = () => {
+      const toPreferred = getToPreferredDelta({
+        groups: [{ id: 'gps', sources: ['gps', 'plotter'] }],
+        fallbackMs: 15000
+      })
+      return (sourceRef: string, millis: number) =>
+        accepted(
+          toPreferred(
+            makeDelta(sourceRef, PATH, 1),
+            new Date(START + millis),
+            'self'
+          )
+        )
+    }
+
+    it('never gets in while the backup waits for its turn', () => {
+      const send = sender()
+
+      assert(send('gps', 0), 'preferred source wins')
+      const winners = new Set<string>()
+      for (let second = 1; second <= 30; second++) {
+        if (send('plotter', second * 1000 + 300)) winners.add('plotter')
+        if (send('ais', second * 1000 + 600)) winners.add('ais')
+      }
+      assert.deepStrictEqual([...winners], ['plotter'])
+    })
+
+    it('gets in once every ranked source was silent for the fallback time', () => {
+      const send = sender()
+
+      send('gps', 0)
+      assert(!send('plotter', 5000), 'backup is still waiting')
+      assert(!send('ais', 15500), 'backup was heard less than 15 s ago')
+      assert(send('ais', 20001), 'all ranked sources silent for over 15 s')
+      assert(send('plotter', 21000), 'a ranked source takes the path back')
+    })
+  })
+
   it('unknown source that briefly won does not self-renew forever', () => {
     // If the configured source goes silent just long enough for an
     // unknown source to squeeze in, the unknown source must not then
