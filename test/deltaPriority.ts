@@ -294,6 +294,15 @@ describe('path-level displaces unknown incumbent', () => {
       assert.deepStrictEqual([...winners], ['plotter'])
     })
 
+    it('stays out when a held-back reading arrives after a newer one', () => {
+      const send = sender()
+
+      send('gps', 0)
+      send('plotter', 9000)
+      send('plotter', 2000)
+      assert(!send('ais', 17500), 'backup was heard 8.5 s ago')
+    })
+
     it('gets in once every ranked source was silent for the fallback time', () => {
       const send = sender()
 

@@ -498,16 +498,18 @@ export const getToPreferredDelta = (
     const latestKnown = isKnownSource(pathPrecedences, latest.sourceRef)
     const incomingKnown = isKnownSource(pathPrecedences, sourceRef)
 
+    const rankedSeen = rankedLastSeen.get(path)
     if (incomingKnown) {
-      rankedLastSeen.set(path, millis)
-    } else {
-      const rankedSeen = rankedLastSeen.get(path)
-      if (
-        rankedSeen !== undefined &&
-        millis - rankedSeen <= unknownSourceTimeout
-      ) {
-        return false
+      // An input handler can release a delta late, under the time it
+      // arrived, so an older reading must not turn the clock back.
+      if (rankedSeen === undefined || millis > rankedSeen) {
+        rankedLastSeen.set(path, millis)
       }
+    } else if (
+      rankedSeen !== undefined &&
+      millis - rankedSeen <= unknownSourceTimeout
+    ) {
+      return false
     }
 
     // A configured source must always outrank an unconfigured one:
