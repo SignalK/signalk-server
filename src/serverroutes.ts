@@ -2520,34 +2520,44 @@ module.exports = function (
     }
 
     listSafeRestoreFiles(restoreFilePath!)
-      .then((files) => {
+      .then(async (files) => {
         const wanted = files.filter((name) => {
           return req.body[name]
         })
 
+        // npm installs what package.json lists, including archives that are
+        // among the restored files, so it must not start before the copies end
         let hasError = false
-        for (let i = 0; i < wanted.length; i++) {
-          const name = wanted[i]
-          sendRestoreStatus(
-            'Copying Files',
-            `Copying ${name}`,
-            i / wanted.length
+        await Promise.all(
+          wanted.map(
+            (name, i) =>
+              new Promise<void>((resolve) => {
+                sendRestoreStatus(
+                  'Copying Files',
+                  `Copying ${name}`,
+                  i / wanted.length
+                )
+                ncp(
+                  path.join(restoreFilePath!, name),
+                  path.join(app.config.configPath, name),
+                  { stopOnErr: true },
+                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  (err: any) => {
+                    if (err) {
+                      sendRestoreStatus('error', err.message, null)
+                      hasError = true
+                    } else if (name === SECRET_KEY_FILENAME) {
+                      fs.chmodSync(
+                        path.join(app.config.configPath, name),
+                        '600'
+                      )
+                    }
+                    resolve()
+                  }
+                )
+              })
           )
-          ncp(
-            path.join(restoreFilePath!, name),
-            path.join(app.config.configPath, name),
-            { stopOnErr: true },
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (err: any) => {
-              if (err) {
-                sendRestoreStatus('error', err.message, null)
-                hasError = true
-              } else if (name === SECRET_KEY_FILENAME) {
-                fs.chmodSync(path.join(app.config.configPath, name), '600')
-              }
-            }
-          )
-        }
+        )
         if (!hasError) {
           sendRestoreStatus('Installing Plugins', '', 1)
 
@@ -2561,8 +2571,17 @@ module.exports = function (
               //sendRestoreStatus('Error', `${output}`, 1)
               console.error(`stderr: ${output}`)
             },
-            () => {
-              sendRestoreStatus('Complete', 'Please restart', 1)
+            (code: number) => {
+              if (code === 0) {
+                sendRestoreStatus('Complete', 'Please restart', 1)
+              } else {
+                // Complete, so that the restored settings can be restarted into
+                sendRestoreStatus(
+                  'Complete',
+                  'Installing the plugins failed, see the server log. Please restart',
+                  1
+                )
+              }
             }
           )
         }

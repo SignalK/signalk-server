@@ -290,7 +290,7 @@ const BackupRestore: React.FC = () => {
               <div>
                 <Form.Group as={Row}>
                   <Col xs="12" md={fieldColWidthMd}>
-                    <Form.Text>Please Restart</Form.Text>
+                    <Form.Text>{restoreStatus.message}</Form.Text>
                   </Col>
                 </Form.Group>
                 <Form.Group as={Row}>
