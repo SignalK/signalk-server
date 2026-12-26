@@ -14,6 +14,7 @@ children:
   - sensor_targets.md
   - custom_renderers.md
   - publishing.md
+  - sideloading.md
   - ci.md
   - release.md
 ---
