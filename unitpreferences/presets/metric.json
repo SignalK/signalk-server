@@ -37,12 +37,12 @@
     "volume": {
       "baseUnit": "m3",
       "targetUnit": "liter",
-      "displayFormat": "0.0"
+      "displayFormat": "0"
     },
     "angle": {
       "baseUnit": "rad",
       "targetUnit": "degree",
-      "displayFormat": "0.0"
+      "displayFormat": "0"
     },
     "length": {
       "baseUnit": "m",
@@ -62,12 +62,12 @@
     "current": {
       "baseUnit": "A",
       "targetUnit": "A",
-      "displayFormat": "0.00"
+      "displayFormat": "0.0"
     },
     "power": {
       "baseUnit": "W",
       "targetUnit": "W",
-      "displayFormat": "0.00"
+      "displayFormat": "0"
     },
     "percentage": {
       "baseUnit": "ratio",
@@ -116,13 +116,13 @@
     },
     "energy": {
       "baseUnit": "J",
-      "targetUnit": "J",
-      "displayFormat": "0.0"
+      "targetUnit": "Wh",
+      "displayFormat": "0"
     },
     "mass": {
       "baseUnit": "kg",
       "targetUnit": "kg",
-      "displayFormat": "0.0"
+      "displayFormat": "0"
     },
     "area": {
       "baseUnit": "m2",
