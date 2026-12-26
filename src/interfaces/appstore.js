@@ -16,6 +16,7 @@
 
 import { createDebug } from '../debug'
 import fs from 'fs'
+import path from 'path'
 const debug = createDebug('signalk-server:interfaces:appstore')
 
 // Module-scope state for scheduleInstalledDetailRefresh. Lives here
@@ -54,6 +55,7 @@ const semver = require('semver')
 const { gt } = semver
 const {
   installModule,
+  installArchive,
   removeModule,
   stopBeforeRemove,
   getPluginDataSize
@@ -69,6 +71,12 @@ const {
   getModulePaths
 } = require('../modules')
 const { SERVERROUTESPREFIX } = require('../constants')
+const {
+  createSideloader,
+  SIDELOAD_DIR,
+  UPDATE_CHECK_INTERVAL_MS
+} = require('../sideload')
+const { registerSideloadRoutes } = require('../sideload/routes')
 const {
   getCategories,
   getAvailableCategories,
@@ -97,6 +105,16 @@ const {
   withPublishedVersions,
   yieldToEventLoop
 } = require('../appstore')
+
+// Undefined for a missing or damaged file: the package stays removable
+function readManifestIfReadable(file) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'))
+    return Array.isArray(manifest.keywords) ? manifest : undefined
+  } catch {
+    return undefined
+  }
+}
 
 const bundledAdminUIs = ['@signalk/server-admin-ui']
 
@@ -165,8 +183,153 @@ module.exports = function (app) {
     }
   }
 
+  const sideloader = createSideloader(app.config)
+  let updateCheckTimer
+
+  // Installed side-loads, plus those still waiting for a restart
+  function sideloadedPackages() {
+    const packages = new Map()
+    for (const [name, record] of sideloader.installed()) {
+      const manifest = readManifestIfReadable(
+        path.join(app.config.configPath, 'node_modules', name, 'package.json')
+      )
+      const newer =
+        record.latest && semver.gt(record.latest.version, record.version)
+      packages.set(name, {
+        record,
+        installed: true,
+        active: true,
+        manifest: manifest ?? { name, keywords: ['signalk-webapp'] },
+        offeredVersion: newer ? record.latest.version : record.version
+      })
+    }
+    const operations = [
+      ...Object.values(modulesInstalledSinceStartup),
+      ...moduleInstallQueue
+    ]
+    for (const { name, sideload, isRemove, code } of operations) {
+      if (sideload && !packages.has(name)) {
+        // Listed so the outcome shows, but no longer blocking npm
+        const over = code !== undefined && (code !== 0 || !!isRemove)
+        packages.set(name, {
+          ...sideload,
+          installed: false,
+          active: !over,
+          offeredVersion: sideload.record.version
+        })
+      }
+    }
+    return packages
+  }
+
+  function sideloadedNames() {
+    return new Set(
+      [...sideloadedPackages()]
+        .filter(([, sideload]) => sideload.active)
+        .map(([name]) => name)
+    )
+  }
+
+  function isSideloaded(name) {
+    return sideloadedNames().has(name)
+  }
+
+  function sideloadedEntry(name, { record, manifest, offeredVersion }) {
+    const { repo } = record.source
+    const author =
+      typeof manifest.author === 'string'
+        ? manifest.author
+        : manifest.author?.name
+    return {
+      package: {
+        name,
+        version: offeredVersion,
+        description: manifest.description,
+        keywords: manifest.keywords,
+        signalk: manifest.signalk,
+        publisher: { username: author ?? '' },
+        author: manifest.author,
+        links: {}
+      },
+      sideloaded: { type: record.source.type, repo },
+      // Keeps it out of what visitors without admin rights see
+      installedOnly: true
+    }
+  }
+
+  // Takes the place of an npm package of the same name
+  function withSideloaded([plugins, webapps]) {
+    const sideloaded = sideloadedPackages()
+    const others = (entry) => !sideloaded.get(entry.package.name)?.active
+    const result = [plugins.filter(others), webapps.filter(others)]
+    const listed = new Set(result.flat().map((entry) => entry.package.name))
+    for (const [name, sideload] of sideloaded) {
+      if (listed.has(name)) continue
+      const isPlugin = isPluginPackage(sideload.manifest.keywords)
+      result[isPlugin ? 0 : 1].push(sideloadedEntry(name, sideload))
+    }
+    return result
+  }
+
+  function isBusy(name) {
+    return (
+      moduleInstalling?.name === name ||
+      moduleInstallQueue.some((entry) => entry.name === name)
+    )
+  }
+
+  function queueSideload(staged) {
+    const { name, version } = staged.manifest
+    const sideload = { record: staged.record, manifest: staged.manifest }
+    console.log(
+      `Side-loading ${name} ${version} from ${staged.record.source.repo}`
+    )
+    if (moduleInstalling) {
+      installStateVersion++
+      moduleInstallQueue.push({ name, version, sideload })
+      sendAppStoreChangedEvent()
+    } else {
+      installSKModule(name, version, sideload)
+    }
+  }
+
+  async function checkSideloadUpdates() {
+    if (
+      app.securityStrategy.isDummy() ||
+      !app.config.settings.sideloadEnabled
+    ) {
+      return
+    }
+    if (await sideloader.checkForUpdates()) {
+      sendAppStoreChangedEvent()
+    }
+  }
+
+  function scheduledUpdateCheck() {
+    checkSideloadUpdates().catch((err) =>
+      console.error(`Side-load update check failed: ${err.message}`)
+    )
+  }
+
   return {
     start: function () {
+      for (const [name, { source }] of sideloader.installed()) {
+        console.log(`${name} is side-loaded from ${source.repo}`)
+      }
+      scheduledUpdateCheck()
+      updateCheckTimer = setInterval(
+        scheduledUpdateCheck,
+        UPDATE_CHECK_INTERVAL_MS
+      )
+      updateCheckTimer.unref()
+
+      registerSideloadRoutes(app, {
+        sideloader,
+        isBusy,
+        install: queueSideload,
+        checkForUpdates: checkSideloadUpdates
+      })
+
       app.post(
         [
           `${SERVERROUTESPREFIX}/appstore/install/:name/:version`,
@@ -188,8 +351,18 @@ module.exports = function (app) {
             return
           }
 
+          if (isSideloaded(name)) {
+            res.status(409)
+            res.json({ error: `${name} is side-loaded` })
+            return
+          }
+
           findPluginsAndWebapps()
-            .then(([plugins, webapps]) => {
+            .then((lists) => {
+              // What a side-load left in the lists is not on offer from npm
+              const [plugins, webapps] = lists.map((list) =>
+                list.filter((entry) => !entry.sideloaded)
+              )
               if (
                 !isTheServerModule(name, app.config) &&
                 !plugins.find(packageNameIs(name)) &&
@@ -229,7 +402,11 @@ module.exports = function (app) {
             name = req.params.org + '/' + name
           }
 
-          findPluginsAndWebapps()
+          // Side-loaded packages are removable without reaching npm
+          const listed = sideloadedPackages().has(name)
+            ? Promise.resolve([[{ package: { name } }], []])
+            : findPluginsAndWebapps()
+          listed
             .then(([plugins, webapps]) => {
               if (
                 !plugins.find(packageNameIs(name)) &&
@@ -318,6 +495,7 @@ module.exports = function (app) {
 
       app.get(`${SERVERROUTESPREFIX}/appstore/available/`, async (req, res) => {
         const installedNames = getInstalledPackageNames()
+        const sideloaded = sideloadedNames()
         // A refresh from here on retires the list this request builds.
         const listedIn = iconProbeGeneration
         const installsAt = installStateVersion
@@ -329,7 +507,7 @@ module.exports = function (app) {
           const [
             [plugins, webapps],
             serverVersion,
-            distTagsMap,
+            fetchedDistTags,
             regIndex,
             assets
           ] = await Promise.all([
@@ -337,16 +515,18 @@ module.exports = function (app) {
               console.error(`findPluginsAndWebapps failed: ${err.message}`)
               debug.enabled && debug(err.stack)
               storeAvailable = false
-              return [
-                getInstalledAsPackageEntries(NODE_PLUGIN_KEYWORD),
-                getInstalledAsPackageEntries('signalk-webapp')
-              ]
+              return installedModules()
             }),
             getLatestServerVersion(app.config.version).catch(() => '0.0.0'),
-            fetchDistTagsForPackages(installedNames).catch(() => ({})),
+            // The names of side-loaded packages stay here
+            fetchDistTagsForPackages(
+              installedNames.filter((name) => !sideloaded.has(name))
+            ).catch(() => ({})),
             registry.getIndex().catch(() => undefined),
             readAssetSnapshot()
           ])
+          // npm's tags say nothing about a side-loaded package
+          const distTagsMap = _.omit(fetchedDistTags, [...sideloaded])
           const published = [
             withPublishedVersions(plugins, distTagsMap),
             withPublishedVersions(webapps, distTagsMap)
@@ -360,8 +540,9 @@ module.exports = function (app) {
           )
           result.storeAvailable = storeAvailable
           if (!storeAvailable) {
-            result.available = []
-            result.updates = []
+            const local = (entry) => entry.sideloaded
+            result.available = result.available.filter(local)
+            result.updates = result.updates.filter(local)
           }
           res.json(seesInstalled(req) ? result : catalogOnly(result))
           // Serializing the list for the offline copy takes a while on a
@@ -408,7 +589,8 @@ module.exports = function (app) {
           const publicOnly = !seesInstalled(req)
           try {
             const detail =
-              publicOnly && (await isInstalledOnly(name))
+              publicOnly &&
+              (sideloadedPackages().has(name) || (await isInstalledOnly(name)))
                 ? null
                 : await loadPluginDetail(name)
             if (!detail) {
@@ -489,6 +671,7 @@ module.exports = function (app) {
         // the server to refresh.
         installedDetailRefreshLastRunAt = 0
         iconProbeLastRunAt = 0
+        scheduledUpdateCheck()
         res.json({ ok: true })
       })
 
@@ -508,6 +691,10 @@ module.exports = function (app) {
             res
               .status(400)
               .json({ error: 'version is required and must be valid semver' })
+            return
+          }
+          if (isSideloaded(name)) {
+            res.status(409).json({ error: `${name} is side-loaded` })
             return
           }
           try {
@@ -532,7 +719,7 @@ module.exports = function (app) {
                 : enrichEntry(match.package).requires) || []
             const toInstall = []
             for (const dep of required) {
-              if (!getPlugin(dep) && !getWebApp(dep)) {
+              if (!getPlugin(dep) && !getWebApp(dep) && !isSideloaded(dep)) {
                 toInstall.push(dep)
               }
             }
@@ -562,7 +749,7 @@ module.exports = function (app) {
         }
       )
     },
-    stop: () => undefined
+    stop: () => clearInterval(updateCheckTimer)
   }
 
   // lists: the [plugins, webapps] a background pass already found,
@@ -579,6 +766,8 @@ module.exports = function (app) {
     // An install or removal finishing during the build changes what it
     // read about the installed copy, and evicts the cached detail.
     const installsAt = installStateVersion
+    const sideload = sideloadedPackages().get(name)
+    if (sideload?.active) return sideloadedDetail(name, sideload)
     const [plugins, webapps] = lists ?? (await findPluginsAndWebapps())
     const match =
       plugins.find((p) => p.package.name === name) ||
@@ -868,6 +1057,44 @@ module.exports = function (app) {
       delete detail.installedScreenshotUrls
     }
     return detail
+  }
+
+  // npm may hold an unrelated package of the same name
+  async function sideloadedDetail(name, sideload) {
+    const entry = sideloadedEntry(name, sideload)
+    const pkg = entry.package
+    const manifest = sideload.manifest
+    const localAssets = await buildLocalAssetUrls(name, manifest)
+    const { detail } = await buildPluginDetail(
+      {
+        name,
+        version: pkg.version,
+        displayName: manifest.signalk?.displayName,
+        appIcon: localAssets?.appIcon,
+        screenshots: localAssets?.screenshots ?? [],
+        official: false,
+        deprecated: false,
+        description: pkg.description,
+        author: getAuthor(pkg),
+        categories: getCategories(pkg),
+        isPlugin: isPluginPackage(pkg.keywords),
+        isWasm: isWasmPackage(pkg.keywords),
+        isWebapp: pkg.keywords.includes('signalk-webapp'),
+        keywords: pkg.keywords,
+        notOnNpm: true,
+        npmReadme: await installedReadmeFor({
+          name,
+          version: sideload.record.version
+        }),
+        githubUrl: `https://github.com/${entry.sideloaded.repo}`
+      },
+      () => ({ installed: false })
+    )
+    return {
+      ...detail,
+      sideloaded: entry.sideloaded,
+      installedIconUrl: localAssets?.appIcon
+    }
   }
 
   function installedReadmeFor(pkg) {
@@ -1170,7 +1397,11 @@ module.exports = function (app) {
   // several generations of those arrays alive at once and re-issue probes
   // the previous pass has not yet cached. Guard with the same in-flight
   // flag plus cooldown pairing scheduleInstalledDetailRefresh uses.
-  function scheduleIconProbe([plugins, webapps], listedIn) {
+  function scheduleIconProbe(lists, listedIn) {
+    // The CDN only serves what npm publishes
+    const [plugins, webapps] = lists.map((list) =>
+      list.filter((entry) => !entry.sideloaded)
+    )
     // Lists found before a refresh carry offers it retired.
     if (listedIn !== iconProbeGeneration) return
     if (iconProbeInFlight) return
@@ -1230,7 +1461,7 @@ module.exports = function (app) {
       // Discovery reads the dist-tags the store list last fetched instead of
       // waiting for npm; the store list applies the ones it fetches itself.
       const distTags = cachedDistTags()
-      return [
+      return withSideloaded([
         withPublishedVersions(npmPlugins.concat(pluginsNotInSearch), distTags),
         withPublishedVersions(
           _.uniqBy(searchedWebapps.concat(webappsNotInSearch), (webapp) => {
@@ -1238,17 +1469,28 @@ module.exports = function (app) {
           }),
           distTags
         )
-      ]
+      ])
     })
+  }
+
+  // What can be listed without npm
+  function installedModules() {
+    return withSideloaded([
+      getInstalledAsPackageEntries(NODE_PLUGIN_KEYWORD),
+      getInstalledAsPackageEntries('signalk-webapp')
+    ])
   }
 
   // A WASM plugin npm lists as a webapp keeps that public entry; anything
   // else comes from the local install only.
   async function installedNotInSearch(keyword, searched, publicEntries) {
     const listed = new Set(searched.map((p) => p.package.name))
+    const sideloaded = sideloadedNames()
     const candidates = getInstalledAsPackageEntries(keyword).filter(
       (p) =>
-        !listed.has(p.package.name) && !bundledAdminUIs.includes(p.package.name)
+        !listed.has(p.package.name) &&
+        !bundledAdminUIs.includes(p.package.name) &&
+        !sideloaded.has(p.package.name)
     )
     const entries = await Promise.all(
       candidates.map(async (p) => {
@@ -1428,7 +1670,8 @@ module.exports = function (app) {
       distTagsMap,
       regLookup,
       assets,
-      installs
+      installs,
+      sideloaded: sideloadedPackages()
     }
     await getModulesInfo(plugins, listed.installed.plugin, all, listed)
     await getModulesInfo(webapps, listed.installed.webapp, all, listed)
@@ -1510,8 +1753,12 @@ module.exports = function (app) {
         return
       }
 
+      const sideload = plugin.sideloaded && listed.sideloaded.get(name)
       const installedLocally =
-        !!installed.plugin(name) || !!installed.webapp(name) || !!existing(name)
+        !!installed.plugin(name) ||
+        !!installed.webapp(name) ||
+        !!existing(name) ||
+        !!sideload?.installed
       // Prefer the latest-version signalk.* (populated on plugin.package by
       // the background npm-metadata hydrator). For installed plugins, fall
       // back to on-disk metadata when hydration hasn't run yet — this keeps
@@ -1548,6 +1795,7 @@ module.exports = function (app) {
         recent: isRecent(plugin.package.date),
         keywords: getKeywords(plugin.package),
         npmUrl: getNpmUrl(plugin),
+        sideloaded: plugin.sideloaded,
         isPlugin: isPluginPackage(plugin.package.keywords),
         isWasm: isWasmPackage(plugin.package.keywords),
         isWebapp: plugin.package.keywords.some((v) => v === 'signalk-webapp'),
@@ -1555,14 +1803,16 @@ module.exports = function (app) {
           (v) => v === 'signalk-embeddable-webapp'
         ),
         displayName: ext.displayName,
-        appIcon: appIconUrlFor(
-          name,
-          ext.appIcon,
-          plugin.package.version,
-          assets.icons
-        ),
+        appIcon: sideload
+          ? localIcons?.appIcon
+          : appIconUrlFor(
+              name,
+              ext.appIcon,
+              plugin.package.version,
+              assets.icons
+            ),
         installedIconUrl: localIcons?.appIcon,
-        screenshots: ext.screenshots,
+        screenshots: sideload ? localIcons?.screenshots : ext.screenshots,
         // Only advertise installedScreenshotUrls when the installed version
         // matches the displayed version — otherwise the local webapp mount
         // 404s on screenshots that only exist in the newer tarball.
@@ -1572,16 +1822,18 @@ module.exports = function (app) {
             installed.webapp(name)?.version) === version
             ? localIcons?.screenshots
             : undefined,
-        official: ext.official,
+        official: !sideload && ext.official,
         deprecated: ext.deprecated,
         deprecationMessage: ext.deprecationMessage,
-        githubUrl: ext.githubUrl,
+        githubUrl: sideload
+          ? `https://github.com/${plugin.sideloaded.repo}`
+          : ext.githubUrl,
         issuesUrl: ext.issuesUrl,
         requires: ext.requires,
         recommends: ext.recommends
       }
 
-      const regEntry = regLookup && regLookup.get(name)
+      const regEntry = !sideload && regLookup && regLookup.get(name)
       if (regEntry) {
         const { score, checks } = badgesToIndicators(
           regEntry.badges_stable,
@@ -1643,7 +1895,10 @@ module.exports = function (app) {
         }
       }
 
-      const installedModule = existing(name)
+      // A side-loaded package the server has not loaded is still installed
+      const installedModule =
+        existing(name) ??
+        (sideload?.installed ? { version: sideload.record.version } : undefined)
 
       if (installedModule) {
         pluginInfo.id = installedModule.id
@@ -1784,7 +2039,14 @@ module.exports = function (app) {
   function sendAppStoreChangedEvent() {
     const built = ++appStoreEventsBuilt
     const builtIn = iconProbeGeneration
+    let offline = false
     findPluginsAndWebapps()
+      .catch((err) => {
+        // Side-loading works offline, so its progress must still show
+        if (sideloadedPackages().size === 0) throw err
+        offline = true
+        return installedModules()
+      })
       .then(([plugins, webapps]) =>
         // Like the store list, report modules without a server update when
         // npm cannot say which server version is current.
@@ -1803,6 +2065,7 @@ module.exports = function (app) {
           return
         }
         appStoreEventSent = built
+        if (offline) result.storeAvailable = false
         app.emit('serverevent', {
           type: 'APP_STORE_CHANGED',
           from: 'signalk-server',
@@ -1814,7 +2077,7 @@ module.exports = function (app) {
       })
   }
 
-  function installSKModule(module, version) {
+  function installSKModule(module, version, sideload) {
     if (isTheServerModule(module, app.config)) {
       try {
         app.providers.forEach((providerHolder) => {
@@ -1830,16 +2093,24 @@ module.exports = function (app) {
         debug.enabled && debug(err)
       }
     }
-    updateSKModule(module, version, false)
+    updateSKModule(module, version, false, undefined, false, sideload)
   }
 
   function removeSKModule(module, deleteData) {
     const plugin = getPlugin(module)
     const pluginId = plugin ? plugin.id : undefined
-    updateSKModule(module, null, true, pluginId, deleteData)
+    const sideload = sideloadedPackages().get(module)
+    updateSKModule(module, null, true, pluginId, deleteData, sideload)
   }
 
-  function updateSKModule(module, version, isRemove, pluginId, deleteData) {
+  function updateSKModule(
+    module,
+    version,
+    isRemove,
+    pluginId,
+    deleteData,
+    sideload
+  ) {
     // The cached detail carries installed-only fields (local icon and
     // screenshot URLs) that an install or removal invalidates without
     // changing the npm version loadPluginDetail matches on.
@@ -1849,7 +2120,11 @@ module.exports = function (app) {
       name: module,
       output: [],
       version: version,
-      isRemove: isRemove
+      isRemove: isRemove,
+      sideload: sideload && {
+        record: sideload.record,
+        manifest: sideload.manifest
+      }
     }
     modulesInstalledSinceStartup[module] = moduleInstalling
 
@@ -1875,7 +2150,17 @@ module.exports = function (app) {
       // the change event does, so a client refetching on it gets new detail.
       const evicted = cache.invalidatePluginDetail(module)
       debug.enabled && debug('close: ' + module)
+      if (
+        code === 0 &&
+        sideload &&
+        !isRemove &&
+        !sideloader.isInstalledFrom(module, sideload.record.file)
+      ) {
+        onErr(`npm did not install ${module} from the side-loaded archive`)
+        code = -1
+      }
       modulesInstalledSinceStartup[module].code = code
+      if (sideload) finishSideload(module, sideload.record, isRemove, code)
       moduleInstalling = undefined
       installStateVersion++
       debug.enabled && debug(`child process exited with code ${code}`)
@@ -1889,7 +2174,7 @@ module.exports = function (app) {
         if (next.isRemove) {
           removeSKModule(next.name, next.deleteData)
         } else {
-          installSKModule(next.name, next.version)
+          installSKModule(next.name, next.version, next.sideload)
         }
       }
 
@@ -1909,8 +2194,40 @@ module.exports = function (app) {
           deleteData
         )
       )
+    } else if (sideload) {
+      // On record before npm runs: the server may stop before npm reports
+      try {
+        sideloader.begin(module, sideload.record)
+      } catch (err) {
+        onErr(`Unable to record the side-load: ${err.message}`)
+        onClose(-1)
+        return
+      }
+      installArchive(
+        app.config,
+        `${SIDELOAD_DIR}/${sideload.record.file}`,
+        onData,
+        onErr,
+        onClose
+      )
     } else {
       installModule(app.config, module, version, onData, onErr, onClose)
+    }
+  }
+
+  function finishSideload(name, record, isRemove, code) {
+    try {
+      if (isRemove) {
+        // The dependency is dropped even when npm remove fails
+        if (!sideloader.dependencies()[name]) sideloader.remove(name)
+      } else if (code === 0) {
+        sideloader.commit(name, record)
+      } else {
+        sideloader.discard(name, record.file)
+      }
+    } catch (err) {
+      // The queue must go on whatever happens to the record
+      console.error(`Unable to record side-load of ${name}: ${err.message}`)
     }
   }
 }

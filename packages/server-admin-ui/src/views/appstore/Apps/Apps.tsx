@@ -31,6 +31,9 @@ import AppsList, { AppsViewMode } from '../AppsList'
 import WarningBox from './WarningBox'
 import DeprecatedToggle from '../components/DeprecatedToggle'
 
+import { installApp } from '../installApp'
+import SideloadModal from '../components/SideloadModal'
+
 import '../appStore.scss'
 
 type SortMode = 'recent' | 'name' | 'score'
@@ -179,6 +182,8 @@ const Apps: React.FC = () => {
     writeString(SHOW_DEPRECATED_KEY, String(next))
   }, [])
 
+  const [showSideload, setShowSideload] = useState(false)
+
   const deferredSearch = useDeferredValue(search)
   const isSearchStale = search !== deferredSearch
 
@@ -282,13 +287,7 @@ const Apps: React.FC = () => {
     if (confirm(`Are you sure you want to install all updates?`)) {
       for (const app of rowData) {
         if (app.newVersion && app.installed && !app.updateDisabled) {
-          fetch(
-            `${window.serverRoutesPrefix}/appstore/install/${app.name}/${app.version}`,
-            {
-              method: 'POST',
-              credentials: 'include'
-            }
-          )
+          installApp(app)
         }
       }
       setSelectedView('Installing')
@@ -383,6 +382,17 @@ const Apps: React.FC = () => {
           </div>
 
           <div className="action__container">
+            {!readOnly && (
+              <Button
+                variant="light"
+                size="sm"
+                className="text-nowrap"
+                onClick={() => setShowSideload(true)}
+              >
+                Side-load
+              </Button>
+            )}
+
             {!readOnly && view === 'Updates' && appStore.updates.length > 0 ? (
               <Button
                 variant="success"
@@ -480,6 +490,14 @@ const Apps: React.FC = () => {
           </section>
         </Card.Body>
       </Card>
+      <SideloadModal
+        show={showSideload}
+        onClose={() => setShowSideload(false)}
+        onInstalling={() => {
+          setShowSideload(false)
+          setSelectedView('Installing')
+        }}
+      />
     </div>
   )
 }

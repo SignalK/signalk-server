@@ -72,6 +72,8 @@ export interface PackageSummary {
   isWebapp?: boolean
   keywords?: string[]
   npmReadme?: string
+  /** Keeps npm's CDN from being asked for a readme or changelog */
+  notOnNpm?: boolean
   githubUrl?: string
   lastReleaseDate?: string
   requires?: string[]
@@ -118,7 +120,7 @@ export async function buildPluginDetail(
   let readmeText = ''
   if (summary.npmReadme && summary.npmReadme.trim().length > 0) {
     readmeText = summary.npmReadme
-  } else {
+  } else if (!summary.notOnNpm) {
     const fetched = await fetchText(readmeUrlFor(summary.name, summary.version))
     if (fetched.kind === 'ok') readmeText = fetched.text
     if (fetched.kind === 'error') cacheable = false
@@ -141,7 +143,7 @@ export async function buildPluginDetail(
     }
   }
 
-  if (!changelog) {
+  if (!changelog && !summary.notOnNpm) {
     const fetched = await fetchText(
       changelogUrlFor(summary.name, summary.version)
     )

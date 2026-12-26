@@ -450,7 +450,7 @@ export function restoreModules(
 // An npm package name: an optional scope and URL-safe lowercase characters.
 // Anything else (a path, URL or git spec) would make npm install from
 // outside the registry.
-const PACKAGE_NAME_PATTERN =
+export const PACKAGE_NAME_PATTERN =
   /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/
 
 export function runNpm(
@@ -472,14 +472,7 @@ export function runNpm(
     onClose(-1)
     return
   }
-  let npm
-
-  const opts: { cwd?: string; shell?: boolean } = {}
   let packageString
-
-  if (process.platform === 'win32') {
-    opts['shell'] = true
-  }
 
   if (name) {
     packageString = version ? `${name}@${version}` : name
@@ -505,26 +498,64 @@ export function runNpm(
     npmArgs.push('--', packageString)
   }
 
-  if (isTheServerModule(name, config)) {
-    if (process.platform === 'win32') {
-      npm = spawn('npm.cmd', npmArgs, opts)
-    } else {
-      npm = spawn('sudo', ['npm', ...npmArgs], opts)
-    }
+  if (!isTheServerModule(name, config)) {
+    spawnNpm(npmArgs, config.configPath, onData, onErr, onClose)
+  } else if (process.platform === 'win32') {
+    spawnNpm(npmArgs, undefined, onData, onErr, onClose)
   } else {
-    opts.cwd = config.configPath
-
-    if (process.platform === 'win32') {
-      npm = spawn('npm.cmd', npmArgs, opts)
-    } else {
-      npm = spawn('npm', npmArgs, opts)
-    }
+    spawnProcess('sudo', ['npm', ...npmArgs], {}, onData, onErr, onClose)
   }
+}
 
-  npm.stdout.on('data', onData)
-  npm.stderr.on('data', onErr)
-  npm.on('close', onClose)
-  npm.on('error', (err: Error) => {
+/** The path is relative so that the Windows shell needs no quoting */
+export function installArchive(
+  config: Config,
+  relativePath: string,
+  onData: (output: any) => any,
+  onErr: (err: Error) => any,
+  onClose: (code: number) => any
+) {
+  debug(`install archive: ${relativePath}`)
+  spawnNpm(
+    ['--save', '--ignore-scripts', 'install', '--', `./${relativePath}`],
+    config.configPath,
+    onData,
+    onErr,
+    onClose
+  )
+}
+
+function spawnNpm(
+  args: string[],
+  cwd: string | undefined,
+  onData: (output: any) => any,
+  onErr: (err: Error) => any,
+  onClose: (code: number) => any
+) {
+  const isWindows = process.platform === 'win32'
+  spawnProcess(
+    isWindows ? 'npm.cmd' : 'npm',
+    args,
+    { cwd, shell: isWindows },
+    onData,
+    onErr,
+    onClose
+  )
+}
+
+function spawnProcess(
+  command: string,
+  args: string[],
+  options: { cwd?: string; shell?: boolean },
+  onData: (output: any) => any,
+  onErr: (err: Error) => any,
+  onClose: (code: number) => any
+) {
+  const child = spawn(command, args, options)
+  child.stdout.on('data', onData)
+  child.stderr.on('data', onErr)
+  child.on('close', onClose)
+  child.on('error', (err: Error) => {
     onErr(err)
     onClose(-1)
   })
@@ -852,6 +883,8 @@ module.exports = {
   restoreModules,
   importOrRequire,
   runNpm,
+  PACKAGE_NAME_PATTERN,
+  installArchive,
   getPluginDataSize,
   resetModuleCaches
 }

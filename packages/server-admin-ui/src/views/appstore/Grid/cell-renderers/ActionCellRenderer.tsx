@@ -15,6 +15,7 @@ import { faTriangleExclamation } from '@fortawesome/free-solid-svg-icons/faTrian
 import { urlToWebapp } from '../../../Webapps/Webapp'
 import InstallLogModal from '../../components/InstallLogModal'
 import semver from 'semver'
+import { installApp } from '../../installApp'
 
 interface PluginDataSize {
   totalBytes: number
@@ -69,23 +70,11 @@ export default function ActionCellRenderer({
   const [showLogModal, setShowLogModal] = useState(false)
 
   const handleInstallClick = () => {
-    fetch(
-      `${window.serverRoutesPrefix}/appstore/install/${app.name}/${app.version}`,
-      {
-        method: 'POST',
-        credentials: 'include'
-      }
-    )
+    installApp(app)
   }
 
   const handleInstallVersionClick = (version: string) => {
-    fetch(
-      `${window.serverRoutesPrefix}/appstore/install/${app.name}/${version}`,
-      {
-        method: 'POST',
-        credentials: 'include'
-      }
-    )
+    installApp(app, version)
     setShowVersionsModal(false)
   }
 
@@ -309,10 +298,15 @@ export default function ActionCellRenderer({
                 <FontAwesomeIcon className="me-2" icon={faGear} /> Configure
               </NavLink>
             )}
-            <Dropdown.Item onClick={handleVersionsClick} className="text-start">
-              <FontAwesomeIcon className="me-2" icon={faCloudArrowDown} />
-              Versions
-            </Dropdown.Item>
+            {!app.sideloaded && (
+              <Dropdown.Item
+                onClick={handleVersionsClick}
+                className="text-start"
+              >
+                <FontAwesomeIcon className="me-2" icon={faCloudArrowDown} />
+                Versions
+              </Dropdown.Item>
+            )}
 
             {app.installed && (
               <Dropdown.Item

@@ -9,6 +9,7 @@ import PluginIcon from './PluginIcon'
 import RecencyBadge from './RecencyBadge'
 import UpdateAvailableBadge from './UpdateAvailableBadge'
 import WasmBadge from './WasmBadge'
+import SideloadBadge from './SideloadBadge'
 
 interface PluginRowProps {
   app: AppInfo
@@ -83,6 +84,10 @@ const PluginRow: React.FC<PluginRowProps> = ({
           className="plugin-row__badge"
         />
         <WasmBadge isWasm={app.isWasm} className="plugin-row__badge" />
+        <SideloadBadge
+          sideloaded={app.sideloaded}
+          className="plugin-row__badge"
+        />
         {app.official && (
           <Badge bg="primary" className="plugin-row__badge">
             OFFICIAL
