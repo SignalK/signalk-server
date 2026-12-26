@@ -15,8 +15,8 @@ Signal K Server allows you to define your preferred units for different categori
 You can configure your unit preferences in the Signal K Server Admin UI.
 
 1.  Open the **Server Admin** interface.
-2.  Navigate to **Server > Configuration > Settings**.
-3.  Scroll down to the **Unit Preferences** section.
+2.  Navigate to **Data → Preferences**.
+3.  Under **Unit Preferences**, choose a preset in **Display Units**.
 
 ### Available Settings
 
