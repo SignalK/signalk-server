@@ -12,6 +12,7 @@ import { IncomingMessage } from 'http'
 import { Duplex } from 'stream'
 import { Server as HttpServer } from 'http'
 import { Server as HttpsServer } from 'https'
+import { WithConfig } from '../../app'
 import { WithSecurityStrategy } from '../../security'
 import { binaryStreamManager, StreamPrincipal } from './binary-stream-manager'
 
@@ -27,7 +28,8 @@ interface WithServer {
 /**
  * Application interface for binary stream initialization
  */
-interface StreamApplication extends WithServer, WithSecurityStrategy {}
+interface StreamApplication
+  extends WithServer, WithSecurityStrategy, WithConfig {}
 
 /**
  * Extended request with SignalK principal attached by security middleware.
@@ -140,7 +142,10 @@ export function initializeBinaryStreams(app: StreamApplication): void {
 
         // Create WebSocket connection
         debug('Creating WebSocket server for stream: %s', streamId)
-        const wss = new WebSocket.Server({ noServer: true })
+        const wss = new WebSocket.Server({
+          noServer: true,
+          perMessageDeflate: app.config.settings.wsCompression
+        })
         wss.handleUpgrade(request, socket, head, (ws) => {
           debug('WebSocket connected to stream: %s', streamId)
 
