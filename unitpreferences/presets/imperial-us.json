@@ -17,7 +17,7 @@
     "temperature": {
       "baseUnit": "K",
       "targetUnit": "F",
-      "displayFormat": "0.0"
+      "displayFormat": "0"
     },
     "pressure": {
       "baseUnit": "Pa",
@@ -42,7 +42,7 @@
     "angle": {
       "baseUnit": "rad",
       "targetUnit": "degree",
-      "displayFormat": "0.0"
+      "displayFormat": "0"
     },
     "length": {
       "baseUnit": "m",
@@ -62,12 +62,12 @@
     "current": {
       "baseUnit": "A",
       "targetUnit": "A",
-      "displayFormat": "0.00"
+      "displayFormat": "0.0"
     },
     "power": {
       "baseUnit": "W",
       "targetUnit": "W",
-      "displayFormat": "0.00"
+      "displayFormat": "0"
     },
     "percentage": {
       "baseUnit": "ratio",
@@ -116,13 +116,13 @@
     },
     "energy": {
       "baseUnit": "J",
-      "targetUnit": "btu",
-      "displayFormat": "0.00"
+      "targetUnit": "Wh",
+      "displayFormat": "0"
     },
     "mass": {
       "baseUnit": "kg",
       "targetUnit": "pound",
-      "displayFormat": "0.0"
+      "displayFormat": "0"
     },
     "area": {
       "baseUnit": "m2",
