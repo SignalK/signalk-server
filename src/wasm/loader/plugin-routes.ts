@@ -705,6 +705,7 @@ export function setupWasmPluginRoutes(
           `Current plugin state - enabled: ${plugin.enabled}, enableDebug: ${plugin.enableDebug}, configuration: ${JSON.stringify(plugin.configuration)}`
         )
 
+      const { enabled: wasEnabled, enableDebug: hadDebug } = plugin
       if (typeof newConfig.enableDebug === 'boolean') {
         plugin.enableDebug = newConfig.enableDebug
       }
@@ -721,13 +722,20 @@ export function setupWasmPluginRoutes(
 
       // Saved before any load, start or restart, so a disable reaches the
       // disk at once, even while an earlier save is still starting the plugin
-      await updateWasmPluginConfig(
-        app,
-        plugin.id,
-        newConfig.configuration,
-        configPath,
-        { restart: false }
-      )
+      try {
+        await updateWasmPluginConfig(
+          app,
+          plugin.id,
+          newConfig.configuration,
+          configPath,
+          { restart: false }
+        )
+      } catch (saveError) {
+        // Not stored, so not applied either
+        plugin.enabled = wasEnabled
+        plugin.enableDebug = hadDebug
+        throw saveError
+      }
 
       if (plugin.enabled) {
         await queueLoad(plugin.id, async () => {

@@ -34,9 +34,6 @@ export async function updateWasmPluginConfig(
       `updateWasmPluginConfig: New configuration: ${JSON.stringify(configuration)}`
     )
 
-  plugin.configuration = configuration
-  debug(`updateWasmPluginConfig: Updated in-memory configuration`)
-
   // Save to disk
   const storagePaths = getPluginStoragePaths(
     configPath,
@@ -56,6 +53,8 @@ export async function updateWasmPluginConfig(
     )
   writePluginConfig(storagePaths.configFile, config)
   debug(`updateWasmPluginConfig: Config written to disk`)
+  // Only once it is stored, so a failed save leaves the running settings
+  plugin.configuration = configuration
 
   // Restart plugin if running AND still enabled
   // Don't restart if the plugin is being disabled
