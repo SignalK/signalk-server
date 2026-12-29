@@ -71,6 +71,16 @@ const StatePill: React.FC<StatePillProps> = ({ app, onFailedClick }) => {
         </span>
       )
     }
+    if (app.isRemove) {
+      return (
+        <span
+          className="plugin-card__state-pill plugin-card__state-pill--available"
+          title="Restart the server to unload this version"
+        >
+          Removed (pending restart)
+        </span>
+      )
+    }
   }
   if (app.installedVersion && app.newVersion) {
     return (
