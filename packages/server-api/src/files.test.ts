@@ -1,11 +1,13 @@
 import { expect } from 'chai'
 import fs from 'fs'
+import fsPromises from 'fs/promises'
 import os from 'os'
 import path from 'path'
 import {
   atomicDeleteFile,
   atomicWriteFile,
   atomicWriteFileSync,
+  atomicWriteOwnerOnlyFile,
   atomicWriteOwnerOnlyFileSync,
   isTemporaryFile
 } from './files'
@@ -91,6 +93,45 @@ describe('atomicWriteFile', () => {
 
     expect(fs.statSync(file).mode & 0o777).to.equal(0o600)
     expect(fs.readFileSync(file, 'utf8')).to.equal('new')
+  })
+
+  it('stages new contents owner-only until they have the stored permissions', async function () {
+    if (process.platform === 'win32') {
+      this.skip()
+    }
+    const file = path.join(dir, 'shared.json')
+    fs.writeFileSync(file, 'old')
+    fs.chmodSync(file, 0o644)
+    const stagedModes: number[] = []
+    const chmod = fsPromises.chmod
+    fsPromises.chmod = (async (target: fs.PathLike, mode: fs.Mode) => {
+      stagedModes.push(fs.statSync(target).mode & 0o777)
+      return chmod(target, mode)
+    }) as typeof fsPromises.chmod
+    try {
+      await atomicWriteFile(file, 'new')
+    } finally {
+      fsPromises.chmod = chmod
+    }
+
+    expect(stagedModes).to.deep.equal([0o600])
+    expect(fs.statSync(file).mode & 0o777).to.equal(0o644)
+  })
+
+  it('makes a file owner-only, however readable it was', async function () {
+    if (process.platform === 'win32') {
+      this.skip()
+    }
+    const file = path.join(dir, 'security.json')
+    fs.writeFileSync(file, 'old')
+    fs.chmodSync(file, 0o644)
+
+    await atomicWriteOwnerOnlyFile(file, 'secret')
+    await atomicWriteOwnerOnlyFile(path.join(dir, 'new.json'), 'secret')
+
+    expect(fs.statSync(file).mode & 0o777).to.equal(0o600)
+    expect(fs.statSync(path.join(dir, 'new.json')).mode & 0o777).to.equal(0o600)
+    expect(fs.readFileSync(file, 'utf8')).to.equal('secret')
   })
 
   it('rejects a failing write, leaves nothing behind and recovers', async () => {
@@ -210,5 +251,8 @@ describe('isTemporaryFile', () => {
     expect(isTemporaryFile('config.json')).to.equal(false)
     expect(isTemporaryFile('.tmp')).to.equal(false)
     expect(isTemporaryFile('notes.tmp')).to.equal(false)
+    // A resource id of that shape, but not of the length these files have
+    expect(isTemporaryFile('.a.tmp')).to.equal(false)
+    expect(isTemporaryFile('.0123456789abc.tmp')).to.equal(false)
   })
 })
