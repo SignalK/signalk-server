@@ -20,6 +20,7 @@ import { parseEnvConfig, validateOIDCConfig, mergeConfigs } from './config'
 import { getDiscoveryDocument } from './discovery'
 
 const SERVERROUTESPREFIX = '/skServer'
+const SECRET_CHECKED_AT_SAVE = 'checked-at-save'
 
 /**
  * Security configuration structure (subset needed for OIDC admin).
@@ -218,9 +219,18 @@ export function registerOIDCAdminRoutes(
       // Environment variables take precedence at runtime, so validate what the
       // server will actually use. Only the submitted values are persisted,
       // keeping env-provided secrets out of security.json.
+      // A blank secret keeps the one in force when the save runs, which a
+      // save queued earlier may still set, so the save judges its absence.
       const envConfig = parseEnvConfig()
       try {
-        validateOIDCConfig(mergeConfigs(validated, envConfig))
+        validateOIDCConfig(
+          mergeConfigs(
+            validated.clientSecret
+              ? validated
+              : { ...validated, clientSecret: SECRET_CHECKED_AT_SAVE },
+            envConfig
+          )
+        )
       } catch (err) {
         if (err instanceof OIDCError) {
           res.status(400).json({ error: err.message })
