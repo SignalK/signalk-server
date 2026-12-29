@@ -8,6 +8,23 @@ const debug = createDebug('signalk-server:api:ble')
 export const FAILOVER_AFTER_MS = 60_000
 // How often to look for a provider again while none can take the device
 export const FAILOVER_RETRY_MS = 15_000
+// How long a provider that failed to open the device is passed over while
+// another one can take it
+export const FAILED_PROVIDER_PAUSE_MS = 60_000
+
+const NO_PROVIDERS: ReadonlySet<string> = new Set()
+
+/** A provider failed to open the session */
+export class GATTOpenError extends Error {
+  constructor(
+    readonly providerId: string,
+    readonly reason: unknown
+  ) {
+    super(
+      `BLE provider ${providerId} could not open the session: ${reason instanceof Error ? reason.message : String(reason)}`
+    )
+  }
+}
 
 /**
  * A provider's GATT session. Providers may attach `_fireDisconnect` so the
@@ -27,19 +44,20 @@ export interface GATTFailoverOptions {
   mac: string
   /** Whether to move the device to another provider (descriptor `failover.enabled`) */
   failover: boolean
-  /** Whether a provider other than `excluding` could take the device now */
-  hasProvider: (excluding: string | undefined) => boolean
+  /** Whether a provider not in `excluding` could take the device now */
+  hasProvider: (excluding: ReadonlySet<string>) => boolean
   /**
    * Whether the session's own provider could take the device again once
    * the session has given back its slot
    */
   canReopenOn: (providerId: string) => boolean
   /**
-   * Open a session on the best provider other than `excluding`, or resolve
-   * undefined when none can take the device
+   * Open a session on the best provider not in `excluding`, or resolve
+   * undefined when none can take the device. A provider that fails rejects
+   * with a GATTOpenError.
    */
   open: (
-    excluding: string | undefined,
+    excluding: ReadonlySet<string>,
     callback: (charUuid: string, data: Buffer) => void
   ) => Promise<OpenedGATTSession | undefined>
   /** Notifications are passed on only while this holds */
@@ -75,6 +93,8 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
   // The move in progress, which close() waits for so that a session it is
   // opening is closed before the device counts as released
   private moveTask: Promise<void> | undefined
+  // When each provider last failed to open the session
+  private readonly failedAt = new Map<string, number>()
   private readonly connectCallbacks: (() => void)[] = []
   private readonly disconnectCallbacks: (() => void)[] = []
 
@@ -89,7 +109,12 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
    * @returns false when no provider can take the device
    */
   async start(): Promise<boolean> {
-    const opened = await this.openSession(undefined)
+    let opened
+    try {
+      opened = await this.openSession(NO_PROVIDERS)
+    } catch (e) {
+      throw e instanceof GATTOpenError ? e.reason : e
+    }
     if (!opened) return false
     this.adopt(opened.id, opened.result)
     return true
@@ -173,7 +198,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
   }
 
   private async openSession(
-    excluding: string | undefined
+    excluding: ReadonlySet<string>
   ): Promise<{ id: number; result: OpenedGATTSession } | undefined> {
     const id = this.nextSessionId++
     this.openingSessionId = id
@@ -245,10 +270,19 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     if (this.closed || this.moving) return
     if (this.session?.connected) return
     const retryMs = this.options.retryMs ?? FAILOVER_RETRY_MS
-    // Another provider is preferred. Without one, a session that stays down
-    // is opened again on its own provider: a gateway does not reconnect a
-    // session it reported disconnected
-    let excluding = this.session ? this.currentProviderId : lostProviderId
+    // Another provider is preferred, one that has not just failed to open
+    // the session first. Without one, a session that stays down is opened
+    // again on its own provider: a gateway does not reconnect a session it
+    // reported disconnected
+    const left = this.session ? this.currentProviderId : lostProviderId
+    const others = new Set(left ? [left] : [])
+    let excluding: ReadonlySet<string> = new Set([
+      ...others,
+      ...this.recentlyFailed()
+    ])
+    if (!this.options.hasProvider(excluding)) {
+      excluding = others
+    }
     if (!this.options.hasProvider(excluding)) {
       if (
         !this.session ||
@@ -258,7 +292,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
         this.scheduleFailover(retryMs)
         return
       }
-      excluding = undefined
+      excluding = NO_PROVIDERS
     }
     this.moving = true
     try {
@@ -283,10 +317,14 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
       }
       debug.enabled &&
         debug(
-          `GATT failover: ${this.options.mac} from ${excluding ?? 'lost provider'} to ${opened.result.providerId}`
+          `GATT failover: ${this.options.mac} from ${left ?? 'lost provider'} to ${opened.result.providerId}`
         )
+      this.failedAt.delete(opened.result.providerId)
       this.adopt(opened.id, opened.result)
     } catch (e) {
+      if (e instanceof GATTOpenError) {
+        this.failedAt.set(e.providerId, Date.now())
+      }
       debug.enabled &&
         debug(
           `GATT failover for ${this.options.mac} failed: ${e instanceof Error ? e.message : String(e)}`
@@ -295,6 +333,14 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     } finally {
       this.moving = false
     }
+  }
+
+  private recentlyFailed(): string[] {
+    const since = Date.now() - FAILED_PROVIDER_PAUSE_MS
+    for (const [providerId, at] of this.failedAt) {
+      if (at < since) this.failedAt.delete(providerId)
+    }
+    return [...this.failedAt.keys()]
   }
 
   private fire(callbacks: (() => void)[]) {

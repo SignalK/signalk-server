@@ -18,7 +18,7 @@ import { LocalBLEProvider } from './localProvider'
 import { createBluetoothSafe } from './safeBluetooth'
 import { RemoteGatewayProvider } from './remoteProvider'
 import { bleVendorName } from './bleCompanyIds'
-import { GATTFailoverSubscription } from './gattFailover'
+import { GATTFailoverSubscription, GATTOpenError } from './gattFailover'
 
 import {
   BLEProvider,
@@ -583,10 +583,12 @@ export class BLEApi implements IBLEApi {
           )
           if (!providerId) return undefined
           const provider = this.bleProviders.get(providerId)!
-          const session = await provider.methods.subscribeGATT(
-            descriptor,
-            onData
-          )
+          let session: GATTSubscriptionHandle
+          try {
+            session = await provider.methods.subscribeGATT(descriptor, onData)
+          } catch (e) {
+            throw new GATTOpenError(providerId, e)
+          }
           // Its subscriptions were moved on while this one was opening
           if (this.bleProviders.get(providerId) !== provider) {
             await session.close().catch(() => undefined)
@@ -812,7 +814,7 @@ export class BLEApi implements IBLEApi {
   private selectGATTProvider(
     mac: string,
     operation: GATTOperation,
-    excluding?: string
+    excluding: ReadonlySet<string> = new Set()
   ): string | undefined {
     const device = this.deviceTable.get(mac)
     if (!device) return undefined
@@ -826,7 +828,7 @@ export class BLEApi implements IBLEApi {
         const provider = this.bleProviders.get(s.providerId)
         return (
           provider &&
-          s.providerId !== excluding &&
+          !excluding.has(s.providerId) &&
           provider.methods.supportsGATT() &&
           provider.methods.availableGATTSlots() > 0 &&
           (operation === 'subscribe' ||
