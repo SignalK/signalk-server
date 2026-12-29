@@ -57,6 +57,7 @@ import { handleAdminUICORSOrigin } from './cors'
 import { createDebug, listKnownDebugs } from './debug'
 import { PluginManager } from './interfaces/plugins'
 import { getAuthor, Package, restoreModules } from './modules'
+import { queueNpmJob } from './npm-work'
 import { getHttpPort, getSslPort } from './ports'
 import { queryRequest } from './requestResponse'
 import {
@@ -2519,58 +2520,77 @@ module.exports = function (
       res.status(202).send()
     }
 
-    listSafeRestoreFiles(restoreFilePath!)
-      .then((files) => {
-        const wanted = files.filter((name) => {
-          return req.body[name]
-        })
+    // npm in the config directory runs one job at a time, so a restore
+    // neither overlaps an App Store install nor the server dependencies one
+    const restore = () =>
+      listSafeRestoreFiles(restoreFilePath!)
+        .then(
+          (files) =>
+            new Promise<void>((resolve) => {
+              const wanted = files.filter((name) => {
+                return req.body[name]
+              })
 
-        let hasError = false
-        for (let i = 0; i < wanted.length; i++) {
-          const name = wanted[i]
-          sendRestoreStatus(
-            'Copying Files',
-            `Copying ${name}`,
-            i / wanted.length
-          )
-          ncp(
-            path.join(restoreFilePath!, name),
-            path.join(app.config.configPath, name),
-            { stopOnErr: true },
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (err: any) => {
-              if (err) {
-                sendRestoreStatus('error', err.message, null)
-                hasError = true
-              } else if (name === SECRET_KEY_FILENAME) {
-                fs.chmodSync(path.join(app.config.configPath, name), '600')
+              let hasError = false
+              for (let i = 0; i < wanted.length; i++) {
+                const name = wanted[i]
+                sendRestoreStatus(
+                  'Copying Files',
+                  `Copying ${name}`,
+                  i / wanted.length
+                )
+                ncp(
+                  path.join(restoreFilePath!, name),
+                  path.join(app.config.configPath, name),
+                  { stopOnErr: true },
+                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  (err: any) => {
+                    if (err) {
+                      sendRestoreStatus('error', err.message, null)
+                      hasError = true
+                    } else if (name === SECRET_KEY_FILENAME) {
+                      fs.chmodSync(
+                        path.join(app.config.configPath, name),
+                        '600'
+                      )
+                    }
+                  }
+                )
               }
-            }
-          )
-        }
-        if (!hasError) {
-          sendRestoreStatus('Installing Plugins', '', 1)
+              if (hasError) {
+                resolve()
+                return
+              }
+              sendRestoreStatus('Installing Plugins', '', 1)
 
-          restoreModules(
-            app.config,
-            (output) => {
-              sendRestoreStatus('Installing Plugins', `${output}`, 1)
-              console.log(`stdout: ${output}`)
-            },
-            (output) => {
-              //sendRestoreStatus('Error', `${output}`, 1)
-              console.error(`stderr: ${output}`)
-            },
-            () => {
-              sendRestoreStatus('Complete', 'Please restart', 1)
-            }
-          )
-        }
-      })
-      .catch((err) => {
-        console.error(err)
-        sendRestoreStatus('error', err.message, null)
-      })
+              restoreModules(
+                app.config,
+                (output) => {
+                  sendRestoreStatus('Installing Plugins', `${output}`, 1)
+                  console.log(`stdout: ${output}`)
+                },
+                (output) => {
+                  //sendRestoreStatus('Error', `${output}`, 1)
+                  console.error(`stderr: ${output}`)
+                },
+                () => {
+                  sendRestoreStatus('Complete', 'Please restart', 1)
+                  resolve()
+                }
+              )
+            })
+        )
+        .catch((err) => {
+          console.error(err)
+          sendRestoreStatus('error', err.message, null)
+        })
+    if (queueNpmJob(app.config.configPath, restore).queued) {
+      sendRestoreStatus(
+        'Waiting',
+        'Waiting for the App Store to finish installing',
+        0
+      )
+    }
   })
 
   app.post(
