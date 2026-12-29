@@ -34,8 +34,8 @@ const WAIT_DEADLINE_MS = 1000
 const tick = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const waitFor = async (done: () => boolean) => {
-  const deadline = Date.now() + WAIT_DEADLINE_MS
-  while (!done() && Date.now() < deadline) await tick(WAIT_POLL_MS)
+  const deadline = performance.now() + WAIT_DEADLINE_MS
+  while (!done() && performance.now() < deadline) await tick(WAIT_POLL_MS)
 }
 
 const fakeSession = (connected = true, closeDone?: Promise<void>) => {
@@ -464,6 +464,32 @@ describe('GATTFailoverSubscription', () => {
     await waitFor(() => subscription.connected)
 
     expect(subscription.providerId).to.equal('far')
+    await subscription.close()
+  })
+
+  it('tries every refusing provider before any of them again, however far apart the tries are', async () => {
+    const { subscription, attempts, setAvailable, setRejecting } =
+      makeSubscription()
+    await subscription.start()
+    const refusing = ['far1', 'far2', 'far3', 'far4']
+    setAvailable([...refusing, 'farthest'])
+    setRejecting(refusing)
+    // Each try a minute after the one before, as with a slow retry
+    const now = Date.now
+    let clock = now()
+    Date.now = () => {
+      clock += 61_000
+      return clock
+    }
+    try {
+      subscription.providerLost(true)
+      await waitFor(() => subscription.providerId === 'farthest')
+    } finally {
+      Date.now = now
+    }
+
+    expect(attempts.slice(1)).to.deep.equal([...refusing, 'farthest'])
+    expect(subscription.connected).to.equal(true)
     await subscription.close()
   })
 
