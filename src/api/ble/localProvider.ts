@@ -101,8 +101,9 @@ interface LocalGATTSession {
   removeDisconnectListener?: () => void
   // The connect step of the lifecycle while it runs
   connecting?: Promise<unknown>
-  // A reconnect attempt while it runs, the cleanup after a failure included
-  reconnecting?: Promise<void>
+  // Reconnect attempts that have not settled, the cleanup after a failure
+  // included; an attempt may start while an earlier one still cleans up
+  reconnects: Set<Promise<void>>
 }
 
 // ---------------------------------------------------------------------------
@@ -607,7 +608,8 @@ export class LocalBLEProvider {
       pollTimers: [],
       periodicWriteTimers: [],
       connectCallbacks: [],
-      disconnectCallbacks: []
+      disconnectCallbacks: [],
+      reconnects: new Set()
     }
 
     this.sessions.set(mac, session)
@@ -651,7 +653,7 @@ export class LocalBLEProvider {
           Promise.allSettled([
             disconnecting,
             session.connecting,
-            session.reconnecting
+            ...session.reconnects
           ]),
           CLOSE_SETTLE_TIMEOUT_MS
         )
@@ -697,10 +699,17 @@ export class LocalBLEProvider {
         resume()
         return undefined
       }
+      // Bounded: a Connect call BlueZ never answers would otherwise hold
+      // this queue, and every session waiting behind it, forever
+      const connectingDevice = device.connect()
       try {
-        await device.connect()
+        await this.withSetupDeadline(connectingDevice, `connecting to ${mac}`)
       } catch (e) {
+        // Once given up on, the call's own outcome no longer matters
+        connectingDevice.catch(() => undefined)
         resume()
+        // Makes BlueZ abandon the pending Connect
+        await this.abandonDevice(device, mac)
         throw e
       }
       if (session.closed) {
@@ -869,11 +878,9 @@ export class LocalBLEProvider {
         session.reconnectTimer = setTimeout(() => {
           if (session.closed) return
           const reconnecting = reconnect(attempt)
-          session.reconnecting = reconnecting
+          session.reconnects.add(reconnecting)
           void reconnecting.finally(() => {
-            if (session.reconnecting === reconnecting) {
-              session.reconnecting = undefined
-            }
+            session.reconnects.delete(reconnecting)
           })
         }, delay)
       }
