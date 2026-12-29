@@ -152,6 +152,12 @@ export function completeRequest(
   request: Request,
   update: UpdateOptions
 ): Reply {
+  // Pruning may have dropped the request while its decision was saved; a
+  // client that polls over HTTP has no other way to learn the result.
+  if (!requests[request.requestId]) {
+    request.date = new Date()
+    requests[request.requestId] = request
+  }
   return applyUpdate(request, 'COMPLETED', update)
 }
 
