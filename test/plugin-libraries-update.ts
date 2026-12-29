@@ -48,9 +48,11 @@ function writeHoldingNpmStub(
     stub,
     `#!/bin/sh
 echo "start $@" >> ${JSON.stringify(logFile)}
-if [ "$1" = "install" ]; then
-  while [ -f ${JSON.stringify(holdFile)} ]; do sleep 0.05; done
-fi
+case " $* " in
+  *" install "*)
+    while [ -f ${JSON.stringify(holdFile)} ]; do sleep 0.05; done
+    ;;
+esac
 echo "end $@" >> ${JSON.stringify(logFile)}
 echo "0.0.0-npm-stub"
 exit 0
@@ -124,11 +126,41 @@ function seedConfigDir(configDir: string) {
   fs.writeFileSync(
     path.join(pluginDir, 'index.js'),
     `module.exports = function () {
+  require('fs').appendFileSync(${JSON.stringify(path.join(configDir, 'plugin-loads.log'))}, 'load\\n')
   return { id: '${PLUGIN_NAME}', name: '${PLUGIN_NAME}', start() {}, stop() {}, schema() { return {} } }
 }
 `
   )
 }
+
+// The server dependencies as a finished install leaves them
+function seedServerDependencies(configDir: string) {
+  writePackage(
+    path.join(configDir, 'node_modules', '@signalk', 'server-dependencies'),
+    {
+      name: '@signalk/server-dependencies',
+      version: serverDependenciesVersion,
+      dependencies: { '@signalk/server-api': `^${serverDependenciesVersion}` }
+    }
+  )
+  writePackage(path.join(configDir, 'node_modules', '@signalk', 'server-api'), {
+    name: '@signalk/server-api',
+    version: serverDependenciesVersion
+  })
+}
+
+function pluginLoads(configDir: string): number {
+  try {
+    return fs
+      .readFileSync(path.join(configDir, 'plugin-loads.log'), 'utf-8')
+      .trim()
+      .split('\n').length
+  } catch {
+    return 0
+  }
+}
+
+const appStoreInstallCall = `--save --ignore-scripts install -- ${PLUGIN_NAME}@1.0.0`
 
 const installCall = `install --save --save-exact --ignore-scripts -- @signalk/server-dependencies@${serverDependenciesVersion}`
 
@@ -196,16 +228,39 @@ describe('plugin libraries after a server update', function () {
   })
 
   it('leaves them alone when the config directory has the server’s version', async function () {
-    writePackage(
-      path.join(configDir, 'node_modules', '@signalk', 'server-dependencies'),
-      {
-        name: '@signalk/server-dependencies',
-        version: serverDependenciesVersion
-      }
-    )
+    seedServerDependencies(configDir)
     await start()
     await new Promise((resolve) => setTimeout(resolve, QUIET_PERIOD_MS))
     expect(npmCalls(logFile).filter((c) => c.startsWith('install'))).to.be.empty
+  })
+
+  it('installs them again when an install of the server’s version was cut short', async function () {
+    seedServerDependencies(configDir)
+    fs.rmSync(path.join(configDir, 'node_modules', '@signalk', 'server-api'), {
+      recursive: true
+    })
+    await start()
+    await waitFor(() => npmCalls(logFile).includes(installCall))
+  })
+
+  it('loads plugins after a reload only once the server dependencies are installed', async function () {
+    const holdFile = path.join(configDir, 'hold-npm')
+    fs.writeFileSync(holdFile, '')
+    writeHoldingNpmStub(path.join(configDir, 'bin'), logFile, holdFile)
+    await start()
+    await waitFor(() => npmWrites(logFile).includes(`start ${installCall}`))
+    expect(pluginLoads(configDir)).to.equal(1)
+
+    await stop!()
+    stop = undefined
+    const restarted = start()
+    await new Promise((resolve) => setTimeout(resolve, QUIET_PERIOD_MS))
+    expect(pluginLoads(configDir)).to.equal(1)
+
+    fs.rmSync(holdFile)
+    await restarted
+    expect(npmWrites(logFile)).to.include(`end ${installCall}`)
+    expect(pluginLoads(configDir)).to.equal(2)
   })
 
   it('lets an App Store started by a reload wait for npm still running', async function () {
@@ -214,8 +269,16 @@ describe('plugin libraries after a server update', function () {
     writeHoldingNpmStub(path.join(configDir, 'bin'), logFile, holdFile)
     const restoreFetch = stubNpmRegistry()
     try {
+      seedServerDependencies(configDir)
       await start()
-      await waitFor(() => npmWrites(logFile).includes(`start ${installCall}`))
+      const install = await fetch(
+        `${host}/skServer/appstore/install/${PLUGIN_NAME}/1.0.0`,
+        { method: 'POST' }
+      )
+      expect(install.status).to.equal(200)
+      await waitFor(() =>
+        npmWrites(logFile).includes(`start ${appStoreInstallCall}`)
+      )
 
       // A reload stops the App Store without waiting for its npm job.
       await stop!()
@@ -226,12 +289,12 @@ describe('plugin libraries after a server update', function () {
       )
       expect(res.status).to.equal(200)
       await new Promise((resolve) => setTimeout(resolve, QUIET_PERIOD_MS))
-      expect(npmWrites(logFile)).to.deep.equal([`start ${installCall}`])
+      expect(npmWrites(logFile)).to.deep.equal([`start ${appStoreInstallCall}`])
 
       fs.rmSync(holdFile)
       await waitFor(() => npmWrites(logFile).length >= 4)
       const calls = npmWrites(logFile)
-      expect(calls[1]).to.equal(`end ${installCall}`)
+      expect(calls[1]).to.equal(`end ${appStoreInstallCall}`)
       expect(calls[2]).to.match(/^start /)
       expect(calls[2]).to.include(PLUGIN_NAME)
     } finally {
@@ -244,8 +307,16 @@ describe('plugin libraries after a server update', function () {
     writeHoldingNpmStub(path.join(configDir, 'bin'), logFile, holdFile)
     const restoreFetch = stubNpmRegistry()
     try {
+      seedServerDependencies(configDir)
       await start()
-      await waitFor(() => npmWrites(logFile).includes(`start ${installCall}`))
+      const install = await fetch(
+        `${host}/skServer/appstore/install/${PLUGIN_NAME}/1.0.0`,
+        { method: 'POST' }
+      )
+      expect(install.status).to.equal(200)
+      await waitFor(() =>
+        npmWrites(logFile).includes(`start ${appStoreInstallCall}`)
+      )
       const res = await fetch(
         `${host}/skServer/appstore/remove/${PLUGIN_NAME}`,
         { method: 'POST' }
