@@ -753,6 +753,15 @@ module.exports = function (
     }
   )
 
+  // An immutable configuration, such as one with the ADMINUSER account,
+  // holds users the file does not list; they cannot change while it runs
+  function inForceSecurityConfig() {
+    const config = getSecurityConfig(app)
+    const { immutableConfig, users } =
+      app.securityStrategy.getConfiguration() ?? {}
+    return immutableConfig ? { ...config, users } : config
+  }
+
   function queueSecurityConfigWrite(
     req: Request,
     res: Response,
@@ -761,7 +770,7 @@ module.exports = function (
     const principal = (req as Request & { skPrincipal?: SkPrincipal })
       .skPrincipal
     queueConfigWrite(app, () => {
-      if (!isPrincipalCurrent(getSecurityConfig(app), principal)) {
+      if (!isPrincipalCurrent(inForceSecurityConfig(), principal)) {
         res.status(401).json({ error: 'Credentials are no longer valid' })
         return Promise.resolve()
       }
