@@ -92,6 +92,34 @@ describe('OIDC user identity', () => {
       expect((failure as OIDCError).code).to.equal('USER_IDENTITY_CHANGED')
     })
 
+    it('fails the sign-in when the account is deleted between lookup and update', async () => {
+      // Kept like the strategy keeps its users: the update looks the account
+      // up again and checks its identity against the one that signed in.
+      const accounts = new Map([['skipper', { sub: 'user-a', issuer: ISSUER }]])
+      const service: ExternalUserService = {
+        findUserByProvider: async () => {
+          const user = { ...found }
+          accounts.delete('skipper')
+          return user
+        },
+        findUserByUsername: async () => null,
+        createUser: async () => {},
+        updateUser: async (username, updates) => {
+          const oidc = updates.providerData?.oidc as
+            { sub: string; issuer: string } | undefined
+          if (oidc) {
+            assertSameOIDCIdentity(username, accounts.get(username), oidc)
+          }
+        }
+      }
+
+      let failure: unknown
+      await signIn(service).catch((err) => {
+        failure = err
+      })
+      expect((failure as OIDCError).code).to.equal('USER_IDENTITY_CHANGED')
+    })
+
     it('signs in with the stored account when only saving the update failed', async () => {
       const service = userService(async () => {
         throw new Error('disk full')

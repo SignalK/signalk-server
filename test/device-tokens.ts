@@ -21,6 +21,7 @@ describe('Revocable device tokens', function () {
 
   const SECRET_KEY = 'device-token-secret'
   const ADMIN_USERNAME = 'token-admin'
+  const DEMOTED_ADMIN_USERNAME = 'demoted-admin'
   const DEVICE_ID = 'regeneration-device'
   const CONCURRENT_DEVICE_ID = 'concurrent-device'
   const REVOKED_DEVICE_ID = 'revoked-device'
@@ -74,7 +75,10 @@ describe('Revocable device tokens', function () {
       path.join(configDir, 'security.json'),
       JSON.stringify({
         secretKey: SECRET_KEY,
-        users: [{ username: ADMIN_USERNAME, type: 'admin' }],
+        users: [
+          { username: ADMIN_USERNAME, type: 'admin' },
+          { username: DEMOTED_ADMIN_USERNAME, type: 'admin' }
+        ],
         devices: seededDevices.map(([clientId, permissions, tokenExpiry]) => ({
           clientId,
           permissions,
@@ -116,8 +120,8 @@ describe('Revocable device tokens', function () {
       }
     ).app.securityStrategy
 
-  const adminHeaders = () => ({
-    Cookie: `JAUTHENTICATION=${jwt.sign({ id: ADMIN_USERNAME }, SECRET_KEY)}`,
+  const adminHeaders = (username = ADMIN_USERNAME) => ({
+    Cookie: `JAUTHENTICATION=${jwt.sign({ id: username }, SECRET_KEY)}`,
     'Content-Type': 'application/json'
   })
 
@@ -675,6 +679,44 @@ describe('Revocable device tokens', function () {
       ).to.equal('readonly')
     })
 
+    it('refuses a write by an admin user demoted while the write waited', async function () {
+      let demotion: Promise<Response> | undefined
+      let staleWrite: Promise<Response> | undefined
+      await regenerateAround(async () => {
+        const demotionQueued = adminWriteQueued()
+        demotion = fetch(
+          `${url}/skServer/security/users/${DEMOTED_ADMIN_USERNAME}`,
+          {
+            method: 'PUT',
+            headers: adminHeaders(),
+            body: JSON.stringify({ type: 'readonly' })
+          }
+        )
+        await demotionQueued
+        const writeQueued = adminWriteQueued()
+        staleWrite = fetch(
+          `${url}/skServer/security/devices/${KEPT_DEVICE_ID}`,
+          {
+            method: 'PUT',
+            headers: adminHeaders(DEMOTED_ADMIN_USERNAME),
+            body: JSON.stringify({ permissions: 'admin' })
+          }
+        )
+        await writeQueued
+      })
+      expect((await demotion!).status).to.equal(200)
+
+      expect((await staleWrite!).status).to.equal(401)
+      expect(
+        (
+          strategy()
+            .getConfiguration()
+            .devices?.find((d) => d.clientId === KEPT_DEVICE_ID) as
+            { permissions?: string } | undefined
+        )?.permissions
+      ).to.equal('readonly')
+    })
+
     it('refuses OIDC settings from an admin device rotated while they waited', async function () {
       let rotatedAdmin: Promise<string> | undefined
       let saved: Promise<Response> | undefined
@@ -937,6 +979,59 @@ describe('Revocable device tokens', function () {
         asking.close()
         other.close()
       }
+    })
+
+    it('keeps OIDC settings without a secret that a save queued before them supplies', async function () {
+      const oidc = (body: Record<string, unknown>) =>
+        fetch(`${url}/skServer/security/oidc`, {
+          method: 'PUT',
+          headers: adminHeaders(),
+          body: JSON.stringify(body)
+        })
+      const config = await fetch(`${url}/skServer/security/config`, {
+        method: 'PUT',
+        headers: adminHeaders(),
+        body: JSON.stringify({
+          allowDeviceAccessRequests: true,
+          allow_readonly: true,
+          expiration: '1h'
+        })
+      })
+      expect(config.status).to.equal(200)
+      const issuer = 'https://first-secret.example.com'
+
+      let withSecret: Promise<Response> | undefined
+      let withoutSecret: Promise<Response> | undefined
+      await regenerateAround(async () => {
+        const firstQueued = adminWriteQueued()
+        withSecret = oidc({
+          enabled: false,
+          issuer,
+          clientId: 'freeboard',
+          clientSecret: 'first-secret'
+        })
+        await firstQueued
+        const secondQueued = adminWriteQueued()
+        withoutSecret = oidc({
+          enabled: true,
+          issuer,
+          clientId: 'kip',
+          clientSecret: '',
+          redirectUri: 'https://boat.example.com/signalk/v1/auth/oidc/callback'
+        })
+        await secondQueued
+      })
+      expect((await withSecret!).status).to.equal(200)
+      expect((await withoutSecret!).status).to.equal(200)
+
+      const saved = JSON.parse(
+        fs.readFileSync(path.join(configDir!, 'security.json'), 'utf8')
+      )
+      expect(saved.oidc.clientId).to.equal('kip')
+      expect(saved.oidc.clientSecret).to.equal('first-secret')
+      expect(
+        (await oidc({ enabled: false, issuer, clientSecret: '' })).status
+      ).to.equal(200)
     })
 
     it('refuses OIDC settings whose kept client secret was removed while they waited', async function () {
