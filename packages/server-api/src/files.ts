@@ -4,7 +4,7 @@ import { chmod, rename, stat, unlink, writeFile } from 'fs/promises'
 import path from 'path'
 
 const TMP_NAME_BYTES = 6
-const TMP_NAME = /^\.[0-9a-f]+\.tmp$/
+const TMP_NAME = new RegExp(`^\\.[0-9a-f]{${TMP_NAME_BYTES * 2}}\\.tmp$`)
 const PERMISSION_BITS = 0o777
 const OWNER_ONLY_MODE = 0o600
 
@@ -65,6 +65,21 @@ export function atomicWriteFile(
   data: string | Uint8Array
 ): Promise<void> {
   return inCallOrder(file, (key) => replaceFile(key, data))
+}
+
+/**
+ * Like {@link atomicWriteFile}, for secrets: the temporary file is created
+ * with owner-only permissions, so the data is never readable by others, not
+ * even briefly, and the file is owner-only afterwards.
+ *
+ * @param file - The file to write
+ * @param data - Its new contents
+ */
+export function atomicWriteOwnerOnlyFile(
+  file: string,
+  data: string | Uint8Array
+): Promise<void> {
+  return inCallOrder(file, (key) => replaceFile(key, data, OWNER_ONLY_MODE))
 }
 
 /**
@@ -130,17 +145,22 @@ function writeViaTmpSync(
 
 async function replaceFile(
   file: string,
-  data: string | Uint8Array
+  data: string | Uint8Array,
+  ownMode?: number
 ): Promise<void> {
   const tmp = tmpPath(file)
   try {
-    // The temporary file is created anew with the stored file's permissions,
-    // which may have been restricted on purpose, so the new contents are
-    // never more readable than the old. They are set again because the umask
+    // Without a mode of its own, the file keeps the stored file's
+    // permissions, which may have been restricted on purpose. The temporary
+    // file is owner-only until it has them, so the new contents are never
+    // more readable than the old, and they are set again because the umask
     // may have narrowed them.
     const stored = await stat(file).catch(() => undefined)
-    const mode = stored && stored.mode & PERMISSION_BITS
-    await writeFile(tmp, data, { mode, flag: 'wx' })
+    const mode = ownMode ?? (stored && stored.mode & PERMISSION_BITS)
+    await writeFile(tmp, data, {
+      mode: mode === undefined ? undefined : OWNER_ONLY_MODE,
+      flag: 'wx'
+    })
     if (mode !== undefined) {
       await chmod(tmp, mode)
     }
