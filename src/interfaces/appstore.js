@@ -61,7 +61,7 @@ const {
 } = require('../modules')
 const {
   bundledServerDependenciesVersion,
-  installedServerDependenciesVersion,
+  serverDependenciesInPlace,
   hasInstalledApps
 } = require('../plugin-dependencies')
 const {
@@ -1835,7 +1835,7 @@ module.exports = function (app) {
     const version = bundledServerDependenciesVersion()
     if (
       !version ||
-      version === installedServerDependenciesVersion(configPath) ||
+      serverDependenciesInPlace(configPath, version) ||
       !hasInstalledApps(configPath)
     ) {
       return

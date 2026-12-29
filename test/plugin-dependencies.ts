@@ -9,7 +9,7 @@ import { installServerDependencies } from '../src/modules'
 import {
   bundledServerDependenciesVersion,
   hasInstalledApps,
-  installedServerDependenciesVersion
+  serverDependenciesInPlace
 } from '../src/plugin-dependencies'
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -96,18 +96,37 @@ describe('server dependencies in the config directory', () => {
       JSON.stringify({ name: 'signalk-server-config', dependencies })
     )
 
-  it('reads the installed version', () => {
-    expect(installedServerDependenciesVersion(configPath)).to.equal(undefined)
-    const dir = path.join(
-      configPath,
-      'node_modules/@signalk/server-dependencies'
-    )
-    fs.mkdirSync(dir, { recursive: true })
+  const writeModule = (dir: string, pkg: object) => {
+    fs.mkdirSync(path.join(configPath, 'node_modules', dir), {
+      recursive: true
+    })
     fs.writeFileSync(
-      path.join(dir, 'package.json'),
-      JSON.stringify({ version: '2.38.0' })
+      path.join(configPath, 'node_modules', dir, 'package.json'),
+      JSON.stringify(pkg)
     )
-    expect(installedServerDependenciesVersion(configPath)).to.equal('2.38.0')
+  }
+
+  it('takes the server dependencies as in place only with every library they list', () => {
+    expect(serverDependenciesInPlace(configPath, '2.38.0')).to.equal(false)
+    writeModule('@signalk/server-dependencies', {
+      version: '2.38.0',
+      dependencies: {
+        '@signalk/path-metadata': '^1.2.0',
+        '@signalk/server-api': '^2.38.0'
+      }
+    })
+    // A wrapper whose install was cut short before its libraries
+    expect(serverDependenciesInPlace(configPath, '2.38.0')).to.equal(false)
+    writeModule('@signalk/path-metadata', { version: '1.1.0' })
+    writeModule(
+      '@signalk/server-dependencies/node_modules/@signalk/path-metadata',
+      { version: '1.2.1' }
+    )
+    writeModule('@signalk/server-api', { version: '2.37.0' })
+    expect(serverDependenciesInPlace(configPath, '2.38.0')).to.equal(false)
+    writeModule('@signalk/server-api', { version: '2.38.2' })
+    expect(serverDependenciesInPlace(configPath, '2.38.0')).to.equal(true)
+    expect(serverDependenciesInPlace(configPath, '2.39.0')).to.equal(false)
   })
 
   it('counts installed plugins and webapps, not server-dependencies', () => {
