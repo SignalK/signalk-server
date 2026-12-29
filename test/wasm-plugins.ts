@@ -1157,11 +1157,14 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
       let enabling: Promise<Response> | undefined
       try {
         enabling = setEnabled(true)
+        let timer: NodeJS.Timeout | undefined
         const first = await Promise.race([
           loading.then(() => 'load'),
           enabling.then(() => 'response'),
-          new Promise((resolve) => setTimeout(() => resolve('timeout'), 10000))
-        ])
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), 10000)
+          })
+        ]).finally(() => clearTimeout(timer))
         expect(first).to.equal('load')
         expect((await setEnabled(false)).status).to.equal(200)
         releaseLoad()
@@ -1186,6 +1189,107 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
         )
       )
       expect(saved.enabled).to.equal(false)
+    })
+
+    it('stops a start that a disable overtook without it ever running', async function () {
+      const plugin = getWasmPlugin(packageName)!
+      expect(plugin.enabled).to.equal(false)
+
+      const runtime = getWasmRuntime()
+      const loadPlugin = runtime.loadPlugin
+      let enteredStart!: () => void
+      const starting = new Promise<void>((resolve) => {
+        enteredStart = resolve
+      })
+      let resumeStart!: () => void
+      const resumed = new Promise<void>((resolve) => {
+        resumeStart = resolve
+      })
+      let stops = 0
+      runtime.loadPlugin = async (...args) => {
+        const instance = await loadPlugin.apply(runtime, args)
+        const { start, stop } = instance.exports
+        // As a start() suspended on an async call returns only later
+        instance.exports.start = async (config) => {
+          enteredStart()
+          await resumed
+          return start(config)
+        }
+        instance.exports.stop = () => {
+          stops++
+          return stop()
+        }
+        return instance
+      }
+      const statuses: string[] = []
+      let status = plugin.status
+      Object.defineProperty(plugin, 'status', {
+        configurable: true,
+        enumerable: true,
+        get: () => status,
+        set: (value) => {
+          statuses.push(value)
+          status = value
+        }
+      })
+      let enabling: Promise<Response> | undefined
+      try {
+        enabling = setEnabled(true)
+        await starting
+        expect((await setEnabled(false)).status).to.equal(200)
+        resumeStart()
+        expect((await enabling).status).to.equal(200)
+      } finally {
+        resumeStart()
+        await enabling?.catch(() => undefined)
+        runtime.loadPlugin = loadPlugin
+        Object.defineProperty(plugin, 'status', {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: status
+        })
+      }
+
+      expect(statuses).to.not.include('running')
+      expect(stops).to.equal(1)
+      expect(plugin.status).to.equal('stopped')
+    })
+
+    it('keeps the settings in use when they cannot be saved', async function () {
+      const plugin = getWasmPlugin(packageName)!
+      const configFile = path.join(
+        testConfigDirectory(),
+        'plugin-config-data',
+        `${packageName}.json`
+      )
+      const stored = fs.readFileSync(configFile, 'utf8')
+      const { configuration, enabled, enableDebug } = plugin
+      // A directory in its place makes every write of the file fail
+      fs.rmSync(configFile)
+      fs.mkdirSync(configFile)
+      try {
+        const response = await fetch(
+          `${url}/skServer/plugins/${packageName}/config`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              enabled: !enabled,
+              enableDebug: !enableDebug,
+              configuration: { changed: true }
+            })
+          }
+        )
+        expect(response.status).to.equal(500)
+      } finally {
+        fs.rmSync(configFile, { recursive: true, force: true })
+        fs.writeFileSync(configFile, stored)
+      }
+
+      expect(plugin.configuration).to.deep.equal(configuration)
+      expect(plugin.enabled).to.equal(enabled)
+      expect(plugin.enableDebug).to.equal(enableDebug)
     })
   })
 
