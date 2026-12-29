@@ -135,7 +135,7 @@ describe('Resources provider FileStore', () => {
       await store.setResource({ type: 'notes', id: 'note1', value: { a: 1 } })
       const note = await store.getResource('notes', 'note1')
       note.should.include({ a: 1 })
-      fs.readdirSync(path.join(elsewhere, '.tmp')).should.be.empty
+      fs.readdirSync(elsewhere).should.deep.equal(['note1'])
     } finally {
       fs.rmSync(elsewhere, { recursive: true, force: true })
     }
@@ -160,15 +160,10 @@ describe('Resources provider FileStore', () => {
       .should.deep.equal(['outside.json'])
   })
 
-  it('keeps writing a collection that holds a resource named .tmp', async () => {
-    const stored = path.join(basePath, 'resources', 'notes', '.tmp')
-    fs.writeFileSync(stored, JSON.stringify({ kept: true }))
+  it('does not list a temporary file a stopped write left behind', async () => {
+    const notes = path.join(basePath, 'resources', 'notes')
+    fs.writeFileSync(path.join(notes, '.0123456789ab.tmp'), '{"a":0}')
     await store.setResource({ type: 'notes', id: 'note1', value: { a: 1 } })
-    const note = await store.getResource('notes', 'note1')
-    note.should.include({ a: 1 })
-    JSON.parse(fs.readFileSync(stored, 'utf8')).should.deep.equal({
-      kept: true
-    })
     const listed = await store.getResources('notes', { limit: 1 })
     Object.keys(listed).should.deep.equal(['note1'])
   })
@@ -210,18 +205,17 @@ describe('Resources provider FileStore', () => {
     note.should.include({ a: 1 })
   })
 
-  for (const id of ['.tmp', '.TMP']) {
-    it(`refuses id ${id}, the name of the temporary directory`, async () => {
-      await store.setResource({ type: 'notes', id, value: { a: 1 } }).then(
-        () => chai.assert.fail('wrote the temporary directory'),
-        (e: Error) => e.message.should.match(/Invalid resource id/)
-      )
-      await store.getResource('notes', id).then(
-        () => chai.assert.fail('read the temporary directory'),
-        (e: Error) => e.message.should.match(/Invalid resource id/)
-      )
-    })
-  }
+  it('refuses an id with the name of a temporary file', async () => {
+    const id = '.0123456789ab.tmp'
+    await store.setResource({ type: 'notes', id, value: { a: 1 } }).then(
+      () => chai.assert.fail('wrote a temporary file'),
+      (e: Error) => e.message.should.match(/Invalid resource id/)
+    )
+    await store.getResource('notes', id).then(
+      () => chai.assert.fail('read a temporary file'),
+      (e: Error) => e.message.should.match(/Invalid resource id/)
+    )
+  })
 
   it('refuses to delete outside the type directory', async () => {
     await store
