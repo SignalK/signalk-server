@@ -174,6 +174,26 @@ async function startWasmPluginInternal(
       throw new Error(`Plugin start() returned error code: ${result}`)
     }
 
+    // Disabled while start() was suspended on an async call: the instance
+    // is stopped again before it counts as running, and the BLE events
+    // held for it are dropped
+    if (!plugin.enabled) {
+      debug(`Plugin ${pluginId} was disabled while starting, stopping it`)
+      closeAllBleForPlugin(pluginId)
+      unregisterFromServer(plugin)
+      try {
+        const stopResult = plugin.instance.exports.stop()
+        if (stopResult !== 0) {
+          debug(`Plugin stop() returned error code: ${stopResult}`)
+        }
+      } finally {
+        closeSockets(plugin)
+      }
+      setPluginStatus(plugin, 'stopped')
+      plugin.statusMessage = 'Stopped'
+      return
+    }
+
     // Update provider instance references after plugin_start() completes
     // Providers are registered during start(), so we need to update
     // references using BOTH the packageName (used in env bindings) and real pluginId
