@@ -1087,3 +1087,84 @@ describe('Revocable device tokens', function () {
     })
   })
 })
+
+describe('Device access approval by the ADMINUSER account', function () {
+  this.timeout(SERVER_START_TIMEOUT)
+
+  const SECRET_KEY = 'adminuser-approval-secret'
+  const ENV_ADMIN = 'env-admin'
+  let url: string
+  let server: { stop: () => Promise<void> } | undefined
+  let configDir: string | undefined
+  let adminUser: string | undefined
+
+  before(async function () {
+    adminUser = process.env.ADMINUSER
+    process.env.ADMINUSER = `${ENV_ADMIN}:not-in-the-file`
+    const port = await freeport()
+    url = `http://localhost:${port}`
+    configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-adminuser-'))
+    fs.writeFileSync(
+      path.join(configDir, 'settings.json'),
+      JSON.stringify({
+        port,
+        interfaces: { plugins: false },
+        pipedProviders: [],
+        security: { strategy: './tokensecurity' }
+      })
+    )
+    fs.writeFileSync(
+      path.join(configDir, 'security.json'),
+      JSON.stringify({
+        secretKey: SECRET_KEY,
+        users: [],
+        devices: [],
+        allowDeviceAccessRequests: true,
+        allow_readonly: true
+      })
+    )
+    server = await startServerFromConfigP(configDir)
+  })
+
+  after(async function () {
+    if (adminUser === undefined) {
+      delete process.env.ADMINUSER
+    } else {
+      process.env.ADMINUSER = adminUser
+    }
+    try {
+      await server?.stop()
+    } finally {
+      if (configDir !== undefined) {
+        await rimraf(configDir)
+      }
+    }
+  })
+
+  it('approves a device although the account is not in security.json', async function () {
+    const clientId = 'adminuser-approved-device'
+    const requested = await fetch(`${url}/signalk/v1/access/requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId, description: 'asks for access' })
+    })
+    expect(requested.status).to.equal(202)
+    const { href } = await requested.json()
+
+    const approved = await fetch(
+      `${url}/skServer/security/access/requests/${clientId}/approved`,
+      {
+        method: 'PUT',
+        headers: {
+          Cookie: `JAUTHENTICATION=${jwt.sign({ id: ENV_ADMIN }, SECRET_KEY)}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ permissions: 'readonly', expiration: '1y' })
+      }
+    )
+    expect(approved.status).to.equal(200)
+    const reply = await (await fetch(`${url}${href}`)).json()
+    expect(reply.accessRequest.permission).to.equal('APPROVED')
+    expect(reply.accessRequest.token).to.be.a('string')
+  })
+})
