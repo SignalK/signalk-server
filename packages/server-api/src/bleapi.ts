@@ -63,13 +63,13 @@ export interface GATTSubscriptionDescriptor {
      */
     enabled: boolean
     /**
-     * dBm advantage required for proactive migration. Reserved: the server
-     * does not move a connected subscription.
+     * dBm advantage required for proactive migration. Not used: the server
+     * ignores it, as it never moves a subscription that is connected.
      */
     migrationThreshold?: number
     /**
-     * Seconds the better signal must hold before migrating. Reserved: the
-     * server does not move a connected subscription.
+     * Seconds the better signal must hold before migrating. Not used: the
+     * server ignores it, as it never moves a subscription that is connected.
      */
     migrationHoldTime?: number
   }
