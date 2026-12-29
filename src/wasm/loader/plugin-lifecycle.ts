@@ -179,7 +179,6 @@ async function startWasmPluginInternal(
     // held for it are dropped
     if (!plugin.enabled) {
       debug(`Plugin ${pluginId} was disabled while starting, stopping it`)
-      closeAllBleForPlugin(pluginId)
       unregisterFromServer(plugin)
       try {
         const stopResult = plugin.instance.exports.stop()
@@ -187,7 +186,9 @@ async function startWasmPluginInternal(
           debug(`Plugin stop() returned error code: ${stopResult}`)
         }
       } finally {
+        // After stop(), which may still write to its devices
         closeSockets(plugin)
+        closeAllBleForPlugin(pluginId)
       }
       setPluginStatus(plugin, 'stopped')
       plugin.statusMessage = 'Stopped'
