@@ -376,7 +376,7 @@ Write the files your plugin keeps to the directory returned by {@link @signalk/s
 
 ### Writing files
 
-A file written in place with `fs.writeFile` is briefly empty or half written, and stays that way if the server stops or the disk fills up in the middle: a client reading it meanwhile, or the plugin itself after a restart, gets broken JSON. Write a file that is read again with `atomicWriteFile` from `@signalk/server-api/files` instead. It writes the data to a temporary file next to it and renames that over the file, so readers see the old or the new contents and never a part of them. Writes to one file run in the order they were made, and the file keeps its permissions.
+A file written in place with `fs.writeFile` is briefly empty or half written, and stays that way if the server stops or the disk fills up in the middle: a client reading it meanwhile, or the plugin itself after a restart, gets broken JSON. Write a file that is read again with `atomicWriteFile` from `@signalk/server-api/files` instead. It writes the data to a temporary file next to it and renames that over the file, so readers see the old or the new contents and never a part of them. Writes to one file, and deletes of it with `atomicDeleteFile`, run in the order they were made, and the file keeps its permissions. A plugin that lists such a directory skips the temporary files with `isTemporaryFile(name)`.
 
 ```javascript
 const { atomicWriteFile } = require('@signalk/server-api/files')
