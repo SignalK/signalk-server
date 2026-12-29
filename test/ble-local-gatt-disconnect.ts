@@ -318,11 +318,11 @@ const initProvider = async (bus: FakeBus, adapter: object) => {
 // Runs a connectGATT() on mocked timers, advancing them past the provider's
 // setup deadline each time its pending D-Bus work has had a chance to arm one
 const connectPastDeadlines = async (
-  provider: LocalBLEProvider
+  provider: LocalBLEProvider,
+  connect: () => Promise<unknown> = () => provider.connectGATT(MAC)
 ): Promise<Error | undefined> => {
   let settled = false
-  const outcome = provider
-    .connectGATT(MAC)
+  const outcome = connect()
     .then(
       () => undefined,
       (e: Error) => e
@@ -629,6 +629,35 @@ describe('Local BLE provider GATT link loss', () => {
     const conn = await provider.connectGATT(MAC)
     expect(conn.connected).to.equal(true)
     await conn.disconnect()
+  })
+
+  it('gives up on a subscribeGATT() whose Connect call BlueZ never answers', async function () {
+    this.timeout(SETUP_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    bus.holdConnect()
+    mock.timers.enable({ apis: ['setTimeout'] })
+
+    const error = await connectPastDeadlines(provider, () =>
+      provider!.subscribeGATT(
+        { mac: MAC, service: SERVICE_UUID },
+        () => undefined
+      )
+    )
+
+    expect(error?.message).to.match(/connecting to .* timed out/)
+    expect(bus.disconnectCalls).to.equal(1)
+
+    // The connect queue is free again for the next session
+    mock.timers.reset()
+    bus.stopHoldingConnect()
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    expect(handle.connected).to.equal(true)
+    await handle.close()
   })
 
   it('gives up on a connectGATT() whose resolved services BlueZ never finishes listing', async function () {

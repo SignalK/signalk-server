@@ -5,7 +5,10 @@ import {
   GATTSubscriptionHandle
 } from '@signalk/server-api'
 import { BLEApi } from '../src/api/ble'
-import { GATTFailoverSubscription } from '../src/api/ble/gattFailover'
+import {
+  GATTFailoverSubscription,
+  GATTOpenError
+} from '../src/api/ble/gattFailover'
 import { RemoteGATTSession } from '../src/api/ble/remoteProvider'
 
 /**
@@ -376,15 +379,21 @@ describe('GATTFailoverSubscription', () => {
   const makeSubscription = (failover = true) => {
     const opened: { providerId: string; session: FakeSession }[] = []
     let available = [...providers]
+    let rejecting: string[] = []
+    const attempts: string[] = []
     let closeDone: Promise<void> | undefined
     const subscription = new GATTFailoverSubscription({
       mac: MAC,
       failover,
-      hasProvider: (excluding) => available.some((p) => p !== excluding),
+      hasProvider: (excluding) => available.some((p) => !excluding.has(p)),
       canReopenOn: (providerId) => available.includes(providerId),
       open: async (excluding) => {
-        const providerId = available.find((p) => p !== excluding)
+        const providerId = available.find((p) => !excluding.has(p))
         if (!providerId) return undefined
+        attempts.push(providerId)
+        if (rejecting.includes(providerId)) {
+          throw new GATTOpenError(providerId, new Error('Connect refused'))
+        }
         const session = fakeSession(true, closeDone)
         opened.push({ providerId, session })
         return { providerId, session: session.handle }
@@ -399,8 +408,12 @@ describe('GATTFailoverSubscription', () => {
     return {
       subscription,
       opened,
+      attempts,
       setAvailable: (list: string[]) => {
         available = list
+      },
+      setRejecting: (list: string[]) => {
+        rejecting = list
       },
       setCloseDone: (done: Promise<void>) => {
         closeDone = done
@@ -419,6 +432,38 @@ describe('GATTFailoverSubscription', () => {
     expect(opened[0].session.closes()).to.equal(1)
     expect(subscription.providerId).to.equal('far')
     expect(subscription.connected).to.equal(true)
+    await subscription.close()
+  })
+
+  it('tries a weaker provider when the strongest one keeps refusing the session', async () => {
+    const { subscription, attempts, setAvailable, setRejecting } =
+      makeSubscription()
+    await subscription.start()
+    setAvailable(['far', 'farther'])
+    setRejecting(['far'])
+
+    subscription.providerLost(true)
+    await waitFor(() => subscription.providerId === 'farther')
+
+    expect(subscription.providerId).to.equal('farther')
+    expect(subscription.connected).to.equal(true)
+    expect(attempts.filter((p) => p === 'far')).to.have.length(1)
+    await subscription.close()
+  })
+
+  it('tries a refusing provider again when no other can take the device', async () => {
+    const { subscription, attempts, setAvailable, setRejecting } =
+      makeSubscription()
+    await subscription.start()
+    setAvailable(['far'])
+    setRejecting(['far'])
+
+    subscription.providerLost(true)
+    await waitFor(() => attempts.filter((p) => p === 'far').length > 1)
+    setRejecting([])
+    await waitFor(() => subscription.connected)
+
+    expect(subscription.providerId).to.equal('far')
     await subscription.close()
   })
 
@@ -457,7 +502,7 @@ describe('GATTFailoverSubscription', () => {
     const subscription = new GATTFailoverSubscription({
       mac: MAC,
       failover: true,
-      hasProvider: (excluding) => excluding !== 'only' && !full(),
+      hasProvider: (excluding) => !excluding.has('only') && !full(),
       canReopenOn: (providerId) => providerId === 'only',
       open: async () => {
         if (full()) return undefined
