@@ -103,6 +103,7 @@ import { derivePluginId } from '../pluginid'
 import { atomicWriteOwnerOnlyFileSync } from '../atomicWrite'
 import { writeBaseDeltasFile, ConfigApp } from '../config/config'
 import DeltaEditor from '../deltaeditor'
+import { npmWorkFor } from '../npm-work'
 import {
   convertWithDisplayUnits,
   PathUnitsMetadata,
@@ -568,6 +569,17 @@ module.exports = (theApp: any) => {
   }
 
   async function startPlugins(app: any) {
+    // A reload while npm installs the server dependencies would load plugins
+    // from a tree it is still rewriting
+    const serverDependencies = npmWorkFor(
+      app.config.configPath
+    ).serverDependencies
+    if (serverDependencies) {
+      debug(
+        'Waiting for the server dependencies install before loading plugins'
+      )
+      await serverDependencies
+    }
     app.plugins = []
     app.pluginsMap = {}
     // Expose getPluginOptions for use by other modules (e.g., webapps.js)
