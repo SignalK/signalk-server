@@ -118,14 +118,27 @@ describe('PluginCard', () => {
     expect(screen.queryByText(/pending restart/)).toBeNull()
   })
 
-  it('does not claim a pending version after a removal', () => {
+  it('shows a finished removal as removed, not as installed', () => {
     renderCard({
       installedVersion: '1.0.0',
       pendingVersion: '1.0.0',
       installing: true,
       isRemove: true
     })
-    expect(screen.queryByText(/pending restart/)).toBeNull()
+    expect(screen.getByText('Removed (pending restart)')).toBeDefined()
+    expect(screen.queryByText('Installed v1.0.0')).toBeNull()
+    expect(screen.queryByText('v1.0.0 (pending restart)')).toBeNull()
+  })
+
+  it('shows a finished removal as removed when an update was available', () => {
+    renderCard({
+      installedVersion: '1.0.0',
+      newVersion: '2.0.0',
+      installing: true,
+      isRemove: true
+    })
+    expect(screen.getByText('Removed (pending restart)')).toBeDefined()
+    expect(screen.queryByText('v1.0.0 → v2.0.0')).toBeNull()
   })
 
   it('falls back to the installed version when nothing is pending', () => {
