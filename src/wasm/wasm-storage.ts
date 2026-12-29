@@ -10,7 +10,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import Debug from 'debug'
 import { derivePluginId } from '../pluginid'
-import { atomicWriteOwnerOnlyFileSync } from '../atomicWrite'
+import { atomicWriteOwnerOnlyFileSync } from '@signalk/server-api/files'
 
 const debug = Debug('signalk:wasm:storage')
 

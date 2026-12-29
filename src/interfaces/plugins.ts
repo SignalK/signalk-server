@@ -99,7 +99,7 @@ import { HistoryApiHttpRegistry } from '../api/history'
 import { TrackProvider } from '@signalk/server-api/tracks'
 import { TrackApiHttpRegistry } from '../api/tracks'
 import { derivePluginId } from '../pluginid'
-import { atomicWriteOwnerOnlyFileSync } from '../atomicWrite'
+import { atomicWriteOwnerOnlyFileSync } from '@signalk/server-api/files'
 import { writeBaseDeltasFile, ConfigApp } from '../config/config'
 import DeltaEditor from '../deltaeditor'
 import {

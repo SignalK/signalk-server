@@ -15,7 +15,7 @@
  */
 
 const _ = require('lodash')
-import { atomicWriteFile } from '../atomicWrite'
+import { atomicWriteFile } from '@signalk/server-api/files'
 import { createDebug } from '../debug'
 const debug = createDebug('signalk-server:interfaces:applicationData')
 const fs = require('fs')

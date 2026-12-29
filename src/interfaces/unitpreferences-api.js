@@ -1,7 +1,7 @@
 const express = require('express')
 const fs = require('fs')
 const path = require('path')
-const { atomicWriteFileSync } = require('../atomicWrite')
+const { atomicWriteFileSync } = require('@signalk/server-api/files')
 const busboy = require('busboy')
 const { compile } = require('mathjs')
 const { createDebug } = require('../debug')

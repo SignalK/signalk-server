@@ -26,7 +26,10 @@ import {
   statSync,
   writeFileSync
 } from 'fs'
-import { atomicWriteFile, atomicWriteOwnerOnlyFileSync } from './atomicWrite'
+import {
+  atomicWriteFile,
+  atomicWriteOwnerOnlyFileSync
+} from '@signalk/server-api/files'
 import _ from 'lodash'
 import path from 'path'
 import { generate } from 'selfsigned'

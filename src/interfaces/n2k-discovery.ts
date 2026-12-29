@@ -20,7 +20,7 @@ import { createDebug } from '../debug'
 import { Interface, SignalKServer } from '../types'
 import { SERVERROUTESPREFIX } from '../constants'
 import { writeSettingsFile } from '../config/config'
-import { atomicWriteFile } from '../atomicWrite'
+import { atomicWriteFile } from '@signalk/server-api/files'
 import {
   getAllPGNs,
   getEnumerationName,

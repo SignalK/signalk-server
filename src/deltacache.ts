@@ -21,7 +21,7 @@ import { FullSignalK, getSourceId } from '@signalk/server-api'
 import _, { isUndefined } from 'lodash'
 import { readFileSync } from 'fs'
 import { join } from 'path'
-import { atomicWriteFile } from './atomicWrite'
+import { atomicWriteFile } from '@signalk/server-api/files'
 import { toDelta, StreamBundle } from './streambundle'
 import { ContextMatcher, SignalKServer } from './types'
 import {

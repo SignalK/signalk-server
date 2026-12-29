@@ -29,7 +29,7 @@ import { ServerApp, SignalKMessageHub, WithConfig } from '../app'
 import { createDebug } from '../debug'
 import DeltaEditor from '../deltaeditor'
 import { getExternalPort } from '../ports'
-import { atomicWriteFile } from '../atomicWrite'
+import { atomicWriteFile } from '@signalk/server-api/files'
 import {
   getPrioritiesFilePath,
   loadPrioritiesIntoSettings,

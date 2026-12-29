@@ -18,7 +18,7 @@
 import fs from 'fs'
 import path from 'path'
 import _ from 'lodash'
-import { atomicWriteFileSync, atomicWriteFile } from './atomicWrite'
+import { atomicWriteFileSync, atomicWriteFile } from '@signalk/server-api/files'
 
 const VALUES = 'values'
 const META = 'meta'

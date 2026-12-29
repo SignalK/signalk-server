@@ -8,7 +8,7 @@ import {
   PrimaryCategoryMap,
   UserUnitPreferences
 } from './types'
-import { atomicWriteFileSync } from '../atomicWrite'
+import { atomicWriteFileSync } from '@signalk/server-api/files'
 import { createDebug } from '../debug'
 
 const debug = createDebug('signalk-server:unitpreferences:loader')
