@@ -8,9 +8,6 @@ const debug = createDebug('signalk-server:api:ble')
 export const FAILOVER_AFTER_MS = 60_000
 // How often to look for a provider again while none can take the device
 export const FAILOVER_RETRY_MS = 15_000
-// How long a provider that failed to open the device is passed over while
-// another one can take it
-export const FAILED_PROVIDER_PAUSE_MS = 60_000
 
 const NO_PROVIDERS: ReadonlySet<string> = new Set()
 
@@ -93,8 +90,9 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
   // The move in progress, which close() waits for so that a session it is
   // opening is closed before the device counts as released
   private moveTask: Promise<void> | undefined
-  // When each provider last failed to open the session
-  private readonly failedAt = new Map<string, number>()
+  // Providers that failed to open the session since every provider was
+  // last tried, so each gets its turn before any is asked again
+  private readonly failedThisRound = new Set<string>()
   private readonly connectCallbacks: (() => void)[] = []
   private readonly disconnectCallbacks: (() => void)[] = []
 
@@ -278,9 +276,10 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     const others = new Set(left ? [left] : [])
     let excluding: ReadonlySet<string> = new Set([
       ...others,
-      ...this.recentlyFailed()
+      ...this.failedThisRound
     ])
     if (!this.options.hasProvider(excluding)) {
+      this.failedThisRound.clear()
       excluding = others
     }
     if (!this.options.hasProvider(excluding)) {
@@ -319,11 +318,11 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
         debug(
           `GATT failover: ${this.options.mac} from ${left ?? 'lost provider'} to ${opened.result.providerId}`
         )
-      this.failedAt.delete(opened.result.providerId)
+      this.failedThisRound.clear()
       this.adopt(opened.id, opened.result)
     } catch (e) {
       if (e instanceof GATTOpenError) {
-        this.failedAt.set(e.providerId, Date.now())
+        this.failedThisRound.add(e.providerId)
       }
       debug.enabled &&
         debug(
@@ -333,14 +332,6 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     } finally {
       this.moving = false
     }
-  }
-
-  private recentlyFailed(): string[] {
-    const since = Date.now() - FAILED_PROVIDER_PAUSE_MS
-    for (const [providerId, at] of this.failedAt) {
-      if (at < since) this.failedAt.delete(providerId)
-    }
-    return [...this.failedAt.keys()]
   }
 
   private fire(callbacks: (() => void)[]) {
