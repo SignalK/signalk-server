@@ -416,9 +416,13 @@ export function queueSecurityConfigWrite(
 // its device deleted or its permissions changed by a write queued ahead of
 // it.
 export function isPrincipalCurrent(
-  config: Pick<SecurityConfig, 'devices'>,
+  config: Pick<SecurityConfig, 'devices' | 'users'>,
   principal: SkPrincipal | undefined
 ): boolean {
+  if (principal?.principalType === 'user') {
+    const user = config.users?.find((u) => u.username === principal.identifier)
+    return user !== undefined && user.type === principal.permissions
+  }
   if (principal?.principalType !== 'device') {
     return true
   }

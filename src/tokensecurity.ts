@@ -906,7 +906,7 @@ function tokenSecurityFactory(
             new Promise<void>((resolve) => {
               if (!isPrincipalCurrent(options, principal)) {
                 callback(
-                  Object.assign(new Error('Device token is no longer valid'), {
+                  Object.assign(new Error('Credentials are no longer valid'), {
                     statusCode: 401
                   })
                 )

@@ -762,7 +762,7 @@ module.exports = function (
       .skPrincipal
     queueConfigWrite(app, () => {
       if (!isPrincipalCurrent(getSecurityConfig(app), principal)) {
-        res.status(401).json({ error: 'Device token is no longer valid' })
+        res.status(401).json({ error: 'Credentials are no longer valid' })
         return Promise.resolve()
       }
       return write()
