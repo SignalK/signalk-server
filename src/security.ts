@@ -27,7 +27,7 @@ import {
   writeFileSync
 } from 'fs'
 import {
-  atomicWriteFile,
+  atomicWriteOwnerOnlyFile,
   atomicWriteOwnerOnlyFileSync
 } from '@signalk/server-api/files'
 import _ from 'lodash'
@@ -474,9 +474,8 @@ export function saveSecurityConfig(
       return
     }
     const configPath = pathForSecurityConfig(app)
-    atomicWriteFile(configPath, JSON.stringify(persisted, null, 2))
+    atomicWriteOwnerOnlyFile(configPath, JSON.stringify(persisted, null, 2))
       .then(() => {
-        chmodSync(configPath, '600')
         if (callback) {
           callback(null)
         }
