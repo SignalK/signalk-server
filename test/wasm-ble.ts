@@ -540,6 +540,7 @@ describe('WASM BLE plugin lifecycle', () => {
     const plugin = {
       id: PLUGIN_ID,
       packageName: PACKAGE_NAME,
+      enabled: true,
       status: 'stopped',
       configuration: {},
       instance
