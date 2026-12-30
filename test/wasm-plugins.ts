@@ -1235,7 +1235,15 @@ ${withStop ? 'export function plugin_stop(): i32 {\n  return 0\n}' : ''}
       let enabling: Promise<Response> | undefined
       try {
         enabling = setEnabled(true)
-        await starting
+        let timer: NodeJS.Timeout | undefined
+        const first = await Promise.race([
+          starting.then(() => 'start'),
+          enabling.then(() => 'response'),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), 10000)
+          })
+        ]).finally(() => clearTimeout(timer))
+        expect(first).to.equal('start')
         expect((await setEnabled(false)).status).to.equal(200)
         resumeStart()
         expect((await enabling).status).to.equal(200)
