@@ -33,7 +33,6 @@ import { sendZip } from './zip'
 import fs from 'fs'
 import { forIn, get, isNumber, isUndefined, set, uniq, unset } from 'lodash'
 import moment from 'moment'
-import ncpI from 'ncp'
 import os from 'os'
 import path from 'path'
 import unzipper from 'unzipper'
@@ -300,7 +299,6 @@ function validateAgainst(
   }
   return { ok: true, value: body }
 }
-const ncp = ncpI.ncp
 const defaultSecurityStrategy = './tokensecurity'
 const skPrefix = '/signalk/v1'
 
@@ -2509,25 +2507,18 @@ module.exports = function (
       res.status(202).send()
     }
 
-    const copy = (name: string) =>
-      new Promise<void>((resolve, reject) => {
-        ncp(
-          path.join(restoreFilePath!, name),
-          path.join(app.config.configPath, name),
-          { stopOnErr: true },
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          (err: any) => {
-            if (err) {
-              reject(err)
-              return
-            }
-            if (name === SECRET_KEY_FILENAME) {
-              fs.chmodSync(path.join(app.config.configPath, name), '600')
-            }
-            resolve()
-          }
-        )
+    // fs.promises.cp settles only once every file is written, also over
+    // files that are already there
+    const copy = async (name: string) => {
+      const target = path.join(app.config.configPath, name)
+      await fs.promises.cp(path.join(restoreFilePath!, name), target, {
+        recursive: true,
+        force: true
       })
+      if (name === SECRET_KEY_FILENAME) {
+        fs.chmodSync(target, '600')
+      }
+    }
 
     // npm in the config directory runs one job at a time, so a restore
     // neither overlaps an App Store install nor the server dependencies one;
