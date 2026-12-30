@@ -16,6 +16,7 @@
  */
 
 import {
+  Context,
   SubscriptionManager as ISubscriptionManager,
   Unsubscribes,
   NormalizedDelta,
@@ -53,44 +54,49 @@ interface BusesMap {
 }
 
 /**
- * Rate limits the values of `stream` per key: a value is delivered at once,
- * and of those that follow within `minPeriod` ms only the latest, when the
- * period ends. The subscriber is thus never left without the current value.
+ * Rate limits the values of `stream` per context: a value is delivered at
+ * once, and of those that follow within `minPeriod` ms the latest of each
+ * source when the period ends. They keep the order they came in, so the
+ * subscriber ends up with the current value whichever source it is from.
  * Meta deltas pass unlimited: each may carry other fields than the last.
  */
 function limitRate(
   stream: Bacon.EventStream<NormalizedDelta>,
-  minPeriod: number,
-  keyOf: (normalizedDelta: NormalizedDelta) => string
+  minPeriod: number
 ): Bacon.EventStream<NormalizedDelta> {
   return Bacon.fromBinder<NormalizedDelta>((sink) => {
-    const periods = new Map<string, NodeJS.Timeout>()
-    const waiting = new Map<string, NormalizedDelta>()
+    const periods = new Map<Context, NodeJS.Timeout>()
+    const waiting = new Map<Context, Map<SourceRef, NormalizedDelta>>()
 
-    const deliver = (key: string, normalizedDelta: NormalizedDelta) => {
-      periods.set(key, setTimeout(endPeriod, minPeriod, key))
-      sink(normalizedDelta)
-    }
-    const endPeriod = (key: string) => {
-      const latest = waiting.get(key)
-      if (latest === undefined) {
-        periods.delete(key)
+    const startPeriod = (context: Context) =>
+      periods.set(context, setTimeout(endPeriod, minPeriod, context))
+
+    const endPeriod = (context: Context) => {
+      const latestBySource = waiting.get(context)
+      if (latestBySource === undefined) {
+        periods.delete(context)
         return
       }
-      waiting.delete(key)
-      deliver(key, latest)
+      waiting.delete(context)
+      startPeriod(context)
+      for (const latest of latestBySource.values()) {
+        if (sink(latest) === Bacon.noMore) return
+      }
     }
 
     const unsubscribe = stream.onValue((normalizedDelta) => {
-      if (normalizedDelta.isMeta) {
+      const { context, $source, isMeta } = normalizedDelta
+      if (isMeta) {
         sink(normalizedDelta)
-        return
-      }
-      const key = keyOf(normalizedDelta)
-      if (periods.has(key)) {
-        waiting.set(key, normalizedDelta)
+      } else if (!periods.has(context)) {
+        startPeriod(context)
+        sink(normalizedDelta)
       } else {
-        deliver(key, normalizedDelta)
+        const latestBySource = waiting.get(context) ?? new Map()
+        // A key set again keeps its place in a Map, so it is removed first.
+        latestBySource.delete($source)
+        latestBySource.set($source, normalizedDelta)
+        waiting.set(context, latestBySource)
       }
     })
     return () => {
@@ -571,15 +577,9 @@ function handleSubscribeRow(
           // path delivered first. Root identity data also arrives on AIS
           // static-report cadence, far slower than any practical period.
           debug('limiting rate')
-          // The preferred stream carries one value per path, whichever source
-          // it comes from. Keyed by source, a value still waiting from the
-          // previous source would arrive after the current one.
-          const perSource = sourcePolicy === 'all' || !!perSubEngine
           filteredBus = limitRate(
             filteredBus ?? bus.filter(filter),
-            minPeriodValue,
-            ({ context, $source }) =>
-              perSource ? `${context}:${$source}` : context
+            minPeriodValue
           )
         }
       } else if (

@@ -7,6 +7,7 @@ import {
   Timestamp
 } from '@signalk/server-api'
 import { expect } from 'chai'
+import { getToPreferredDelta } from '../src/deltaPriority'
 import { StreamBundle } from '../src/streambundle'
 import SubscriptionManager from '../src/subscriptionmanager'
 
@@ -18,6 +19,7 @@ const TIMESTAMP = '2026-01-01T00:00:00.000Z' as Timestamp
 const SOG_PATH = 'navigation.speedOverGround' as Path
 const SOURCE_A = 'test.a' as SourceRef
 const SOURCE_B = 'test.b' as SourceRef
+const EXCLUDED_SOURCE = 'test.excluded' as SourceRef
 const META: MetaValue = { displayName: 'Speed' }
 
 const MIN_PERIOD = 60
@@ -61,7 +63,10 @@ describe('SubscriptionManager minPeriod', () => {
       ]
     })
 
-  const subscribe = (sourcePolicy: 'preferred' | 'all' = 'preferred') => {
+  const subscribe = (
+    sourcePolicy: 'preferred' | 'all' = 'preferred',
+    excludeSources?: SourceRef[]
+  ) => {
     new SubscriptionManager({
       streambundle: bundle,
       selfContext: SELF_CONTEXT,
@@ -73,7 +78,9 @@ describe('SubscriptionManager minPeriod', () => {
         filterReadDelta: (_user: unknown, delta: Delta) => delta,
         shouldFilterDeltas: () => false
       },
-      signalk: { root: {} }
+      signalk: { root: {} },
+      buildSubscriptionEngine: (refs: string[]) =>
+        getToPreferredDelta({ excludeIdentities: new Set(refs) })
     }).subscribe(
       {
         context: ALL_CONTEXTS,
@@ -84,7 +91,7 @@ describe('SubscriptionManager minPeriod', () => {
       (delta: Delta) => received.push(delta),
       undefined,
       sourcePolicy,
-      undefined
+      excludeSources
     )
   }
 
@@ -151,24 +158,32 @@ describe('SubscriptionManager minPeriod', () => {
     ])
   })
 
-  it("limits each source on its own under sourcePolicy 'all'", () => {
-    subscribe('all')
+  for (const sourcePolicy of ['preferred', 'all'] as const) {
+    it(`delivers the latest value of each source, the newest last (${sourcePolicy})`, async () => {
+      subscribe(sourcePolicy)
 
-    send(1, { $source: SOURCE_A })
-    send(2, { $source: SOURCE_B })
+      send(1, { $source: SOURCE_A })
+      send(2, { $source: SOURCE_B })
+      send(3, { $source: SOURCE_A })
+      send(4, { $source: SOURCE_A })
+      send(5, { $source: SOURCE_B })
+      expect(values()).to.deep.equal([1])
 
-    expect(values()).to.deep.equal([1, 2])
-  })
+      await wait(AFTER_ALL)
+      expect(values()).to.deep.equal([1, 4, 5])
+    })
+  }
 
-  it("ends on the latest value of any source under sourcePolicy 'preferred'", async () => {
-    subscribe('preferred')
+  it('ends on the newest value when sources are excluded', async () => {
+    subscribe('preferred', [EXCLUDED_SOURCE])
 
     send(1, { $source: SOURCE_A })
     send(2, { $source: SOURCE_A })
     send(3, { $source: SOURCE_B })
+    send(4, { $source: EXCLUDED_SOURCE })
 
     await wait(AFTER_ALL)
-    expect(values()).to.deep.equal([1, 3])
+    expect(values()).to.deep.equal([1, 2, 3])
   })
 
   it('passes meta deltas at once, without touching the waiting value', async () => {
