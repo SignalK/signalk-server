@@ -637,6 +637,17 @@ function setSelfSettings(app: ConfigApp): boolean {
   return uuidGenerated
 }
 
+function playsBackRecordedTimestamps(app: ConfigApp): boolean {
+  return (
+    !app.argv['override-timestamps'] &&
+    Boolean(
+      app.argv.data ||
+      app.argv['sample-nmea0183-data'] ||
+      app.argv['sample-n2k-data']
+    )
+  )
+}
+
 function readSettingsFile(app: ConfigApp) {
   const settings = getSettingsFilename(app)
   if (!app.argv.s && !fs.existsSync(settings)) {
@@ -648,7 +659,12 @@ function readSettingsFile(app: ConfigApp) {
     // enforce staleness from the start. Installations that predate the
     // enforcer have a settings file without the key and stay opt-in, and a
     // path named in SIGNALK_NODE_SETTINGS is treated like one given with -s.
-    if (!process.env.SIGNALK_NODE_SETTINGS) {
+    // A run that plays back recorded data with its recorded timestamps is no
+    // installation: against the current clock all of it would be stale.
+    if (
+      !process.env.SIGNALK_NODE_SETTINGS &&
+      !playsBackRecordedTimestamps(app)
+    ) {
       app.config.settings.enforceDataTimeouts = true
     }
   } else {

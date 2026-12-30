@@ -69,6 +69,42 @@ describe('settings defaults on fresh install', () => {
     expect(app.config.settings.enforceDataTimeouts).to.equal(undefined)
   })
 
+  describe('playing back a raw log', () => {
+    let savedArgv: string[]
+
+    beforeEach(() => {
+      savedArgv = process.argv
+    })
+
+    afterEach(() => {
+      process.argv = savedArgv
+    })
+
+    const playBack = (...flags: string[]) => {
+      // load() reads the command line itself
+      process.argv = [
+        savedArgv[0],
+        savedArgv[1],
+        '--data',
+        path.join(dir, 'recorded.log'),
+        ...flags
+      ]
+      const app = makeApp(dir)
+      load(app)
+      return app
+    }
+
+    it('does not seed enforceDataTimeouts while the recorded timestamps are kept', () => {
+      expect(playBack().config.settings.enforceDataTimeouts).to.equal(undefined)
+    })
+
+    it('seeds enforceDataTimeouts when the timestamps are replaced with now', () => {
+      expect(
+        playBack('--override-timestamps').config.settings.enforceDataTimeouts
+      ).to.equal(true)
+    })
+  })
+
   it('leaves enforceDataTimeouts unset when a settings file predates it', () => {
     fs.writeFileSync(
       path.join(dir, 'settings.json'),
