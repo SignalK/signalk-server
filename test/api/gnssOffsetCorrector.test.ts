@@ -1477,3 +1477,158 @@ describe('GnssOffsetCorrector heading freshness', function () {
     })
   })
 })
+
+describe('GnssOffsetCorrector position offset', function () {
+  const GNSS1 = {
+    sensorId: 'gnss1',
+    $source: 'n2k.0.5',
+    fromBow: 18,
+    fromCenter: -4
+  }
+  const GNSS2 = {
+    sensorId: 'gnss2',
+    $source: 'n2k.0.6',
+    fromBow: 15,
+    fromCenter: 3
+  }
+  const LENGTH = { 'design.length.value': { overall: 20 } }
+  const HEADING = { 'navigation.headingTrue.value': 0 }
+  let now = 0
+
+  beforeEach(function () {
+    now = 1000000
+  })
+
+  async function start(opts: AppEnvOptions) {
+    const env = makeApp(opts)
+    const corrector = new GnssOffsetCorrector(env.app, () => now)
+    await corrector.start()
+    return corrector
+  }
+
+  it('gives the base data offsets without gnssSensors rows', async function () {
+    const corrector = await start({
+      selfPaths: {
+        'sensors.gps.fromBow.value': 7,
+        'sensors.gps.fromCenter.value': 1,
+        'navigation.position.$source': 'n2k.0.5'
+      }
+    })
+    expect(corrector.positionOffset()).to.deep.equal({
+      fromBow: 7,
+      fromCenter: 1
+    })
+  })
+
+  it('leaves fromCenter out when the base data has none', async function () {
+    const corrector = await start({
+      selfPaths: { 'sensors.gps.fromBow.value': 7 }
+    })
+    expect(corrector.positionOffset()).to.deep.equal({ fromBow: 7 })
+  })
+
+  it('gives nothing without gnssSensors rows or base data', async function () {
+    const corrector = await start({})
+    expect(corrector.positionOffset()).to.equal(undefined)
+  })
+
+  it("gives the publishing sensor's offset when correction is off", async function () {
+    const corrector = await start({
+      gnssSensors: [GNSS1, GNSS2],
+      selfPaths: { ...LENGTH, 'navigation.position.$source': 'n2k.0.6' }
+    })
+    expect(corrector.positionOffset()).to.deep.equal({
+      fromBow: 15,
+      fromCenter: 3
+    })
+    expect(corrector.positionOffset('n2k.0.5')).to.deep.equal({
+      fromBow: 18,
+      fromCenter: -4
+    })
+  })
+
+  it('matches a source given by its alias', async function () {
+    const corrector = await start({
+      gnssSensors: [GNSS1],
+      canonicalMap: { 'n2k.0.12': 'n2k.0.5' }
+    })
+    expect(corrector.positionOffset('n2k.0.12')).to.deep.equal({
+      fromBow: 18,
+      fromCenter: -4
+    })
+  })
+
+  it("gives the CCRP in 'replace' mode while correcting", async function () {
+    const corrector = await start({
+      gnssSensors: [GNSS1],
+      gnssCorrection: 'replace',
+      selfPaths: { ...LENGTH, ...HEADING }
+    })
+    expect(corrector.positionOffset('n2k.0.5')).to.deep.equal({
+      fromBow: 10,
+      fromCenter: 0
+    })
+  })
+
+  it("gives the sensor's offset in 'replace' mode without a heading", async function () {
+    const corrector = await start({
+      gnssSensors: [GNSS1],
+      gnssCorrection: 'replace',
+      selfPaths: LENGTH
+    })
+    expect(corrector.positionOffset('n2k.0.5')).to.deep.equal({
+      fromBow: 18,
+      fromCenter: -4
+    })
+  })
+
+  it("gives the sensor's offset in 'replace' mode without vessel length", async function () {
+    const corrector = await start({
+      gnssSensors: [GNSS1],
+      gnssCorrection: 'replace',
+      selfPaths: HEADING
+    })
+    expect(corrector.positionOffset('n2k.0.5')).to.deep.equal({
+      fromBow: 18,
+      fromCenter: -4
+    })
+  })
+
+  it("gives the CCRP for a sensor's .ccrp source in 'both' mode", async function () {
+    const corrector = await start({
+      gnssSensors: [GNSS1],
+      gnssCorrection: 'both',
+      selfPaths: { ...LENGTH, ...HEADING }
+    })
+    expect(corrector.positionOffset('gnss1.ccrp')).to.deep.equal({
+      fromBow: 10,
+      fromCenter: 0
+    })
+    expect(corrector.positionOffset('n2k.0.5')).to.deep.equal({
+      fromBow: 18,
+      fromCenter: -4
+    })
+  })
+
+  it('gives nothing for a source matching no sensor', async function () {
+    const corrector = await start({
+      gnssSensors: [GNSS1],
+      selfPaths: { 'sensors.gps.fromBow.value': 18 }
+    })
+    expect(corrector.positionOffset('n2k.0.9')).to.equal(undefined)
+    expect(corrector.positionOffset('other.ccrp')).to.equal(undefined)
+  })
+
+  it('gives the reference point when there is no position source', async function () {
+    const single = await start({ gnssSensors: [GNSS1], selfPaths: LENGTH })
+    expect(single.positionOffset()).to.deep.equal({
+      fromBow: 18,
+      fromCenter: -4
+    })
+    const several = await start({
+      gnssSensors: [GNSS1, GNSS2],
+      selfPaths: LENGTH
+    })
+    expect(several.positionOffset()).to.equal(undefined)
+  })
+})

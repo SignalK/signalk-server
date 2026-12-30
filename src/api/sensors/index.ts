@@ -2,6 +2,12 @@ import { createDebug } from '../../debug'
 const debug = createDebug('signalk-server:api:sensors')
 
 import { IRouter, Request, Response } from 'express'
+import {
+  GnssConfiguration,
+  PositionOffset,
+  SensorsApi as PluginSensorsApi,
+  SourceRef
+} from '@signalk/server-api'
 import { SignalKMessageHub, WithConfig } from '../../app'
 import { ConfigApp } from '../../config/config'
 import { WithSecurityStrategy } from '../../security'
@@ -27,11 +33,25 @@ export interface SensorsApplication
   gnssOffsetCorrector?: GnssOffsetCorrector
 }
 
-export class SensorsApi {
+export class SensorsApi implements PluginSensorsApi {
   constructor(private app: SensorsApplication) {}
 
   async start(): Promise<void> {
     this.initSensorsRoutes()
+  }
+
+  getGnssConfiguration(): GnssConfiguration {
+    return {
+      correction: this.app.config.settings.gnssCorrection ?? 'off',
+      sensors: (this.app.config.settings.gnssSensors ?? []).map((s) => ({
+        ...s
+      })),
+      status: this.gnssStatus()
+    }
+  }
+
+  getPositionOffset(sourceRef?: SourceRef): PositionOffset | undefined {
+    return this.app.gnssOffsetCorrector?.positionOffset(sourceRef)
   }
 
   private updateAllowed(request: Request): boolean {
@@ -77,11 +97,7 @@ export class SensorsApi {
 
     this.app.get(`${SENSORS_API_PATH}/gnss`, (req: Request, res: Response) => {
       debug.enabled && debug(`** ${req.method} ${req.path}`)
-      res.json({
-        correction: this.app.config.settings.gnssCorrection ?? 'off',
-        sensors: this.app.config.settings.gnssSensors ?? [],
-        status: this.gnssStatus()
-      })
+      res.json(this.getGnssConfiguration())
     })
 
     this.app.put(`${SENSORS_API_PATH}/gnss`, (req: Request, res: Response) => {

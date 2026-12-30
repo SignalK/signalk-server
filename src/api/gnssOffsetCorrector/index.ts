@@ -1,9 +1,12 @@
 import {
   Context,
   Delta,
+  GnssCorrectionMode,
+  GnssCorrectionStatus,
   NormalizedDelta,
   Path,
   PathValue,
+  PositionOffset,
   SourceRef,
   Update
 } from '@signalk/server-api'
@@ -63,19 +66,7 @@ const MIN_COG_SPEED = 1.5433
 const GPS_FROM_BOW_PATH = 'sensors.gps.fromBow' as Path
 const GPS_FROM_CENTER_PATH = 'sensors.gps.fromCenter' as Path
 
-export type GnssCorrectionMode = 'off' | 'replace' | 'both'
-
-// Snapshot of whether vessel reference point correction can currently run, for
-// the sensors API GET response and the admin UI. `active` is true only when a
-// correction mode is selected and both required inputs (vessel length and
-// the vessel's orientation: a heading, or course over ground while making
-// way) are available. `blocked` names the missing input so the UI
-// can prompt the user to supply it.
-export interface GnssCorrectionStatus {
-  mode: GnssCorrectionMode
-  active: boolean
-  blocked?: 'no-length' | 'no-heading'
-}
+export type { GnssCorrectionMode, GnssCorrectionStatus }
 
 // Age is measured by server arrival time rather than the delta timestamp,
 // which comes from the provider and is not guaranteed to match the server
@@ -413,6 +404,54 @@ export class GnssOffsetCorrector {
       return [...this.lookup.values()][0].offset
     }
     return null
+  }
+
+  // Where on the hull navigation.position from sourceRef is: the CCRP for
+  // positions this corrector moved there, the sensor's offset for ones it
+  // passed through. Without gnssSensors rows the base data offsets stand. A
+  // source matching no row has no known offset.
+  positionOffset(sourceRef?: string): PositionOffset | undefined {
+    const ref =
+      sourceRef ??
+      (_get(this.app.signalk.self, 'navigation.position.$source') as
+        string | undefined)
+    const rows = this.app.config.settings.gnssSensors ?? []
+    if (rows.length === 0) return this.baseDataOffset()
+    if (typeof ref !== 'string' || ref.length === 0) {
+      const reference = this.referencePoint()
+      return reference ? { ...reference } : undefined
+    }
+    const lengthOverall = this.readLengthOverall()
+    const ccrp =
+      lengthOverall !== undefined
+        ? { fromBow: lengthOverall / 2, fromCenter: 0 }
+        : undefined
+    if (
+      ref.endsWith(CCRP_SOURCE_SUFFIX) &&
+      rows.some((r) => `${r.sensorId}${CCRP_SOURCE_SUFFIX}` === ref)
+    ) {
+      return ccrp
+    }
+    const entry = this.lookup.get(
+      this.app.deltaCache.canonicaliseSourceRef(ref)
+    )
+    if (!entry) return undefined
+    if (this.mode === 'replace' && ccrp && this.getStatus().active) {
+      return ccrp
+    }
+    return { ...entry.offset }
+  }
+
+  private baseDataOffset(): PositionOffset | undefined {
+    const self = this.app.signalk.self
+    const fromBow = _get(self, `${GPS_FROM_BOW_PATH}.value`)
+    if (typeof fromBow !== 'number' || !Number.isFinite(fromBow)) {
+      return undefined
+    }
+    const fromCenter = _get(self, `${GPS_FROM_CENTER_PATH}.value`)
+    return typeof fromCenter === 'number' && Number.isFinite(fromCenter)
+      ? { fromBow, fromCenter }
+      : { fromBow }
   }
 
   // Deferred so it runs outside the delta chain (heading transitions are
