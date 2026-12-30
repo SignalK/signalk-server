@@ -160,6 +160,27 @@ describe('PathDisplayName', () => {
     expect(await findByText('Save failed')).toBeInTheDocument()
   })
 
+  it('restores a blank stored displayName when the PUT is rejected', async () => {
+    asAdmin()
+    setMeta({ [PATH]: { displayName: ' ' } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status: 401 }))
+    )
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const { getByRole, findByText } = render(
+      <PathDisplayName context="self" path={PATH} />
+    )
+    fireEvent.click(getByRole('button'))
+    const input = getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'New name' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    expect(await findByText('Save failed')).toBeInTheDocument()
+    expect(useStore.getState().signalkMeta['self'][PATH].displayName).toBe(' ')
+  })
+
   it('URL-encodes path segments in the PUT request', () => {
     asAdmin()
     setMeta({})

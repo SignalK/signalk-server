@@ -76,13 +76,16 @@ const PathDisplayName: React.FC<PathDisplayNameProps> = ({ context, path }) => {
 
   const saveName = (trimmed: string) => {
     if (trimmed !== (name ?? '')) {
-      // Editable rows resolve at their own path only, so the previous
-      // value for a revert is simply the currently shown name. Revert
+      // Editable rows resolve at their own path only, so a revert puts
+      // back the value stored there, also a blank one that shows as no
+      // name. Revert
       // and failure flag write to the global store / state directly, so
       // they behave the same even if the virtualized row unmounts while
       // the request is in flight — deliberately no AbortController,
       // which would falsely revert a write the server already accepted.
-      const previous = name ?? null
+      const stored =
+        useStore.getState().signalkMeta[context]?.[path]?.displayName
+      const previous = typeof stored === 'string' ? stored : null
       // Rapid consecutive saves can settle out of order; only the
       // latest request may revert the store or toggle the failure flag,
       // otherwise a stale rejection would clobber the newer optimistic
