@@ -52,6 +52,56 @@ interface BusesMap {
   [path: Path]: Bacon.Bus<NormalizedDelta>
 }
 
+/**
+ * Rate limits the values of `stream` per key: a value is delivered at once,
+ * and of those that follow within `minPeriod` ms only the latest, when the
+ * period ends. The subscriber is thus never left without the current value.
+ * Meta deltas pass unlimited: each may carry other fields than the last.
+ */
+function limitRate(
+  stream: Bacon.EventStream<NormalizedDelta>,
+  minPeriod: number,
+  keyOf: (normalizedDelta: NormalizedDelta) => string
+): Bacon.EventStream<NormalizedDelta> {
+  return Bacon.fromBinder<NormalizedDelta>((sink) => {
+    const periods = new Map<string, NodeJS.Timeout>()
+    const waiting = new Map<string, NormalizedDelta>()
+
+    const deliver = (key: string, normalizedDelta: NormalizedDelta) => {
+      periods.set(key, setTimeout(endPeriod, minPeriod, key))
+      sink(normalizedDelta)
+    }
+    const endPeriod = (key: string) => {
+      const latest = waiting.get(key)
+      if (latest === undefined) {
+        periods.delete(key)
+        return
+      }
+      waiting.delete(key)
+      deliver(key, latest)
+    }
+
+    const unsubscribe = stream.onValue((normalizedDelta) => {
+      if (normalizedDelta.isMeta) {
+        sink(normalizedDelta)
+        return
+      }
+      const key = keyOf(normalizedDelta)
+      if (periods.has(key)) {
+        waiting.set(key, normalizedDelta)
+      } else {
+        deliver(key, normalizedDelta)
+      }
+    })
+    return () => {
+      unsubscribe()
+      periods.forEach((period) => clearTimeout(period))
+      periods.clear()
+      waiting.clear()
+    }
+  })
+}
+
 // Run a delta through a per-subscription priority engine and return
 // the filtered delta, or null if every update was emptied. The
 // engine mutates update.values in place (a clone is made first so
@@ -517,12 +567,19 @@ function handleSubscribeRow(
         } else if (key !== '') {
           // Timing policies are not applied on the '' bus (flattened rows
           // included): the stream carries values for multiple paths, so a
-          // shared debounce would drop values of one path because another
+          // shared limit would hold back values of one path because another
           // path delivered first. Root identity data also arrives on AIS
           // static-report cadence, far slower than any practical period.
-          debug('debouncing')
-          filteredBus = (filteredBus ?? bus.filter(filter)).debounceImmediate(
-            minPeriodValue
+          debug('limiting rate')
+          // The preferred stream carries one value per path, whichever source
+          // it comes from. Keyed by source, a value still waiting from the
+          // previous source would arrive after the current one.
+          const perSource = sourcePolicy === 'all' || !!perSubEngine
+          filteredBus = limitRate(
+            filteredBus ?? bus.filter(filter),
+            minPeriodValue,
+            ({ context, $source }) =>
+              perSource ? `${context}:${$source}` : context
           )
         }
       } else if (

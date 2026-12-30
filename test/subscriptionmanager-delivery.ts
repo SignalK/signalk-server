@@ -101,6 +101,10 @@ describe('SubscriptionManager delivery', () => {
     dispatch(bundle, valueDelta(SELF_CONTEXT, HEADING_PATH, HEADING))
   })
 
+  afterEach(() => {
+    unsubscribes.forEach((unsubscribe) => unsubscribe())
+  })
+
   it('delivers every matching delta once for a wildcard row', () => {
     subscribe([{ path: ALL_PATHS }])
 
