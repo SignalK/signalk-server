@@ -30,7 +30,6 @@ describe('Discovery document at /signalk', function () {
       `http://localhost:${port}/signalk/v1/api/`
     )
     expect(endpoints.v2).to.deep.equal({
-      version: endpoints.v1.version,
       'signalk-http': `http://localhost:${port}/signalk/v2/api/`
     })
   })

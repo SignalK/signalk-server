@@ -308,7 +308,6 @@ module.exports = function (app) {
           endpoints: {
             v1: services,
             v2: {
-              version: getVersion(),
               'signalk-http': httpProtocol + host + apiV2PathPrefix
             }
           },

@@ -97,7 +97,6 @@ Using a Web browser enter the following URL: `http://127.0.0.1:3000/signalk` whi
             "signalk-tcp":"tcp://127.0.0.1:3858"
         },
         "v2":{
-            "version":"2.0.0",
             "signalk-http":"http://127.0.0.1:3000/signalk/v2/api/"
         }
     },

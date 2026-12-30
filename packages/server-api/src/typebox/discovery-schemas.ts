@@ -41,16 +41,10 @@ export const V1EndpointSchema = Type.Object(
  */
 export const V2EndpointSchema = Type.Object(
   {
-    version: Type.String({
-      description: 'Version of the Signal K API',
-      examples: ['2.0.0']
-    }),
-    'signalk-http': Type.Optional(
-      Type.String({
-        description: "Address of the server's v2 http API.",
-        examples: ['http://192.168.1.88:3000/signalk/v2/api/']
-      })
-    )
+    'signalk-http': Type.String({
+      description: "Address of the server's v2 http API.",
+      examples: ['http://192.168.1.88:3000/signalk/v2/api/']
+    })
   },
   { $id: 'V2Endpoint' }
 )
