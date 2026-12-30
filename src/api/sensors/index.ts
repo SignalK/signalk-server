@@ -4,9 +4,7 @@ const debug = createDebug('signalk-server:api:sensors')
 import { IRouter, Request, Response } from 'express'
 import {
   GnssConfiguration,
-  PositionOffset,
-  SensorsApi as PluginSensorsApi,
-  SourceRef
+  SensorsApi as PluginSensorsApi
 } from '@signalk/server-api'
 import { SignalKMessageHub, WithConfig } from '../../app'
 import { ConfigApp } from '../../config/config'
@@ -48,10 +46,6 @@ export class SensorsApi implements PluginSensorsApi {
       })),
       status: this.gnssStatus()
     }
-  }
-
-  getPositionOffset(sourceRef?: SourceRef): PositionOffset | undefined {
-    return this.app.gnssOffsetCorrector?.positionOffset(sourceRef)
   }
 
   private updateAllowed(request: Request): boolean {

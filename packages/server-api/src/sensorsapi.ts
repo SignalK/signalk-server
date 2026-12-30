@@ -1,5 +1,3 @@
-import { SourceRef } from './deltas'
-
 /**
  * How configured GNSS antenna offsets are applied to `navigation.position`:
  *
@@ -57,19 +55,6 @@ export interface GnssConfiguration {
 }
 
 /**
- * Where a position is on the hull.
- *
- * @category Sensors API
- * @property fromBow - Metres aft of the bow.
- * @property fromCenter - Metres to starboard of the centerline (negative to
- * port), absent when not known.
- */
-export interface PositionOffset {
-  fromBow: number
-  fromCenter?: number
-}
-
-/**
  * GNSS sensor configuration from the server's sensors API
  * (`/signalk/v2/api/vessels/self/sensors`), for use by plugins.
  *
@@ -82,31 +67,6 @@ export interface SensorsApi {
    * @category Sensors API
    */
   getGnssConfiguration(): GnssConfiguration
-
-  /**
-   * Where on the hull `navigation.position` from a source is, for plugins
-   * that place the hull, or its bow, around the vessel position.
-   *
-   * Accounts for the server's correction: a position the server moved to
-   * the vessel reference point gives half the vessel length aft of the bow
-   * on the centerline, one passed through gives the offset of the sensor
-   * that published it. Without configured GNSS sensors it gives
-   * `sensors.gps.fromBow` / `sensors.gps.fromCenter`.
-   *
-   * @param sourceRef - Source of the position. Defaults to the source of
-   * the current `navigation.position`.
-   * @returns `undefined` when the offset is not known, for example for a
-   * source that matches no configured sensor.
-   *
-   * @example
-   * ```ts
-   * const offset = app.sensors.getPositionOffset()
-   * const bow = offset ? moveForward(position, heading, offset.fromBow) : position
-   * ```
-   *
-   * @category Sensors API
-   */
-  getPositionOffset(sourceRef?: SourceRef): PositionOffset | undefined
 }
 
 /** @category Sensors API */

@@ -6,7 +6,6 @@ import {
   NormalizedDelta,
   Path,
   PathValue,
-  PositionOffset,
   SourceRef,
   Update
 } from '@signalk/server-api'
@@ -404,54 +403,6 @@ export class GnssOffsetCorrector {
       return [...this.lookup.values()][0].offset
     }
     return null
-  }
-
-  // Where on the hull navigation.position from sourceRef is: the CCRP for
-  // positions this corrector moved there, the sensor's offset for ones it
-  // passed through. Without gnssSensors rows the base data offsets stand. A
-  // source matching no row has no known offset.
-  positionOffset(sourceRef?: string): PositionOffset | undefined {
-    const ref =
-      sourceRef ??
-      (_get(this.app.signalk.self, 'navigation.position.$source') as
-        string | undefined)
-    const rows = this.app.config.settings.gnssSensors ?? []
-    if (rows.length === 0) return this.baseDataOffset()
-    if (typeof ref !== 'string' || ref.length === 0) {
-      const reference = this.referencePoint()
-      return reference ? { ...reference } : undefined
-    }
-    const lengthOverall = this.readLengthOverall()
-    const ccrp =
-      lengthOverall !== undefined
-        ? { fromBow: lengthOverall / 2, fromCenter: 0 }
-        : undefined
-    if (
-      ref.endsWith(CCRP_SOURCE_SUFFIX) &&
-      rows.some((r) => `${r.sensorId}${CCRP_SOURCE_SUFFIX}` === ref)
-    ) {
-      return ccrp
-    }
-    const entry = this.lookup.get(
-      this.app.deltaCache.canonicaliseSourceRef(ref)
-    )
-    if (!entry) return undefined
-    if (this.mode === 'replace' && ccrp && this.getStatus().active) {
-      return ccrp
-    }
-    return { ...entry.offset }
-  }
-
-  private baseDataOffset(): PositionOffset | undefined {
-    const self = this.app.signalk.self
-    const fromBow = _get(self, `${GPS_FROM_BOW_PATH}.value`)
-    if (typeof fromBow !== 'number' || !Number.isFinite(fromBow)) {
-      return undefined
-    }
-    const fromCenter = _get(self, `${GPS_FROM_CENTER_PATH}.value`)
-    return typeof fromCenter === 'number' && Number.isFinite(fromCenter)
-      ? { fromBow, fromCenter }
-      : { fromBow }
   }
 
   // Deferred so it runs outside the delta chain (heading transitions are

@@ -1225,9 +1225,7 @@ module.exports = (theApp: any) => {
     delete (appCopy as any).notificationApi // expose only the plugin-specific methods
 
     appCopy.sensors = {
-      getGnssConfiguration: () => app.sensorsApi.getGnssConfiguration(),
-      getPositionOffset: (sourceRef?: SourceRef) =>
-        app.sensorsApi.getPositionOffset(sourceRef)
+      getGnssConfiguration: () => app.sensorsApi.getGnssConfiguration()
     }
     delete (appCopy as any).sensorsApi // expose only the plugin-specific methods
 
