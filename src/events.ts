@@ -37,7 +37,9 @@ export function startEvents(
  * footer on every page, SERVERSTATISTICS and PROVIDERSTATUS on the dashboard,
  * POSITION_SOURCES and GNSS_SENSORS on the read-only GNSS preferences, and
  * RECEIVE_LOGIN_STATUS drives the login state itself (the equivalent REST
- * route is deliberately public too).
+ * route is deliberately public too). ALERTSPROVIDER tells a display client
+ * whether alerts can be shown at all, as `GET /alerts/status` does for any
+ * user allowed to read.
  *
  * Everything else - server configuration, source and priority state, debug
  * settings, plugin and appstore activity - is admin-only. An allowlist rather
@@ -49,7 +51,8 @@ const NON_ADMIN_SERVER_EVENTS = new Set([
   'PROVIDERSTATUS',
   'POSITION_SOURCES',
   'GNSS_SENSORS',
-  'RECEIVE_LOGIN_STATUS'
+  'RECEIVE_LOGIN_STATUS',
+  'ALERTSPROVIDER'
 ])
 
 export function startServerEvents(

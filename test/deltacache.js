@@ -164,6 +164,11 @@ const expectedOrder = [
 const EMIT_DEBOUNCE_MS = 1000
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// The server publishes each connection's delta rates under providers.<id>
+// on a timer, so whether they are cached yet depends on startup timing.
+const RATES_SOURCE = 'signalk-server'
+const isRateDelta = (delta) => delta.updates[0].$source === RATES_SOURCE
+
 describe('Deltacache', () => {
   let doStop, theServer, doSendADelta
 
@@ -194,6 +199,7 @@ describe('Deltacache', () => {
 
     delete self.imaginary
     delete self.navigation.course //FIXME until in schema
+    delete self.providers
     fullTree.should.be.validSignalK
   })
 
@@ -201,6 +207,7 @@ describe('Deltacache', () => {
     var deltas = theServer.app.deltaCache
       .getCachedDeltas(() => true, null)
       .filter((delta) => delta.updates[0].$source !== 'courseApi')
+      .filter((delta) => !isRateDelta(delta))
     // console.log(JSON.stringify(deltas, null, 2))
     deltas.length.should.equal(expectedOrder.length)
     for (var i = 0; i < expectedOrder.length; i++) {
@@ -221,6 +228,8 @@ describe('Deltacache', () => {
     const self = _.get(fullTree, fullTree.self)
     delete self.imaginary
     delete self.navigation.course //FIXME until in schema
+    delete self.providers
+    delete fullTree.sources[RATES_SOURCE]
     fullTree.should.be.validSignalK
     fullTree.sources.should.deep.equal({
       defaults: {},
@@ -510,6 +519,226 @@ describe('Deltacache', () => {
           path.startsWith('notifications').should.equal(false)
         }
       })
+  })
+
+  it('removePath forgets every source of one path and nothing else', function () {
+    const context = theServer.app.selfContext
+    for (const path of ['alerts.probe.removed', 'alerts.probe.kept']) {
+      for (const $source of ['n2k.a', 'n2k.b']) {
+        theServer.app.deltaCache.onValue({
+          context,
+          $source,
+          source: { label: $source },
+          timestamp: '2024-01-15T10:30:00.000Z',
+          path,
+          value: { priority: 'alarm', state: 'normal' }
+        })
+      }
+    }
+
+    theServer.app.deltaCache.removePath(context, 'alerts.probe.removed')
+
+    const cachedPaths = theServer.app.deltaCache
+      .getCachedDeltas((d) => d.context === context, null)
+      .flatMap((d) => d.updates[0].values ?? [])
+      .map((v) => v.path)
+    cachedPaths.should.not.include('alerts.probe.removed')
+    cachedPaths.should.include('alerts.probe.kept')
+  })
+
+  function cachedPathsOf(context) {
+    return theServer.app.deltaCache
+      .getCachedDeltas((d) => d.context === context, null)
+      .flatMap((d) => d.updates[0].values ?? [])
+      .map((v) => v.path)
+  }
+
+  function cacheNested(context, paths) {
+    for (const path of paths) {
+      for (const $source of ['n2k.a', 'n2k.b']) {
+        theServer.app.deltaCache.onValue({
+          context,
+          $source,
+          source: { label: $source },
+          timestamp: '2024-01-15T10:30:00.000Z',
+          path,
+          value: { priority: 'alarm', state: 'normal' }
+        })
+      }
+    }
+  }
+
+  it('removePath of a parent keeps the paths nested under it', function () {
+    const context = theServer.app.selfContext
+    cacheNested(context, ['alerts.nestA.parent', 'alerts.nestA.parent.child'])
+
+    theServer.app.deltaCache.removePath(context, 'alerts.nestA.parent')
+
+    const cachedPaths = cachedPathsOf(context)
+    cachedPaths.should.not.include('alerts.nestA.parent')
+    cachedPaths.should.include('alerts.nestA.parent.child')
+  })
+
+  it('removePath of a child keeps the parent path it sits under', function () {
+    const context = theServer.app.selfContext
+    cacheNested(context, ['alerts.nestB.parent', 'alerts.nestB.parent.child'])
+
+    theServer.app.deltaCache.removePath(context, 'alerts.nestB.parent.child')
+
+    const cachedPaths = cachedPathsOf(context)
+    cachedPaths.should.include('alerts.nestB.parent')
+    cachedPaths.should.not.include('alerts.nestB.parent.child')
+  })
+
+  it('removePath ignores a path the cache does not hold', function () {
+    const context = theServer.app.selfContext
+    ;(() =>
+      theServer.app.deltaCache.removePath(
+        context,
+        'alerts.__proto__.missing'
+      )).should.not.throw()
+    ;(() =>
+      theServer.app.deltaCache.removePath(
+        'vessels.unknown',
+        'alerts.probe.missing'
+      )).should.not.throw()
+  })
+
+  it('getMultiSourcePaths excludes alerts', function () {
+    // Seeded straight into the cache: the alerts API takes alerts.* values out
+    // of the delta chain, so a delta sent to the server never reaches here
+    // under two sources, and would pass this test without the exemption.
+    const alertValue = {
+      priority: 'alarm',
+      state: 'unacknowledged',
+      message: 'Oil pressure low'
+    }
+    for (const $source of ['n2k.a', 'n2k.b']) {
+      theServer.app.deltaCache.onValue({
+        context: theServer.app.selfContext,
+        $source,
+        source: { label: $source },
+        timestamp: '2024-01-15T10:30:00.000Z',
+        path: 'alerts.propulsion.port.oilPressureLow',
+        value: alertValue
+      })
+    }
+
+    for (const $source of ['n2k.a', 'n2k.b']) {
+      theServer.app.deltaCache.onValue({
+        context: theServer.app.selfContext,
+        $source,
+        source: { label: $source },
+        timestamp: '2024-01-15T10:30:00.000Z',
+        path: 'environment.wind.speedApparent',
+        value: 4.2
+      })
+    }
+
+    const paths = theServer.app.deltaCache.getMultiSourcePaths()
+    // Control: the same seeding on a measurement path does show up, so an
+    // absent alerts path means the exemption, not a test that seeds nothing.
+    paths.should.have.property('environment.wind.speedApparent')
+    paths.should.not.have.property('alerts.propulsion.port.oilPressureLow')
+    for (const path of Object.keys(paths)) {
+      path.startsWith('alerts').should.equal(false)
+    }
+  })
+
+  it('getSelfPathPublishers excludes alerts', function () {
+    for (const $source of ['n2k.a', 'n2k.b']) {
+      theServer.app.deltaCache.onValue({
+        context: theServer.app.selfContext,
+        $source,
+        source: { label: $source },
+        timestamp: '2024-01-15T10:30:00.000Z',
+        path: 'alerts.probe.selfpath',
+        value: { priority: 'alarm', message: 'probe' }
+      })
+      theServer.app.deltaCache.onValue({
+        context: theServer.app.selfContext,
+        $source,
+        source: { label: $source },
+        timestamp: '2024-01-15T10:30:00.000Z',
+        path: 'environment.probe.selfpath',
+        value: 3.4
+      })
+    }
+
+    const publishers = theServer.app.deltaCache.getSelfPathPublishers()
+    // Control: the same seeding on a measurement path does surface, so the
+    // absent alerts path is the exemption rather than seeding that went astray.
+    publishers.should.have.property('environment.probe.selfpath')
+    publishers.should.not.have.property('alerts.probe.selfpath')
+  })
+
+  it('getReconciledGroups excludes alerts', function () {
+    const settings = theServer.app.config.settings
+    const previousGroups = settings.priorityGroups
+    try {
+      for (const $source of ['groups.a', 'groups.b']) {
+        theServer.app.deltaCache.onValue({
+          context: theServer.app.selfContext,
+          $source,
+          source: { label: $source },
+          timestamp: '2024-01-15T10:30:00.000Z',
+          path: 'alerts.probe.groups',
+          value: { priority: 'alarm', message: 'probe' }
+        })
+        theServer.app.deltaCache.onValue({
+          context: theServer.app.selfContext,
+          $source,
+          source: { label: $source },
+          timestamp: '2024-01-15T10:30:00.000Z',
+          path: 'environment.probe.groups',
+          value: 3.4
+        })
+      }
+      // Reconciled groups are built from the saved groups, so without one
+      // there is nothing to be included in and the assertion proves nothing.
+      settings.priorityGroups = [
+        { id: 'alerts.exemption.group', sources: ['groups.a', 'groups.b'] }
+      ]
+
+      const grouped = theServer.app.deltaCache
+        .getReconciledGroups()
+        .flatMap((group) => group.paths ?? [])
+      grouped.should.include('environment.probe.groups')
+      grouped.should.not.include('alerts.probe.groups')
+    } finally {
+      settings.priorityGroups = previousGroups
+    }
+  })
+
+  it('getMultiSourcePaths ignores a persisted override on an alerts path', function () {
+    for (const path of ['alerts.probe.persisted', 'environment.probe.wind']) {
+      for (const $source of ['n2k.a', 'n2k.b']) {
+        theServer.app.deltaCache.onValue({
+          context: theServer.app.selfContext,
+          $source,
+          source: { label: $source },
+          timestamp: '2024-01-15T10:30:00.000Z',
+          path,
+          value: path.startsWith('alerts') ? { priority: 'alarm' } : 4.2
+        })
+      }
+    }
+    const settings = theServer.app.config.settings
+    const previous = settings.priorityOverrides
+    settings.priorityOverrides = {
+      'alerts.probe.persisted': [
+        { sourceRef: 'n2k.a' },
+        { sourceRef: 'n2k.b' }
+      ],
+      'environment.probe.wind': [{ sourceRef: 'n2k.a' }, { sourceRef: 'n2k.b' }]
+    }
+    try {
+      const paths = theServer.app.deltaCache.getMultiSourcePaths()
+      paths.should.have.property('environment.probe.wind')
+      paths.should.not.have.property('alerts.probe.persisted')
+    } finally {
+      settings.priorityOverrides = previous
+    }
   })
 
   it('getMultiSourcePaths surfaces fan-out paths even with one publisher', function () {
@@ -1217,6 +1446,35 @@ describe('Deltacache', () => {
       .finally(() => {
         delete settings.priorityGroups
       })
+  })
+
+  it('pruneContexts keeps a stale context the caller holds', function () {
+    const kept = 'vessels.urn:mrn:imo:mmsi:230000001'
+    const pruned = 'vessels.urn:mrn:imo:mmsi:230000002'
+    const deltaCache = theServer.app.deltaCache
+    for (const context of [kept, pruned]) {
+      deltaCache.onValue({
+        context,
+        $source: 'ais.1',
+        source: { label: 'ais.1' },
+        timestamp: '2024-01-15T10:30:00.000Z',
+        path: 'navigation.speedOverGround',
+        value: 1
+      })
+      // Aged by hand so the sweep below reaches only these two contexts,
+      // not the rest of the shared server's cache.
+      deltaCache.lastModifieds[context] = 0
+    }
+    const ONE_HOUR_SECONDS = 3600
+
+    deltaCache.pruneContexts(ONE_HOUR_SECONDS, (context) => context === kept)
+
+    const vessels = deltaCache.cache.vessels
+    vessels.should.have.property('urn:mrn:imo:mmsi:230000001')
+    vessels.should.not.have.property('urn:mrn:imo:mmsi:230000002')
+
+    deltaCache.pruneContexts(ONE_HOUR_SECONDS, () => false)
+    vessels.should.not.have.property('urn:mrn:imo:mmsi:230000001')
   })
 
   it('deleteContext removes the context entries from preferredSources', function () {

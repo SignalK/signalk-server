@@ -1,0 +1,41 @@
+{
+  "name": "@signalk/alerts-provider",
+  "version": "1.0.0",
+  "description": "Alerts provider plugin for Signal K Server: alert lifecycle, escalation and persistence.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "keywords": [
+    "signalk-node-server-plugin",
+    "signalk-category-utility",
+    "signalk",
+    "alerts"
+  ],
+  "repository": {
+    "url": "git+https://github.com/SignalK/signalk-server.git",
+    "type": "git",
+    "directory": "packages/alerts-provider-plugin"
+  },
+  "author": "Matti Airas",
+  "license": "Apache-2.0",
+  "signalk": {
+    "displayName": "Alerts Provider"
+  },
+  "engines": {
+    "node": ">=22.13.0 <23 || >=23.4.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "watch": "npm run build -- -w",
+    "prettier": "prettier -w ./src",
+    "lint": "eslint --fix",
+    "format": "npm run prettier  && npm run lint",
+    "prepublishOnly": "npm run build",
+    "test": "npm run build"
+  },
+  "dependencies": {
+    "@signalk/server-api": "^2.37.0",
+    "@sinclair/typebox": "^0.34.49"
+  },
+  "devDependencies": {},
+  "signalk-plugin-enabled-by-default": true
+}

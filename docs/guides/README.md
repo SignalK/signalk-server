@@ -1,6 +1,7 @@
 ---
 title: Guides
 children:
+  - alerts.md
   - anchoralarm/anchoralarm.md
   - datalogging/datalogging.md
   - navdataserver/navdataserver.md
@@ -12,6 +13,7 @@ children:
 
 These guides will help you understand and use various features of the Signal K server. Using the server for a specific use case often involves one or more plugins.
 
+- [Alerts](alerts.md) - Understand alerts: priorities, acknowledging and silencing, escalation, and the alerts provider plugin
 - [Unit Preferences](unitpreferences.md) - Learn how to configure and use unit preferences for automatic unit conversion
 - [Setting up an NMEA 0183 Navigation Data Server](navdataserver/navdataserver.md) - Learn how to set up Signal K as your boat's navigation data server
 - [Data Logging](datalogging/datalogging.md) - Configure and use Signal K's data logging capabilities

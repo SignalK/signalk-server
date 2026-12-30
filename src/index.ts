@@ -45,6 +45,8 @@ import path from 'path'
 import { startApis } from './api'
 import type { CourseApi } from './api/course'
 import type { HistoryApiHttpRegistry } from './api/history'
+import type { AlertsApiRegistry } from './api/alerts/registry'
+import type { AlertDeltas } from './api/alerts/deltas'
 import { ServerApp, SignalKMessageHub, WithConfig } from './app'
 import { ConfigApp, load, sendBaseDeltas } from './config/config'
 import { createDebug } from './debug'
@@ -715,11 +717,18 @@ class Server {
 
     this.app.intervals = []
 
+    // Read at each sweep: the alerts API starts after these timers, and a
+    // reload replaces it.
+    const holdsActiveAlerts = (context: string) =>
+      (app as { alertDeltas?: AlertDeltas }).alertDeltas?.holdsActiveAlerts(
+        context
+      ) === true
     this.app.intervals.push(
       setInterval(
         app.signalk.pruneContexts.bind(
           app.signalk,
-          (app.config.settings.pruneContextsMinutes || 60) * 60
+          (app.config.settings.pruneContextsMinutes || 60) * 60,
+          holdsActiveAlerts
         ),
         60 * 1000
       )
@@ -728,7 +737,8 @@ class Server {
       setInterval(
         app.deltaCache.pruneContexts.bind(
           app.deltaCache,
-          (app.config.settings.pruneContextsMinutes || 60) * 60
+          (app.config.settings.pruneContextsMinutes || 60) * 60,
+          holdsActiveAlerts
         ),
         60 * 1000
       )
@@ -930,6 +940,14 @@ class Server {
           historyApiHttpRegistry?: HistoryApiHttpRegistry
         }
       ).historyApiHttpRegistry?.stop()
+      // Likewise for the alerts registry, whose timer would raise a
+      // no-provider notification for a registry that is gone.
+      ;(
+        this.app as { alertsApiRegistry?: AlertsApiRegistry }
+      ).alertsApiRegistry?.stop()
+      // The delta chains outlive a reload, and the next start registers a
+      // fresh ingress handler on them.
+      await (this.app as { alertDeltas?: AlertDeltas }).alertDeltas?.stop()
 
       if (this.pendingSourceRefMigrations) {
         for (const handle of this.pendingSourceRefMigrations) {

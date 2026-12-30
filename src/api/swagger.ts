@@ -11,6 +11,7 @@ import express, {
 import { SERVERROUTESPREFIX } from '../constants'
 import { courseApiRecord } from './course/openApi'
 import { notificationsApiRecord } from './notifications/openApi'
+import { alertsApiRecord } from './alerts/openApi'
 import { resourcesApiRecord } from './resources/openApi'
 import { autopilotApiRecord } from './autopilot/openApi'
 import { securityApiRecord } from './security/openApi'
@@ -49,6 +50,7 @@ const apiDocs = [
   autopilotApiRecord,
   courseApiRecord,
   notificationsApiRecord,
+  alertsApiRecord,
   resourcesApiRecord,
   weatherApiRecord,
   securityApiRecord,

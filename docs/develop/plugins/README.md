@@ -6,6 +6,7 @@ children:
   - deltas.md
   - configuration.md
   - backpressure.md
+  - alerts_provider_plugins.md
   - autopilot_provider_plugins.md
   - course_calculations.md
   - resource_provider_plugins.md
