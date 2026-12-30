@@ -1,39 +1,14 @@
-// End-to-end coverage for PGN 130310 conflict handling: deltas land in
-// the SK tree, GET /skServer/n2kDeviceStatus derives pgnSourceKeys from
-// that tree, and the admin UI's detectInstanceConflicts consumes the
-// payload. A DST810 (sea temperature) and an SCX-20 (outside
+// End-to-end coverage for PGN 130310 conflict keys: deltas land in the
+// SK tree and GET /skServer/n2kDeviceStatus derives pgnSourceKeys from
+// it. The admin UI's detectInstanceConflicts flags two devices only when
+// their keys overlap (sourceLabels.test.ts). A DST810 (sea temperature) and an SCX-20 (outside
 // temperature + pressure) both on device instance 0 share PGN 130310
 // but publish disjoint leaf paths — no conflict. A second barometer
 // publishing the same leaf path still flags.
 
 import { expect } from 'chai'
-import path from 'path'
-import { pathToFileURL } from 'url'
 import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
 import { startServerP, sendDelta } from './servertestutilities'
-import type { N2kDeviceEntry } from '../packages/server-admin-ui/src/utils/sourceLabels'
-
-type SourceLabelsModule =
-  typeof import('../packages/server-admin-ui/src/utils/sourceLabels')
-
-// server-admin-ui is `"type": "module"`, so its .ts files can't be
-// require()d from this CJS suite — and ts-node downlevels a plain
-// import() into exactly that require. The Function constructor hides
-// the import() from ts-node so Node's native ESM loader (with built-in
-// type stripping) handles the file instead.
-const importEsm = new Function('specifier', 'return import(specifier)') as (
-  specifier: string
-) => Promise<SourceLabelsModule>
-
-const loadSourceLabels = () =>
-  importEsm(
-    pathToFileURL(
-      path.join(
-        __dirname,
-        '../packages/server-admin-ui/src/utils/sourceLabels.ts'
-      )
-    ).href
-  )
 
 type DeviceStatusPayload = {
   pgnDataInstances: Record<string, Record<string, number[]>>
@@ -43,29 +18,25 @@ type DeviceStatusPayload = {
 const SOURCE_KEYS_TIMEOUT_MS = 5_000
 const SOURCE_KEYS_POLL_INTERVAL_MS = 25
 
-const n2kDelta = (src: string, values: { path: string; value: number }[]) => ({
+const n2kDelta = (
+  src: string,
+  values: { path: string; value: number }[],
+  pgn = 130310
+) => ({
   updates: [
     {
-      source: { label: 'IPG100', type: 'NMEA2000', src, pgn: 130310 },
+      source: { label: 'IPG100', type: 'NMEA2000', src, pgn },
       values
     }
   ]
 })
 
-const device = (src: string): N2kDeviceEntry => ({
-  sourceRef: `IPG100.${src}`,
-  connection: 'IPG100',
-  srcAddr: src,
-  src,
-  deviceInstance: 0,
-  pgns: { '130310': '' }
-})
+const overlaps = (a: string[], b: string[]) => a.some((k) => b.includes(k))
 
 describe('GET /skServer/n2kDeviceStatus 130310 source keys', function () {
   let url: string
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let server: any
-  let detectInstanceConflicts: SourceLabelsModule['detectInstanceConflicts']
 
   const fetchDeviceStatus = async (): Promise<DeviceStatusPayload> => {
     const res = await fetch(`${url}/skServer/n2kDeviceStatus`)
@@ -98,9 +69,20 @@ describe('GET /skServer/n2kDeviceStatus 130310 source keys', function () {
     }
   }
 
+  const waitFor130312 = async (sourceRef: string) => {
+    const deadline = Date.now() + SOURCE_KEYS_TIMEOUT_MS
+    while (!(await fetchDeviceStatus()).pgnSourceKeys[sourceRef]?.['130312']) {
+      if (Date.now() > deadline) {
+        throw new Error(`no 130312 key for ${sourceRef}`)
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, SOURCE_KEYS_POLL_INTERVAL_MS)
+      )
+    }
+  }
+
   before(async function () {
     this.timeout(SERVER_START_TIMEOUT)
-    ;({ detectInstanceConflicts } = await loadSourceLabels())
     const port = await freeport()
     url = `http://0.0.0.0:${port}`
     server = await startServerP(port, false)
@@ -135,28 +117,44 @@ describe('GET /skServer/n2kDeviceStatus 130310 source keys', function () {
     ])
   })
 
-  it('sea-temp vs outside-temp senders on instance 0 do not conflict', async function () {
+  it('sea-temp vs outside-temp senders on instance 0 do not overlap', async function () {
     const payload = await waitForSourceKeys(['IPG100.35', 'IPG100.4'])
-    const conflicts = detectInstanceConflicts(
-      [device('35'), device('4')],
-      payload.pgnDataInstances,
-      payload.pgnSourceKeys
-    )
-    expect(conflicts).to.deep.equal([])
+    expect(
+      overlaps(
+        payload.pgnSourceKeys['IPG100.35']['130310'],
+        payload.pgnSourceKeys['IPG100.4']['130310']
+      )
+    ).to.equal(false)
   })
 
-  it('a second sender of the same 130310 field still conflicts', async function () {
+  it('a second sender of the same 130310 field overlaps', async function () {
     await sendDelta(
       n2kDelta('7', [{ path: 'environment.outside.pressure', value: 101300 }]),
       `${url}/signalk/v1/api/_test/delta`
     )
     const payload = await waitForSourceKeys(['IPG100.4', 'IPG100.7'])
-    const conflicts = detectInstanceConflicts(
-      [device('4'), device('7')],
-      payload.pgnDataInstances,
-      payload.pgnSourceKeys
+    expect(
+      overlaps(
+        payload.pgnSourceKeys['IPG100.4']['130310'],
+        payload.pgnSourceKeys['IPG100.7']['130310']
+      )
+    ).to.equal(true)
+  })
+
+  it('keeps a 130310 key after the same path arrives with 130312', async function () {
+    const deltaUrl = `${url}/signalk/v1/api/_test/delta`
+    await sendDelta(
+      n2kDelta(
+        '35',
+        [{ path: 'environment.water.temperature', value: 293.6 }],
+        130312
+      ),
+      deltaUrl
     )
-    expect(conflicts).to.have.lengthOf(1)
-    expect(conflicts[0].sharedPGNs).to.deep.equal(['130310'])
+    await waitFor130312('IPG100.35')
+    const payload = await fetchDeviceStatus()
+    expect(payload.pgnSourceKeys['IPG100.35']['130310']).to.deep.equal([
+      'environment.water.temperature'
+    ])
   })
 })
