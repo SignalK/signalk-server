@@ -19,6 +19,7 @@ const POLL_INTERVAL_MS = 100
 const POLL_ATTEMPTS = 100
 const QUIET_PERIOD_MS = 1000
 const SUITE_TIMEOUT_MS = 60000
+const RESTORED_FILE_BYTES = 64 * 1024 * 1024
 
 // Records every npm call instead of running it, so the server's startup path
 // is real but nothing reaches the network.
@@ -313,6 +314,63 @@ describe('plugin libraries after a server update', function () {
     } finally {
       restoreFetch()
     }
+  })
+
+  it('runs npm after a restore only once the restored files are written over the old ones', async function () {
+    seedServerDependencies(configDir)
+    // Big enough that writing it takes longer than starting npm
+    const restoredMarker = 'restored-marker'
+    const restoredContent = 'x'.repeat(RESTORED_FILE_BYTES) + restoredMarker
+    fs.writeFileSync(
+      path.join(configDir, 'baseDeltas.json'),
+      'o'.repeat(RESTORED_FILE_BYTES)
+    )
+    fs.writeFileSync(
+      path.join(configDir, 'bin', 'npm'),
+      `#!/bin/sh
+echo "$@ $(tail -c ${restoredMarker.length} baseDeltas.json)" >> ${JSON.stringify(logFile)}
+exit 0
+`
+    )
+    await start()
+    const archive = archiver('zip', { zlib: { level: 1 } })
+    const chunks: Buffer[] = []
+    archive.on('data', (chunk: Buffer) => chunks.push(chunk))
+    const zipped = new Promise((resolve) => archive.on('end', resolve))
+    archive.append(restoredContent, { name: 'baseDeltas.json' })
+    await archive.finalize()
+    await zipped
+    const form = new FormData()
+    form.append('file', new Blob([Buffer.concat(chunks)]), 'signalk-x.backup')
+    const validated = await fetch(`${host}/skServer/validateBackup`, {
+      method: 'POST',
+      body: form
+    })
+    expect(validated.status).to.equal(200)
+    const session = /restoreSession=([^;]+)/.exec(
+      validated.headers.get('set-cookie') ?? ''
+    )?.[1]
+
+    const restored = await fetch(`${host}/skServer/restore`, {
+      method: 'POST',
+      headers: {
+        Cookie: `restoreSession=${session}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ 'baseDeltas.json': true })
+    })
+    expect(restored.status).to.equal(202)
+
+    await waitFor(() =>
+      npmCalls(logFile).some((c) =>
+        c.startsWith('--save --ignore-scripts remove')
+      )
+    )
+    expect(
+      npmCalls(logFile).find((c) =>
+        c.startsWith('--save --ignore-scripts remove')
+      )
+    ).to.equal(`--save --ignore-scripts remove ${restoredMarker}`)
   })
 
   it('lets an App Store started by a reload wait for npm still running', async function () {
