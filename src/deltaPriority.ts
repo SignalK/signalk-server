@@ -275,7 +275,7 @@ export const getToPreferredDelta = (
   const overrides = config.overrides ?? {}
   const groups = config.groups ?? []
   const fallbackMs = config.fallbackMs ?? DEFAULT_FALLBACK_MS
-  const unknownSourceTimeout = config.unknownSourceTimeout ?? 10000
+  const unknownSourceTimeout = config.unknownSourceTimeout ?? fallbackMs
   const canonicalise = config.canonicalise ?? identityCanonicaliser
   const excludeIdentities = config.excludeIdentities
   const hasExcludes = !!excludeIdentities && excludeIdentities.size > 0
@@ -365,6 +365,13 @@ export const getToPreferredDelta = (
   }
 
   const contextPathTimestamps = new Map<Context, PathLatestTimestamps>()
+
+  // When a ranked source last delivered a reading on a path, whether or
+  // not that reading won. An unranked source waits for every ranked one to
+  // fall silent, so a live backup that is still inside its own fallback
+  // window keeps it out. Ranking applies to the self context only, so the
+  // path alone is a sufficient key.
+  const rankedLastSeen = new Map<Path, number>()
 
   const setLatest = (
     context: Context,
@@ -490,6 +497,20 @@ export const getToPreferredDelta = (
 
     const latestKnown = isKnownSource(pathPrecedences, latest.sourceRef)
     const incomingKnown = isKnownSource(pathPrecedences, sourceRef)
+
+    const rankedSeen = rankedLastSeen.get(path)
+    if (incomingKnown) {
+      // An input handler can release a delta late, under the time it
+      // arrived, so an older reading must not turn the clock back.
+      if (rankedSeen === undefined || millis > rankedSeen) {
+        rankedLastSeen.set(path, millis)
+      }
+    } else if (
+      rankedSeen !== undefined &&
+      millis - rankedSeen <= unknownSourceTimeout
+    ) {
+      return false
+    }
 
     // A configured source must always outrank an unconfigured one:
     // if the user ranked source X for this path, X should displace
