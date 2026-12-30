@@ -262,3 +262,90 @@ function sourcesPublishingPgn(
   }
   return out
 }
+
+// The tree holds only the latest value of each source on a path, after
+// source priorities. A device sending one path with two of these PGNs, or
+// one that priorities filter out, would drop out of the keys between
+// values, so the keys also cover what each source sent recently.
+export const RECENT_SOURCE_KEY_MS = 120_000
+
+const COMPOUND_KEY_PGNS = new Set(
+  Object.entries(PGN_TREE_PATHS)
+    .filter(([, paths]) => paths.some((p) => p.shape === 'source-inst'))
+    .map(([pgn]) => Number(pgn))
+)
+const COMPOUND_KEY_PREFIX = 'environment.'
+
+interface UnfilteredUpdate {
+  $source?: string
+  source?: { pgn?: unknown }
+  values?: { path?: unknown }[]
+}
+
+export class RecentSourceKeys {
+  // sourceRef -> pgn -> path -> last seen, ms
+  private readonly seen = new Map<string, Map<string, Map<string, number>>>()
+
+  record(
+    delta: { context?: string; updates?: UnfilteredUpdate[] },
+    selfContext: string,
+    now: number
+  ): void {
+    if (delta.context !== selfContext || !delta.updates) return
+    for (const update of delta.updates) {
+      const pgn = update.source?.pgn
+      if (typeof pgn !== 'number' || !COMPOUND_KEY_PGNS.has(pgn)) continue
+      const sourceRef = update.$source
+      if (typeof sourceRef !== 'string' || !update.values) continue
+      for (const { path } of update.values) {
+        if (typeof path !== 'string' || !path.startsWith(COMPOUND_KEY_PREFIX))
+          continue
+        let byPgn = this.seen.get(sourceRef)
+        if (!byPgn) {
+          byPgn = new Map()
+          this.seen.set(sourceRef, byPgn)
+        }
+        let byPath = byPgn.get(String(pgn))
+        if (!byPath) {
+          byPath = new Map()
+          byPgn.set(String(pgn), byPath)
+        }
+        byPath.set(path, now)
+      }
+    }
+  }
+
+  keys(now: number): Record<string, Record<string, string[]>> {
+    const out: Record<string, Record<string, string[]>> = {}
+    for (const [sourceRef, byPgn] of this.seen) {
+      for (const [pgn, byPath] of byPgn) {
+        for (const [path, seenAt] of byPath) {
+          if (now - seenAt > RECENT_SOURCE_KEY_MS) byPath.delete(path)
+        }
+        if (byPath.size === 0) {
+          byPgn.delete(pgn)
+          continue
+        }
+        ;(out[sourceRef] ??= {})[pgn] = Array.from(byPath.keys()).sort()
+      }
+      if (byPgn.size === 0) this.seen.delete(sourceRef)
+    }
+    return out
+  }
+}
+
+export function mergeSourceKeys(
+  a: Record<string, Record<string, string[]>>,
+  b: Record<string, Record<string, string[]>>
+): Record<string, Record<string, string[]>> {
+  const out: Record<string, Record<string, string[]>> = {}
+  for (const keys of [a, b]) {
+    for (const [sourceRef, byPgn] of Object.entries(keys)) {
+      const dst = (out[sourceRef] ??= {})
+      for (const [pgn, paths] of Object.entries(byPgn)) {
+        dst[pgn] = Array.from(new Set([...(dst[pgn] ?? []), ...paths])).sort()
+      }
+    }
+  }
+  return out
+}

@@ -28,7 +28,9 @@ import {
 } from '@canboat/ts-pgns'
 import {
   buildPgnDataInstancesFromTree,
-  buildPgnSourceKeysFromTree
+  buildPgnSourceKeysFromTree,
+  mergeSourceKeys,
+  RecentSourceKeys
 } from '../n2k-discovery-instances'
 import { isDeviceStale, ONLINE_THRESHOLD_MS } from '../n2k-discovery-staleness'
 
@@ -507,11 +509,26 @@ module.exports = (app: N2kDiscoveryApp) => {
   // Same data and security model as the GET /n2kDeviceStatus bootstrap
   // — already-public via that endpoint, so emitting on serverevent
   // doesn't widen the surface.
+  const recentSourceKeys = new RecentSourceKeys()
+  const unfilteredDeltaListener = (delta: unknown) => {
+    recentSourceKeys.record(
+      delta as Parameters<RecentSourceKeys['record']>[0],
+      'vessels.' + app.selfId,
+      Date.now()
+    )
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const currentSourceKeys = (selfTree: any) =>
+    mergeSourceKeys(
+      buildPgnSourceKeysFromTree(selfTree),
+      recentSourceKeys.keys(Date.now())
+    )
+
   function checkDeviceStatus(): void {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const selfTree = (app.signalk as any)?.self
     const pgnDataInstances = buildPgnDataInstancesFromTree(selfTree)
-    const pgnSourceKeys = buildPgnSourceKeysFromTree(selfTree)
+    const pgnSourceKeys = currentSourceKeys(selfTree)
     // Stable JSON: tree walkers already produce sorted maps/arrays,
     // so JSON.stringify is a deterministic fingerprint and we don't
     // need to canonicalise further.
@@ -615,6 +632,7 @@ module.exports = (app: N2kDiscoveryApp) => {
 
   api.start = () => {
     app.on('N2KAnalyzerOut', n2kListener)
+    app.signalk.on('unfilteredDelta', unfilteredDeltaListener)
     app.on('nmea2000OutAvailable', n2kOutListener)
     app.on('sourceRefChanged', sourceRefChangedListener)
     statusTickInterval = setInterval(() => {
@@ -678,7 +696,7 @@ module.exports = (app: N2kDiscoveryApp) => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const selfTree = (app.signalk as any)?.self
         const instanceData = buildPgnDataInstancesFromTree(selfTree)
-        const sourceKeyData = buildPgnSourceKeysFromTree(selfTree)
+        const sourceKeyData = currentSourceKeys(selfTree)
         const sourceStatuses = buildSourceStatuses()
         res.json({
           knownAddresses: Array.from(knownAddresses),
@@ -1719,6 +1737,7 @@ module.exports = (app: N2kDiscoveryApp) => {
     onlineStates.clear()
     frameLastSeenBySrc.clear()
     app.removeListener('N2KAnalyzerOut', n2kListener)
+    app.signalk.removeListener('unfilteredDelta', unfilteredDeltaListener)
     app.removeListener('nmea2000OutAvailable', n2kOutListener)
     app.removeListener('sourceRefChanged', sourceRefChangedListener)
   }

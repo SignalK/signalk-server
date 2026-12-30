@@ -1,7 +1,10 @@
 import { expect } from 'chai'
 import {
   buildPgnDataInstancesFromTree,
-  buildPgnSourceKeysFromTree
+  buildPgnSourceKeysFromTree,
+  mergeSourceKeys,
+  RECENT_SOURCE_KEY_MS,
+  RecentSourceKeys
 } from '../src/n2k-discovery-instances'
 
 // The SK self-vessel tree has paths like
@@ -224,5 +227,107 @@ describe('buildPgnSourceKeysFromTree', function () {
     expect(
       buildPgnSourceKeysFromTree({ electrical: { batteries: {} } })
     ).to.deep.equal({})
+  })
+})
+
+describe('RecentSourceKeys', function () {
+  const SELF = 'vessels.urn:mrn:imo:mmsi:123456789'
+  const delta = (
+    sourceRef: string,
+    pgn: number,
+    paths: string[],
+    context = SELF
+  ) => ({
+    context,
+    updates: [
+      {
+        $source: sourceRef,
+        source: { pgn },
+        values: paths.map((path) => ({ path, value: 1 }))
+      }
+    ]
+  })
+
+  it('keeps every PGN a source sent a path with', function () {
+    const recent = new RecentSourceKeys()
+    recent.record(
+      delta('N2K.35', 130310, ['environment.water.temperature']),
+      SELF,
+      1000
+    )
+    recent.record(
+      delta('N2K.35', 130312, ['environment.water.temperature']),
+      SELF,
+      2000
+    )
+    expect(recent.keys(2000)).to.deep.equal({
+      'N2K.35': {
+        '130310': ['environment.water.temperature'],
+        '130312': ['environment.water.temperature']
+      }
+    })
+  })
+
+  it('forgets a path a source has not sent for a while', function () {
+    const recent = new RecentSourceKeys()
+    recent.record(
+      delta('N2K.35', 130310, ['environment.water.temperature']),
+      SELF,
+      0
+    )
+    expect(recent.keys(RECENT_SOURCE_KEY_MS)).to.have.property('N2K.35')
+    expect(recent.keys(RECENT_SOURCE_KEY_MS + 1)).to.deep.equal({})
+  })
+
+  it('ignores other vessels, other PGNs and paths outside environment', function () {
+    const recent = new RecentSourceKeys()
+    recent.record(
+      delta(
+        'N2K.35',
+        130310,
+        ['environment.water.temperature'],
+        'vessels.other'
+      ),
+      SELF,
+      0
+    )
+    recent.record(
+      delta('N2K.35', 127508, ['electrical.batteries.0.voltage']),
+      SELF,
+      0
+    )
+    recent.record(
+      delta('N2K.35', 130310, ['navigation.speedOverGround']),
+      SELF,
+      0
+    )
+    expect(recent.keys(0)).to.deep.equal({})
+  })
+})
+
+describe('mergeSourceKeys', function () {
+  it('joins the paths of both maps per source and PGN', function () {
+    expect(
+      mergeSourceKeys(
+        { 'N2K.4': { '130310': ['environment.outside.pressure'] } },
+        {
+          'N2K.4': {
+            '130310': [
+              'environment.outside.temperature',
+              'environment.outside.pressure'
+            ]
+          },
+          'N2K.7': { '130312': ['environment.inside.temperature'] }
+        }
+      )
+    ).to.deep.equal({
+      'N2K.4': {
+        '130310': [
+          'environment.outside.pressure',
+          'environment.outside.temperature'
+        ]
+      },
+      'N2K.7': { '130312': ['environment.inside.temperature'] }
+    })
   })
 })
