@@ -54,10 +54,13 @@ interface BusesMap {
 }
 
 /**
- * Rate limits the values of `stream` per context: a value is delivered at
- * once, and of those that follow within `minPeriod` ms the latest of each
- * source when the period ends. They keep the order they came in, so the
- * subscriber ends up with the current value whichever source it is from.
+ * Rate limits the values of `stream` per context. A value goes out at once
+ * when `minPeriod` ms have passed since the last one sent; of those that come
+ * earlier the latest of each source is held. The held values go out, in the
+ * order they came in, with the next value that comes after `minPeriod`, or
+ * `2 * minPeriod` ms after the last one sent if none does. A source that keeps
+ * sending thus gets its values through without delay, and the subscriber ends
+ * up with the current value whichever source it is from.
  * Meta deltas pass unlimited: each may carry other fields than the last.
  */
 function limitRate(
@@ -65,45 +68,65 @@ function limitRate(
   minPeriod: number
 ): Bacon.EventStream<NormalizedDelta> {
   return Bacon.fromBinder<NormalizedDelta>((sink) => {
-    const periods = new Map<Context, NodeJS.Timeout>()
-    const waiting = new Map<Context, Map<SourceRef, NormalizedDelta>>()
+    const windows = new Map<
+      Context,
+      {
+        sentAt: number
+        timer: NodeJS.Timeout
+        held: Map<SourceRef, NormalizedDelta>
+      }
+    >()
 
-    const startPeriod = (context: Context) =>
-      periods.set(context, setTimeout(endPeriod, minPeriod, context))
+    const openWindow = (context: Context) =>
+      windows.set(context, {
+        sentAt: performance.now(),
+        timer: setTimeout(endWindow, 2 * minPeriod, context),
+        held: new Map()
+      })
 
-    const endPeriod = (context: Context) => {
-      const latestBySource = waiting.get(context)
-      if (latestBySource === undefined) {
-        periods.delete(context)
+    // false once the subscriber wants no more
+    const sendAll = (held: Map<SourceRef, NormalizedDelta>) => {
+      for (const normalizedDelta of held.values()) {
+        if (sink(normalizedDelta) === Bacon.noMore) return false
+      }
+      return true
+    }
+
+    const endWindow = (context: Context) => {
+      const held = windows.get(context)?.held
+      if (!held || held.size === 0) {
+        windows.delete(context)
         return
       }
-      waiting.delete(context)
-      startPeriod(context)
-      for (const latest of latestBySource.values()) {
-        if (sink(latest) === Bacon.noMore) return
-      }
+      openWindow(context)
+      sendAll(held)
     }
 
     const unsubscribe = stream.onValue((normalizedDelta) => {
       const { context, $source, isMeta } = normalizedDelta
       if (isMeta) {
         sink(normalizedDelta)
-      } else if (!periods.has(context)) {
-        startPeriod(context)
-        sink(normalizedDelta)
-      } else {
-        const latestBySource = waiting.get(context) ?? new Map()
-        // A key set again keeps its place in a Map, so it is removed first.
-        latestBySource.delete($source)
-        latestBySource.set($source, normalizedDelta)
-        waiting.set(context, latestBySource)
+        return
       }
+      const current = windows.get(context)
+      if (current && performance.now() - current.sentAt < minPeriod) {
+        // A key set again keeps its place in a Map, so it is removed first.
+        current.held.delete($source)
+        current.held.set($source, normalizedDelta)
+        return
+      }
+      openWindow(context)
+      if (current) {
+        clearTimeout(current.timer)
+        current.held.delete($source)
+        if (!sendAll(current.held)) return
+      }
+      sink(normalizedDelta)
     })
     return () => {
       unsubscribe()
-      periods.forEach((period) => clearTimeout(period))
-      periods.clear()
-      waiting.clear()
+      windows.forEach(({ timer }) => clearTimeout(timer))
+      windows.clear()
     }
   })
 }

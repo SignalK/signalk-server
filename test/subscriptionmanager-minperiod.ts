@@ -41,7 +41,7 @@ describe('SubscriptionManager minPeriod', () => {
   }
 
   const send = (
-    value: number,
+    value: number | string,
     { context = SELF_CONTEXT, $source = SOURCE_A } = {}
   ) =>
     dispatch({
@@ -65,7 +65,8 @@ describe('SubscriptionManager minPeriod', () => {
 
   const subscribe = (
     sourcePolicy: 'preferred' | 'all' = 'preferred',
-    excludeSources?: SourceRef[]
+    excludeSources?: SourceRef[],
+    minPeriod = MIN_PERIOD
   ) => {
     new SubscriptionManager({
       streambundle: bundle,
@@ -84,7 +85,7 @@ describe('SubscriptionManager minPeriod', () => {
     }).subscribe(
       {
         context: ALL_CONTEXTS,
-        subscribe: [{ path: SOG_PATH, minPeriod: MIN_PERIOD }]
+        subscribe: [{ path: SOG_PATH, minPeriod }]
       },
       unsubscribes,
       () => undefined,
@@ -112,12 +113,15 @@ describe('SubscriptionManager minPeriod', () => {
     unsubscribes.forEach((unsubscribe) => unsubscribe())
   })
 
-  it('delivers the first value at once and the latest when the period ends', async () => {
+  it('delivers the first value at once and the held latest one 2 x minPeriod later', async () => {
     subscribe()
 
     send(1)
     send(2)
     send(3)
+    expect(values()).to.deep.equal([1])
+
+    await wait(AFTER_ONE_PERIOD)
     expect(values()).to.deep.equal([1])
 
     await wait(AFTER_ALL)
@@ -133,17 +137,44 @@ describe('SubscriptionManager minPeriod', () => {
     expect(values()).to.deep.equal([1])
   })
 
-  it('starts a new period with the value delivered at the end of one', async () => {
+  it('sends a value arriving after minPeriod at once, in place of the held one', async () => {
     subscribe()
 
     send(1)
     send(2)
     await wait(AFTER_ONE_PERIOD)
     send(3)
-    expect(values()).to.deep.equal([1, 2])
+    expect(values()).to.deep.equal([1, 3])
 
     await wait(AFTER_ALL)
-    expect(values()).to.deep.equal([1, 2, 3])
+    expect(values()).to.deep.equal([1, 3])
+  })
+
+  it('sends A at 0 ms and C at 210 ms, never B at 80 ms, with minPeriod 200', async () => {
+    subscribe('preferred', undefined, 200)
+
+    send('A')
+    await wait(80)
+    send('B')
+    await wait(130)
+    send('C')
+    expect(values()).to.deep.equal(['A', 'C'])
+
+    await wait(500)
+    expect(values()).to.deep.equal(['A', 'C'])
+  })
+
+  it('catches up with a source that goes quiet while a value is held', async () => {
+    subscribe('preferred', undefined, 100)
+
+    send('A')
+    await wait(10)
+    send('B')
+    await wait(140)
+    expect(values()).to.deep.equal(['A'])
+
+    await wait(100)
+    expect(values()).to.deep.equal(['A', 'B'])
   })
 
   it('limits each context on its own', () => {
@@ -156,6 +187,19 @@ describe('SubscriptionManager minPeriod', () => {
       SELF_CONTEXT,
       AIS_CONTEXT
     ])
+  })
+
+  it('sends the held value of another source before a value arriving after minPeriod', async () => {
+    subscribe('all')
+
+    send(1, { $source: SOURCE_A })
+    send(2, { $source: SOURCE_B })
+    await wait(AFTER_ONE_PERIOD)
+    send(3, { $source: SOURCE_A })
+    expect(values()).to.deep.equal([1, 2, 3])
+
+    await wait(AFTER_ALL)
+    expect(values()).to.deep.equal([1, 2, 3])
   })
 
   for (const sourcePolicy of ['preferred', 'all'] as const) {
