@@ -108,7 +108,7 @@ export interface SubscribeMessage {
 type FixedPolicyOptions = {
   /**
    * - `fixed` - Send the last known values every `period`.
-   * - `inline` - Send all changes as fast as they are received, but no faster than `minPeriod`. With this policy the client has an immediate copy of the current state of the server.
+   * - `instant` - Send changes as they are received, at most once per `minPeriod`. A change arriving within `minPeriod` of the last sent message is held, and a later one replaces it. The next change arriving after `minPeriod` is sent at once, in place of any held value. If no new change arrives within `2 × minPeriod` of the last sent message, the held value is sent then, so the client ends on the latest state. When `minPeriod` is omitted or `0`, every change is sent at once.
    */
   policy?: 'fixed'
 
@@ -118,7 +118,7 @@ type FixedPolicyOptions = {
   period?: number
 
   /**
-   * If policy=immediate or ideal, consecutive messages will be buffered until minPeriod has expired so the receiver is not swamped.
+   * With policy `instant`, the shortest time in milliseconds between two messages for a path, see `instant` above.
    */
   minPeriod?: never
 }
