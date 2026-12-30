@@ -786,6 +786,34 @@ describe('detectInstanceConflicts', () => {
     ).toHaveLength(0)
   })
 
+  it('flags 130310 overlaps keyed by bus address for CAN-name devices', () => {
+    const devices: N2kDeviceEntry[] = [
+      makeDevice({
+        sourceRef: 'IPG100.c0ffee0000000004',
+        connection: 'IPG100',
+        srcAddr: '4',
+        src: '4',
+        deviceInstance: 0,
+        pgns: { '130310': '' }
+      }),
+      makeDevice({
+        sourceRef: 'IPG100.c0ffee0000000007',
+        connection: 'IPG100',
+        srcAddr: '7',
+        src: '7',
+        deviceInstance: 0,
+        pgns: { '130310': '' }
+      })
+    ]
+    const pgnSourceKeys = {
+      'IPG100.4': { '130310': ['environment.outside.pressure'] },
+      'IPG100.7': { '130310': ['environment.outside.pressure'] }
+    }
+    expect(
+      detectInstanceConflicts(devices, undefined, pgnSourceKeys)
+    ).toHaveLength(1)
+  })
+
   it('still flags 130310 when published leaf paths overlap', () => {
     const devices: N2kDeviceEntry[] = [
       makeDevice({

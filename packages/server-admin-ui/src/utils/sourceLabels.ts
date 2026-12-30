@@ -318,6 +318,19 @@ export function isProprietaryPGN(pgn: string | number): boolean {
   )
 }
 
+// The tree names a source by its CAN name only when the connection
+// uses CAN names for data, otherwise by its address.
+function sourceKeysFor(
+  pgnSourceKeys: Record<string, Record<string, string[]>>,
+  device: N2kDeviceEntry,
+  pgn: string
+): string[] | undefined {
+  return (
+    pgnSourceKeys[device.sourceRef]?.[pgn] ??
+    pgnSourceKeys[`${device.connection}.${device.srcAddr}`]?.[pgn]
+  )
+}
+
 /**
  * Environmental PGNs where the unique key is the published SK leaf
  * path, not the device instance. Two devices sending the same PGN with
@@ -413,8 +426,8 @@ export function detectInstanceConflicts(
           // positive these compound keys exist to suppress.
           if (COMPOUND_KEY_PGNS.has(pgn)) {
             if (!pgnSourceKeys) return true
-            const aKeys = pgnSourceKeys[a.sourceRef]?.[pgn]
-            const bKeys = pgnSourceKeys[b.sourceRef]?.[pgn]
+            const aKeys = sourceKeysFor(pgnSourceKeys, a, pgn)
+            const bKeys = sourceKeysFor(pgnSourceKeys, b, pgn)
             if (!aKeys || aKeys.length === 0) return false
             if (!bKeys || bKeys.length === 0) return false
             const aSet = new Set(aKeys)
