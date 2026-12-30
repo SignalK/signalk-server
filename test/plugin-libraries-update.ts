@@ -1,3 +1,4 @@
+import archiver from 'archiver'
 import { expect } from 'chai'
 import fs from 'fs'
 import os from 'os'
@@ -261,6 +262,57 @@ describe('plugin libraries after a server update', function () {
     await restarted
     expect(npmWrites(logFile)).to.include(`end ${installCall}`)
     expect(pluginLoads(configDir)).to.equal(2)
+  })
+
+  it('lets App Store work run after a restore of a backup with nothing to restore', async function () {
+    seedServerDependencies(configDir)
+    const restoreFetch = stubNpmRegistry()
+    try {
+      await start()
+      const archive = archiver('zip')
+      const chunks: Buffer[] = []
+      archive.on('data', (chunk: Buffer) => chunks.push(chunk))
+      const zipped = new Promise((resolve) => archive.on('end', resolve))
+      await archive.finalize()
+      await zipped
+      const form = new FormData()
+      form.append(
+        'file',
+        new Blob([Buffer.concat(chunks)]),
+        'signalk-empty.backup'
+      )
+      const validated = await fetch(`${host}/skServer/validateBackup`, {
+        method: 'POST',
+        body: form
+      })
+      expect(validated.status).to.equal(200)
+      const session = /restoreSession=([^;]+)/.exec(
+        validated.headers.get('set-cookie') ?? ''
+      )?.[1]
+      expect(session).to.be.a('string')
+
+      const restored = await fetch(`${host}/skServer/restore`, {
+        method: 'POST',
+        headers: {
+          Cookie: `restoreSession=${session}`,
+          'Content-Type': 'application/json'
+        },
+        body: '{}'
+      })
+      expect(restored.status).to.equal(202)
+      const removed = await fetch(
+        `${host}/skServer/appstore/remove/${PLUGIN_NAME}`,
+        { method: 'POST' }
+      )
+      expect(removed.status).to.equal(200)
+
+      await waitFor(() =>
+        npmWrites(logFile).some((c) => c.endsWith(`remove -- ${PLUGIN_NAME}`))
+      )
+      expect(npmWrites(logFile)[0]).to.equal('--save --ignore-scripts remove')
+    } finally {
+      restoreFetch()
+    }
   })
 
   it('lets an App Store started by a reload wait for npm still running', async function () {
