@@ -2460,26 +2460,15 @@ module.exports = function (
     'package.json',
     'baseDeltas.json'
   ]
-  function listSafeRestoreFiles(restorePath: string): Promise<string[]> {
-    return new Promise((resolve, reject) => {
-      readdir(restorePath)
-        .catch(reject)
-        .then((filenames: string[] | void) => {
-          const goodFiles =
-            filenames?.filter((name) => safeFiles.indexOf(name) !== -1) || []
-          filenames?.forEach((name) => {
-            try {
-              const stats = fs.lstatSync(path.join(restorePath, name))
-              if (stats.isDirectory()) {
-                goodFiles.push(name + '/')
-              }
-              resolve(goodFiles)
-            } catch (err) {
-              reject(err)
-            }
-          })
-        })
-    })
+  async function listSafeRestoreFiles(restorePath: string): Promise<string[]> {
+    const filenames: string[] = await readdir(restorePath)
+    const goodFiles = filenames.filter((name) => safeFiles.indexOf(name) !== -1)
+    for (const name of filenames) {
+      if (fs.lstatSync(path.join(restorePath, name)).isDirectory()) {
+        goodFiles.push(name + '/')
+      }
+    }
+    return goodFiles
   }
 
   function sendRestoreStatus(
@@ -2520,70 +2509,77 @@ module.exports = function (
       res.status(202).send()
     }
 
+    const copy = (name: string) =>
+      new Promise<void>((resolve, reject) => {
+        ncp(
+          path.join(restoreFilePath!, name),
+          path.join(app.config.configPath, name),
+          { stopOnErr: true },
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (err: any) => {
+            if (err) {
+              reject(err)
+              return
+            }
+            if (name === SECRET_KEY_FILENAME) {
+              fs.chmodSync(path.join(app.config.configPath, name), '600')
+            }
+            resolve()
+          }
+        )
+      })
+
     // npm in the config directory runs one job at a time, so a restore
-    // neither overlaps an App Store install nor the server dependencies one
-    const restore = () =>
-      listSafeRestoreFiles(restoreFilePath!)
-        .then(
-          (files) =>
-            new Promise<void>((resolve) => {
-              const wanted = files.filter((name) => {
-                return req.body[name]
-              })
-
-              let hasError = false
-              for (let i = 0; i < wanted.length; i++) {
-                const name = wanted[i]
-                sendRestoreStatus(
-                  'Copying Files',
-                  `Copying ${name}`,
-                  i / wanted.length
-                )
-                ncp(
-                  path.join(restoreFilePath!, name),
-                  path.join(app.config.configPath, name),
-                  { stopOnErr: true },
-                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                  (err: any) => {
-                    if (err) {
-                      sendRestoreStatus('error', err.message, null)
-                      hasError = true
-                    } else if (name === SECRET_KEY_FILENAME) {
-                      fs.chmodSync(
-                        path.join(app.config.configPath, name),
-                        '600'
-                      )
-                    }
-                  }
-                )
-              }
-              if (hasError) {
-                resolve()
-                return
-              }
-              sendRestoreStatus('Installing Plugins', '', 1)
-
-              restoreModules(
-                app.config,
-                (output) => {
-                  sendRestoreStatus('Installing Plugins', `${output}`, 1)
-                  console.log(`stdout: ${output}`)
-                },
-                (output) => {
-                  //sendRestoreStatus('Error', `${output}`, 1)
-                  console.error(`stderr: ${output}`)
-                },
-                () => {
-                  sendRestoreStatus('Complete', 'Please restart', 1)
-                  resolve()
-                }
+    // neither overlaps an App Store install nor the server dependencies one;
+    // it holds that turn until its files are copied and npm has finished
+    const restore = async () => {
+      try {
+        const files = await listSafeRestoreFiles(restoreFilePath!)
+        const wanted = files.filter((name) => req.body[name])
+        let copied = 0
+        // Every copy settles before the turn ends, also after one has failed
+        const copies = await Promise.allSettled(
+          wanted.map((name) =>
+            copy(name).then(() => {
+              copied++
+              sendRestoreStatus(
+                'Copying Files',
+                `Copied ${name}`,
+                copied / wanted.length
               )
             })
+          )
         )
-        .catch((err) => {
-          console.error(err)
-          sendRestoreStatus('error', err.message, null)
+        const failed = copies.find((c) => c.status === 'rejected')
+        if (failed) {
+          throw failed.reason
+        }
+        sendRestoreStatus('Installing Plugins', '', 1)
+        await new Promise<void>((resolve) => {
+          restoreModules(
+            app.config,
+            (output) => {
+              sendRestoreStatus('Installing Plugins', `${output}`, 1)
+              console.log(`stdout: ${output}`)
+            },
+            (output) => {
+              console.error(`stderr: ${output}`)
+            },
+            () => {
+              sendRestoreStatus('Complete', 'Please restart', 1)
+              resolve()
+            }
+          )
         })
+      } catch (err) {
+        console.error(err)
+        sendRestoreStatus(
+          'error',
+          err instanceof Error ? err.message : String(err),
+          null
+        )
+      }
+    }
     if (queueNpmJob(app.config.configPath, restore).queued) {
       sendRestoreStatus(
         'Waiting',
