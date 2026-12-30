@@ -107,13 +107,13 @@ export interface SubscribeMessage {
  */
 type FixedPolicyOptions = {
   /**
-   * - `fixed` - Send the last known values every `period`.
-   * - `instant` - Send changes as they are received, at most once per `minPeriod`. A change arriving within `minPeriod` of the last sent message is held, and a later one replaces it. The next change arriving after `minPeriod` is sent at once, in place of any held value. If no new change arrives within `2 × minPeriod` of the last sent message, the held value is sent then, so the client ends on the latest state. When `minPeriod` is omitted or `0`, every change is sent at once.
+   * - `fixed` - Collect changes for `period` milliseconds, counted from the first change, then send the latest value of each path and source among them.
+   * - `instant` - Send changes as they are received, at most once per `minPeriod` for each context. Changes arriving within `minPeriod` of the last sent message are held, the latest of each source. The next change arriving after `minPeriod` is sent at once, with any value held from another source, superseding the held value of its own source. If no new change arrives within `2 × minPeriod` of the last sent message, the held values are sent then, so the client ends on the latest state. When `minPeriod` is omitted or `0`, every change is sent at once.
    */
   policy?: 'fixed'
 
   /**
-   * The subscription will be sent every period millisecs.
+   * With policy `fixed`, how long changes are collected before they are sent, in milliseconds (1000 if omitted).
    */
   period?: number
 

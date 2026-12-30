@@ -123,6 +123,24 @@ The final argument is a function that will be called every time an update is rec
 
 In the `stop()` method each subcription in the `unsubscribes` array is _unsubscribed_ and the resources released.
 
+### How often values arrive: `policy`, `period` and `minPeriod`
+
+Each entry in `subscribe` can set how often its values are delivered. The same options apply to subscriptions over WebSocket.
+
+- **`instant`** (the default): Sends changes as they are received, at most once per `minPeriod` milliseconds. If more changes arrive within `minPeriod` of the last sent message, they are held: the latest of each source, in the order they came in. The next change that arrives after `minPeriod` is sent at once, together with any value still held from another source, in place of the held value of its own source. If no new change arrives within `2 × minPeriod` of the last sent message, the held values are sent then, so the subscriber always ends on the latest state. The limit applies to each context on its own, so with `context: '*'` one vessel's updates never hold back another's. When `minPeriod` is omitted or `0`, every change is sent at once.
+- **`fixed`**: Collects changes for `period` milliseconds (1000 if omitted), counted from the first change, and then sends the latest value of each path and source among them. Nothing is sent while nothing changes.
+
+`minPeriod` belongs to `instant` and `period` to `fixed`. A row that sets `minPeriod` with another policy is treated as `instant`, and one that sets `period` with `instant` gets every change; both report an error through the error callback. Meta deltas are never held back.
+
+```javascript
+subscribe: [
+  // at most 5 messages a second, always ending on the current value
+  { path: 'navigation.speedOverGround', minPeriod: 200 },
+  // the latest position once every 10 seconds
+  { path: 'navigation.position', policy: 'fixed', period: 10000 }
+]
+```
+
 ### Ending a single subscription
 
 `subscribe()` returns a function that ends that subscription alone, for a plugin that changes what it listens to while it runs:
