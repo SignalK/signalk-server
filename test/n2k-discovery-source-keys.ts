@@ -9,7 +9,7 @@
 import { expect } from 'chai'
 import path from 'path'
 import { pathToFileURL } from 'url'
-import { freeport } from './ts-servertestutilities'
+import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
 import { startServerP, sendDelta } from './servertestutilities'
 import type { N2kDeviceEntry } from '../packages/server-admin-ui/src/utils/sourceLabels'
 
@@ -42,7 +42,6 @@ type DeviceStatusPayload = {
 
 const SOURCE_KEYS_TIMEOUT_MS = 5_000
 const SOURCE_KEYS_POLL_INTERVAL_MS = 25
-const SERVER_STARTUP_TIMEOUT_MS = 60_000
 
 const n2kDelta = (src: string, values: { path: string; value: number }[]) => ({
   updates: [
@@ -100,9 +99,7 @@ describe('GET /skServer/n2kDeviceStatus 130310 source keys', function () {
   }
 
   before(async function () {
-    // Server startup dominates; on a loaded machine it can exceed the
-    // suite-wide 20 s default.
-    this.timeout(SERVER_STARTUP_TIMEOUT_MS)
+    this.timeout(SERVER_START_TIMEOUT)
     ;({ detectInstanceConflicts } = await loadSourceLabels())
     const port = await freeport()
     url = `http://0.0.0.0:${port}`
