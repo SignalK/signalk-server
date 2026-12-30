@@ -108,6 +108,38 @@ describe('buildPgnDataInstancesFromTree', function () {
 })
 
 describe('buildPgnSourceKeysFromTree', function () {
+  it('credits a leaf only to the PGN its source published it with', function () {
+    const tree = {
+      environment: {
+        water: {
+          temperature: { value: 293, $source: 'N2K.dst810', pgn: 130310 }
+        },
+        outside: {
+          temperature: {
+            value: 285,
+            $source: 'N2K.dst810',
+            pgn: 130312,
+            values: {
+              'N2K.dst810': { value: 285, pgn: 130312 },
+              'N2K.scx20': { value: 286, pgn: 130310 }
+            }
+          }
+        }
+      }
+    }
+    const out = buildPgnSourceKeysFromTree(tree)
+    expect(out['N2K.dst810']['130310']).to.deep.equal([
+      'environment.water.temperature'
+    ])
+    expect(out['N2K.dst810']['130312']).to.deep.equal([
+      'environment.outside.temperature'
+    ])
+    expect(out['N2K.scx20']['130310']).to.deep.equal([
+      'environment.outside.temperature'
+    ])
+    expect(out['N2K.scx20']['130312']).to.equal(undefined)
+  })
+
   it('keys temperature publishers by their full SK leaf path', function () {
     // Reflects the real n2k-signalk mapping for PGN 130312: each
     // source-type enum routes to a fixed flat path. Two devices on

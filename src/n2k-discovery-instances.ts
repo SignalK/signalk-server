@@ -220,7 +220,7 @@ function collectLeafPaths(
     Object.prototype.hasOwnProperty.call(node, 'values') ||
     typeof node.$source === 'string'
   if (isLeaf) {
-    for (const sourceRef of collectSources(node)) {
+    for (const sourceRef of sourcesPublishingPgn(node, pgn)) {
       let pgnMap = out[sourceRef]
       if (!pgnMap) {
         pgnMap = {}
@@ -239,4 +239,26 @@ function collectLeafPaths(
     if (k === 'meta' || k === 'timestamp') continue
     collectLeafPaths(v, `${path}.${k}`, pgn, out)
   }
+}
+
+// Several PGNs write the same environment paths, so a leaf counts for a
+// source only under the PGN that source published it with. A value whose
+// PGN is not recorded counts for every PGN, as the tree cannot tell.
+function sourcesPublishingPgn(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  leaf: any,
+  pgn: string
+): Set<string> {
+  const out = new Set<string>()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const matches = (entry: any) =>
+    entry?.pgn === undefined || String(entry.pgn) === pgn
+  if (typeof leaf.$source === 'string' && matches(leaf)) out.add(leaf.$source)
+  const values = leaf.values
+  if (values && typeof values === 'object') {
+    for (const [ref, entry] of Object.entries(values)) {
+      if (matches(entry)) out.add(ref)
+    }
+  }
+  return out
 }
