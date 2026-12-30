@@ -126,9 +126,10 @@ export interface Config {
     compressOldLogs?: boolean
     enablePluginLogging?: boolean
     loggingDirectory?: string
-    /** Master switch for the staleness enforcer. Seeded `true` when no
-     * settings file exists (fresh installation); absent — and therefore
-     * off — on installations that predate the enforcer. */
+    /** Master switch for the staleness enforcer. Seeded `true` when the
+     * server finds no settings file at its default location and none is
+     * named (fresh installation); absent, and therefore off, on
+     * installations that predate the enforcer. */
     enforceDataTimeouts?: boolean
     /** When true, paths without an explicit numeric `meta.timeout`
      * fall back to `defaultTimeout` instead of being skipped. Default

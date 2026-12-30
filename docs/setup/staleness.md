@@ -6,7 +6,7 @@ title: Stale Data Detection
 
 When a sensor or bus stops sending data, the last received value would otherwise be displayed forever — and zone-based alerting plugins stay silent because no new delta ever arrives. Signal K Server therefore enforces `meta.timeout` on the self vessel: when a path stops updating beyond its effective timeout, the server marks the value as timed out so displays and plugins can react.
 
-Enforcement applies to `vessels.self` paths only. New installations start with it enabled, unless the server is given a settings file of its own with `-s` or `SIGNALK_NODE_SETTINGS`; on existing installations the setting keeps its stored value, and when it is absent enforcement is off (see Configuration below).
+Enforcement applies to `vessels.self` paths only. A new installation starts with it enabled. Otherwise the settings file decides: enforcement is on where it sets `enforceDataTimeouts` to `true` and off where it does not set the key (see Configuration below).
 
 ## How It Works
 
@@ -70,7 +70,7 @@ Timeout enforcement and notifications complement each other: when a sensor path 
 
 ## Configuration
 
-New installations start with `enforceDataTimeouts` enabled in two ways: the server enables it when it finds no settings file at its default location and none is named with `-s` or `SIGNALK_NODE_SETTINGS`, and `signalk-server-setup` writes it into the settings file it creates. Otherwise enforcement is off unless the settings file sets the key, also when a file named with `-s` or `SIGNALK_NODE_SETTINGS` does not exist yet. The master switch is exposed in the Admin UI under **Server → Settings → Enforce Data Timeouts** — turn it off there if a source's data is being marked stale unexpectedly while troubleshooting, or on to have sources' data marked stale when they fall silent. A change takes effect when the server restarts. The following settings keys control it:
+A new installation starts with `enforceDataTimeouts` enabled in one of two ways: the server enables it when it finds no settings file at its default location and none is named with `-s` or `SIGNALK_NODE_SETTINGS`, and `signalk-server-setup` writes it into the settings file it creates. In every other case the settings file decides, and enforcement is off where it does not set the key. That includes a settings file named with `-s` or `SIGNALK_NODE_SETTINGS`, even one that does not exist yet. The master switch is exposed in the Admin UI under **Server → Settings → Enforce Data Timeouts** — turn it off there if a source's data is being marked stale unexpectedly while troubleshooting, or on to have sources' data marked stale when they fall silent. A change takes effect when the server restarts. The following settings keys control it:
 
 | Setting                    | Default                                                                | Purpose                                                              |
 | -------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------- |
