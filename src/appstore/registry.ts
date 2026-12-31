@@ -341,9 +341,92 @@ function pushPluginChecks(checks: IndicatorCheck[], set: Set<string>): void {
   })
 }
 
+// Badges the registry only publishes when they lower the score. The check
+// id is the badge name.
+const PENALTY_CHECKS: IndicatorCheck[] = [
+  {
+    id: 'no-plugin-ci',
+    status: 'warn',
+    title: 'Plugin CI',
+    subtitle: 'No plugin-ci results found for the published version'
+  },
+  {
+    id: 'legacy-baconjs',
+    status: 'warn',
+    title: 'Legacy baconjs',
+    subtitle: 'Depends on a baconjs version older than 3'
+  },
+  {
+    id: 'legacy-react',
+    status: 'warn',
+    title: 'Legacy React',
+    subtitle: 'Embedded webapp is built with a React version older than 19'
+  },
+  {
+    id: 'bundles-plugins',
+    status: 'warn',
+    title: 'Bundled plugins',
+    subtitle:
+      'Installs another App Store plugin or webapp as its own dependency'
+  },
+  {
+    id: 'holds-back-core-deps',
+    status: 'fail',
+    title: 'Core dependencies',
+    subtitle: 'Pins a core Signal K package below its latest same-major release'
+  },
+  {
+    id: 'missing-plotter-keyword',
+    status: 'warn',
+    title: 'Plotter extension keyword',
+    subtitle: 'Missing the signalk-category-plotter-extensions keyword'
+  },
+  {
+    id: 'invalid-plotter-manifest',
+    status: 'warn',
+    title: 'Plotter extension manifest',
+    subtitle:
+      'Chart plotters may ignore the manifest or fail to load parts of it'
+  }
+]
+
+// The registry checks for a changelog and screenshots since this commit:
+// https://github.com/SignalK/signalk-plugin-registry/commit/5017169f
+// Results from before it are still in the index.
+const CHANGELOG_CHECKED_SINCE = '2026-04-24T02:24:41Z'
+
+function pushPenaltyChecks(
+  checks: IndicatorCheck[],
+  set: Set<string>,
+  lastTested: string
+): void {
+  // These two are reported by a missing badge, which says nothing when the
+  // plugin failed to install or was tested before the registry checked them.
+  if (set.has('compatible') && lastTested >= CHANGELOG_CHECKED_SINCE) {
+    if (!set.has('has-changelog')) {
+      checks.push({
+        id: 'changelog',
+        status: 'warn',
+        title: 'Changelog',
+        subtitle: 'No changelog or GitHub release for this version'
+      })
+    }
+    if (!set.has('has-screenshots')) {
+      checks.push({
+        id: 'screenshots',
+        status: 'warn',
+        title: 'Screenshots',
+        subtitle: 'No screenshots declared in package.json'
+      })
+    }
+  }
+  checks.push(...PENALTY_CHECKS.filter((c) => set.has(c.id)))
+}
+
 export function badgesToIndicators(
   badges: RegistryBadge[] | undefined,
-  composite: number | undefined
+  composite: number | undefined,
+  lastTested?: string
 ): {
   score: number
   checks: IndicatorCheck[]
@@ -434,6 +517,8 @@ export function badgesToIndicators(
       subtitle: 'Audit status unknown'
     })
   }
+
+  pushPenaltyChecks(checks, set, lastTested ?? '')
 
   if (set.has('has-providers')) {
     checks.push({

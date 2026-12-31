@@ -134,6 +134,91 @@ describe('appstore/registry badgesToIndicators', () => {
     )
   })
 
+  describe('checks that lower the score', () => {
+    const clean = [
+      'compatible',
+      'loads',
+      'activates',
+      'tested',
+      'npm-audit-ok',
+      'has-changelog',
+      'has-screenshots'
+    ]
+    const notOk = (badges: string[], lastTested = '2026-12-28T09:11:00.785Z') =>
+      badgesToIndicators(badges, 60, lastTested)
+        .checks.filter((c) => c.status !== 'ok')
+        .map(({ id, status }) => ({ id, status }))
+
+    it('adds nothing when no penalty applies', () => {
+      expect(notOk(clean)).to.deep.equal([])
+    })
+
+    for (const id of ['changelog', 'screenshots']) {
+      it(`warns when has-${id} is absent`, () => {
+        const badges = clean.filter((b) => b !== `has-${id}`)
+        expect(notOk(badges)).to.deep.equal([{ id, status: 'warn' }])
+      })
+    }
+
+    for (const [id, status] of [
+      ['no-plugin-ci', 'warn'],
+      ['legacy-baconjs', 'warn'],
+      ['legacy-react', 'warn'],
+      ['bundles-plugins', 'warn'],
+      ['holds-back-core-deps', 'fail'],
+      ['missing-plotter-keyword', 'warn'],
+      ['invalid-plotter-manifest', 'warn']
+    ]) {
+      it(`shows ${id} as ${status}`, () => {
+        expect(notOk([...clean, id])).to.deep.equal([{ id, status }])
+      })
+    }
+
+    it('explains the score of a plugin whose other checks are all green', () => {
+      const r = badgesToIndicators(
+        [...clean, 'has-providers', 'bundles-plugins', 'no-plugin-ci'],
+        60,
+        '2026-12-28T09:11:00.785Z'
+      )
+      expect(r.checks.filter((c) => c.status !== 'ok')).to.deep.equal([
+        {
+          id: 'no-plugin-ci',
+          status: 'warn',
+          title: 'Plugin CI',
+          subtitle: 'No plugin-ci results found for the published version'
+        },
+        {
+          id: 'bundles-plugins',
+          status: 'warn',
+          title: 'Bundled plugins',
+          subtitle:
+            'Installs another App Store plugin or webapp as its own dependency'
+        }
+      ])
+    })
+
+    it('reports a missing changelog and screenshots for a webapp', () => {
+      expect(
+        notOk(['compatible', 'webapp', 'tested', 'npm-audit-ok'])
+      ).to.deep.equal([
+        { id: 'changelog', status: 'warn' },
+        { id: 'screenshots', status: 'warn' }
+      ])
+    })
+
+    it('does not report a missing changelog or screenshots for results older than those checks', () => {
+      const badges = clean.filter((b) => !b.startsWith('has-'))
+      expect(notOk(badges, '2026-03-30T22:12:37.489Z')).to.deep.equal([])
+    })
+
+    it('does not report a missing changelog or screenshots when the plugin failed to install', () => {
+      const ids = notOk(['broken']).map((c) => c.id)
+      expect(ids).to.include('compatible')
+      expect(ids).to.not.include('changelog')
+      expect(ids).to.not.include('screenshots')
+    })
+  })
+
   it('defaults score to 0 when composite is missing', () => {
     const r = badgesToIndicators(['compatible'], undefined)
     expect(r.score).to.equal(0)

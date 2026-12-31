@@ -771,7 +771,8 @@ module.exports = function (app) {
     if (regIndexEntry) {
       const { score, checks } = badgesToIndicators(
         regIndexEntry.badges_stable,
-        regIndexEntry.composite_stable
+        regIndexEntry.composite_stable,
+        regIndexEntry.last_tested
       )
       detail.indicators = {
         score,
@@ -1585,7 +1586,8 @@ module.exports = function (app) {
       if (regEntry) {
         const { score, checks } = badgesToIndicators(
           regEntry.badges_stable,
-          regEntry.composite_stable
+          regEntry.composite_stable,
+          regEntry.last_tested
         )
         pluginInfo.indicators = {
           score,
