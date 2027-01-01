@@ -1,6 +1,8 @@
 import {
   Context,
   Delta,
+  GnssCorrectionMode,
+  GnssCorrectionStatus,
   NormalizedDelta,
   Path,
   PathValue,
@@ -63,19 +65,7 @@ const MIN_COG_SPEED = 1.5433
 const GPS_FROM_BOW_PATH = 'sensors.gps.fromBow' as Path
 const GPS_FROM_CENTER_PATH = 'sensors.gps.fromCenter' as Path
 
-export type GnssCorrectionMode = 'off' | 'replace' | 'both'
-
-// Snapshot of whether vessel reference point correction can currently run, for
-// the sensors API GET response and the admin UI. `active` is true only when a
-// correction mode is selected and both required inputs (vessel length and
-// the vessel's orientation: a heading, or course over ground while making
-// way) are available. `blocked` names the missing input so the UI
-// can prompt the user to supply it.
-export interface GnssCorrectionStatus {
-  mode: GnssCorrectionMode
-  active: boolean
-  blocked?: 'no-length' | 'no-heading'
-}
+export type { GnssCorrectionMode, GnssCorrectionStatus }
 
 // Age is measured by server arrival time rather than the delta timestamp,
 // which comes from the provider and is not guaranteed to match the server

@@ -1224,6 +1224,11 @@ module.exports = (theApp: any) => {
     }
     delete (appCopy as any).notificationApi // expose only the plugin-specific methods
 
+    appCopy.sensors = {
+      getGnssConfiguration: () => app.sensorsApi.getGnssConfiguration()
+    }
+    delete (appCopy as any).sensorsApi // expose only the plugin-specific methods
+
     try {
       const moduleDir = path.join(location, packageName)
       const pluginConstructor: PluginConstructor =
