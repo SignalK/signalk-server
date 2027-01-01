@@ -80,11 +80,13 @@ describe('Track API query parsing', () => {
     it('rejects a future from once to has defaulted to now', () => {
       // `to` defaults to now, so a from in the future makes the window run
       // backwards. Checking order before that default would not see it.
-      expect(errorsFrom({ from: '2027-01-01T00:00:00Z' })).to.match(
+      const errorsAtFixedNow = (query: Record<string, unknown>) =>
+        parseTracksQuery(query, NOW_FIXED).errors.join('; ')
+      expect(errorsAtFixedNow({ from: '2027-01-01T00:00:00Z' })).to.match(
         /from must be before to/
       )
       expect(
-        errorsFrom({ from: '2027-01-01T00:00:00Z', duration: 'P7D' })
+        errorsAtFixedNow({ from: '2027-01-01T00:00:00Z', duration: 'P7D' })
       ).to.match(/from must be before to/)
     })
 
