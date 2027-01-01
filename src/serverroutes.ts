@@ -61,7 +61,6 @@ import { getHttpPort, getSslPort } from './ports'
 import { queryRequest } from './requestResponse'
 import {
   getRateLimitValidationOptions,
-  pathForSecurityConfig,
   SECRET_KEY_FILENAME,
   SecurityConfig,
   SecurityConfigGetter,
@@ -70,6 +69,12 @@ import {
   User,
   WithSecurityStrategy
 } from './security'
+import {
+  disableSecurityToBackup,
+  pathForSecurityBackup,
+  restoreSecurityBackup,
+  SettingsWriter
+} from './securityBackup'
 import { listAllSerialPorts } from './serialports'
 import { StreamBundle } from './streambundle'
 import { WithWrappedEmitter } from './events'
@@ -426,6 +431,8 @@ module.exports = function (
 
   let securityWasEnabled = false
   const restoreSessions = new Map<string, string>()
+  const writeSettings: SettingsWriter = (settings, cb) =>
+    writeSettingsFile(app, settings, cb)
 
   const logopath = path.resolve(app.config.configPath, 'logo.svg')
   if (fs.existsSync(logopath)) {
@@ -1048,8 +1055,7 @@ module.exports = function (
               res.status(400).send('Username and password are required')
               return
             }
-            const securityConfigPath = pathForSecurityConfig(app)
-            const backupPath = securityConfigPath + '.disabled'
+            const backupPath = pathForSecurityBackup(app)
             if (!fs.existsSync(backupPath)) {
               res.status(404).send('No security backup found')
               return
@@ -1081,31 +1087,21 @@ module.exports = function (
                   res.status(401).send('Invalid username or password')
                   return
                 }
-                try {
-                  fs.renameSync(backupPath, securityConfigPath)
-                  app.config.settings.security = {
-                    strategy: defaultSecurityStrategy
-                  }
-                  writeSettingsFile(
-                    app,
-                    app.config.settings,
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    (err: any) => {
-                      if (err) {
-                        console.error(err)
-                        fs.renameSync(securityConfigPath, backupPath)
-                        res.status(500).send('Unable to save settings')
-                        return
-                      }
-                      securityWasEnabled = true
-                      firstAdminSetupCode = undefined
-                      res.send('Security restored, please restart the server')
+                restoreSecurityBackup(
+                  app,
+                  defaultSecurityStrategy,
+                  writeSettings,
+                  (restoreErr) => {
+                    if (restoreErr) {
+                      console.error(restoreErr)
+                      res.status(500).send('Unable to restore security')
+                      return
                     }
-                  )
-                } catch (err) {
-                  console.error(err)
-                  res.status(500).send('Unable to restore security')
-                }
+                    securityWasEnabled = true
+                    firstAdminSetupCode = undefined
+                    res.send('Security restored, please restart the server')
+                  }
+                )
               }
             )
             return
@@ -1225,28 +1221,14 @@ module.exports = function (
             res.status(401).send('Invalid username or password')
             return
           }
-          const securityConfigPath = pathForSecurityConfig(app)
-          const backupPath = securityConfigPath + '.disabled'
-          try {
-            if (fs.existsSync(securityConfigPath)) {
-              fs.renameSync(securityConfigPath, backupPath)
+          disableSecurityToBackup(app, writeSettings, (err) => {
+            if (err) {
+              console.error(err)
+              res.status(500).send('Unable to disable security')
+              return
             }
-            delete app.config.settings.security
-            writeSettingsFile(app, app.config.settings, (err: Error) => {
-              if (err) {
-                console.error(err)
-                if (fs.existsSync(backupPath)) {
-                  fs.renameSync(backupPath, securityConfigPath)
-                }
-                res.status(500).send('Unable to save settings')
-                return
-              }
-              res.send('Security disabled, please restart the server')
-            })
-          } catch (err) {
-            console.error(err)
-            res.status(500).send('Unable to disable security')
-          }
+            res.send('Security disabled, please restart the server')
+          })
         })
         .catch((err) => {
           console.error(err)
@@ -1265,7 +1247,7 @@ module.exports = function (
         res.status(401).send('Not authorized')
         return
       }
-      const backupPath = pathForSecurityConfig(app) + '.disabled'
+      const backupPath = pathForSecurityBackup(app)
       res.json({ hasBackup: fs.existsSync(backupPath) })
     }
   )
