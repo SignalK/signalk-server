@@ -156,4 +156,17 @@ describe('WebappSortDocSchema', () => {
     expect(Check(WebappSortDocSchema, null)).toBe(false)
     expect(Check(WebappSortDocSchema, 'name')).toBe(false)
   })
+
+  it('accepts a document without openInNewTab', () => {
+    expect(Check(WebappSortDocSchema, valid)).toBe(true)
+    expect(Check(WebappSortDocSchema, { ...valid, openInNewTab: ['a'] })).toBe(
+      true
+    )
+  })
+
+  it('rejects a non-string openInNewTab entry', () => {
+    expect(Check(WebappSortDocSchema, { ...valid, openInNewTab: [1] })).toBe(
+      false
+    )
+  })
 })

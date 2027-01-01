@@ -17,13 +17,18 @@ export const WebappCustomOrderSchema = Type.Array(Type.String())
 
 export const WebappLastUsedSchema = Type.Record(Type.String(), Type.Number())
 
+export const WebappOpenInNewTabSchema = Type.Array(Type.String())
+
 // The document synced to /signalk/v1/applicationData/user/webapp-sort —
 // also the shape persisted (field by field) in localStorage. Everything
 // read from either source is validated against these schemas before use.
+// openInNewTab is optional so a document stored before the field existed
+// still validates; absence means every webapp opens in the same tab.
 export const WebappSortDocSchema = Type.Object({
   sortMode: WebappSortModeSchema,
   customOrder: WebappCustomOrderSchema,
-  lastUsed: WebappLastUsedSchema
+  lastUsed: WebappLastUsedSchema,
+  openInNewTab: Type.Optional(WebappOpenInNewTabSchema)
 })
 
 export type WebappSortDoc = Static<typeof WebappSortDocSchema>

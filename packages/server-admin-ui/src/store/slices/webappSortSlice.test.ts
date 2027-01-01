@@ -3,7 +3,8 @@ import { useStore } from '../index'
 import {
   WEBAPP_SORT_MODE_KEY,
   WEBAPP_CUSTOM_ORDER_KEY,
-  WEBAPP_LAST_USED_KEY
+  WEBAPP_LAST_USED_KEY,
+  WEBAPP_OPEN_IN_NEW_TAB_KEY
 } from './webappSortSlice'
 
 interface FetchCall {
@@ -37,6 +38,7 @@ describe('webappSortSlice', () => {
       webappSortMode: 'name',
       webappCustomOrder: [],
       webappLastUsed: {},
+      webappOpenInNewTab: [],
       webappSortSynced: false
     })
   })
@@ -55,6 +57,7 @@ describe('webappSortSlice', () => {
       expect(s.webappSortMode).toBe('name')
       expect(s.webappCustomOrder).toEqual([])
       expect(s.webappLastUsed).toEqual({})
+      expect(s.webappOpenInNewTab).toEqual([])
       expect(s.webappSortSynced).toBe(false)
     })
 
@@ -100,6 +103,7 @@ describe('webappSortSlice', () => {
       expect(s.webappSortMode).toBe('custom')
       expect(s.webappCustomOrder).toEqual(['server-app'])
       expect(s.webappLastUsed).toEqual({ local: 100, both: 900, server: 50 })
+      expect(s.webappOpenInNewTab).toEqual([])
       expect(s.webappSortSynced).toBe(true)
       // Local launches were unknown to the server → merged doc pushed up.
       expect(postCalls(calls).length).toBe(1)
@@ -219,8 +223,160 @@ describe('webappSortSlice', () => {
       expect(JSON.parse(String(postCalls(calls)[0].init?.body))).toEqual({
         sortMode: 'lastUsed',
         customOrder: [],
-        lastUsed: { a: 1 }
+        lastUsed: { a: 1 },
+        openInNewTab: []
       })
+    })
+  })
+
+  describe('setWebappOpenInNewTab', () => {
+    it('stays empty until a webapp is switched on', () => {
+      mockFetch(405)
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual([])
+      expect(window.localStorage.getItem(WEBAPP_OPEN_IN_NEW_TAB_KEY)).toBe(
+        null
+      )
+    })
+
+    it('persists the switched-on names and drops a name when switched off', () => {
+      const calls = mockFetch(405)
+
+      useStore.getState().setWebappOpenInNewTab('home-assistant', true)
+      useStore.getState().setWebappOpenInNewTab('grafana', true)
+      useStore.getState().setWebappOpenInNewTab('home-assistant', false)
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual(['grafana'])
+      expect(window.localStorage.getItem(WEBAPP_OPEN_IN_NEW_TAB_KEY)).toBe(
+        JSON.stringify(['grafana'])
+      )
+      expect(postCalls(calls).length).toBe(0)
+    })
+
+    it('restores the list from localStorage and ignores a bad value', async () => {
+      window.localStorage.setItem(
+        WEBAPP_OPEN_IN_NEW_TAB_KEY,
+        JSON.stringify(['grafana'])
+      )
+      mockFetch(405)
+
+      await useStore.getState().initWebappSort()
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual(['grafana'])
+
+      window.localStorage.setItem(WEBAPP_OPEN_IN_NEW_TAB_KEY, '{"grafana":true}')
+      await useStore.getState().initWebappSort()
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual([])
+    })
+
+    it('takes the server list and includes it in the posted document', async () => {
+      const calls = mockFetch(200, {
+        sortMode: 'name',
+        customOrder: [],
+        lastUsed: {},
+        openInNewTab: ['grafana']
+      })
+
+      await useStore.getState().initWebappSort()
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual(['grafana'])
+      expect(window.localStorage.getItem(WEBAPP_OPEN_IN_NEW_TAB_KEY)).toBe(
+        JSON.stringify(['grafana'])
+      )
+
+      useStore.getState().setWebappOpenInNewTab('node-red', true)
+
+      const posted = JSON.parse(String(postCalls(calls).at(-1)?.init?.body))
+      expect(posted.openInNewTab).toEqual(['grafana', 'node-red'])
+    })
+
+    it('applies an in-flight toggle on top of the server list', async () => {
+      let releaseGet = () => {}
+      const gate = new Promise<void>((resolve) => {
+        releaseGet = resolve
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          if (!init?.method) await gate
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              sortMode: 'name',
+              customOrder: [],
+              lastUsed: {},
+              openInNewTab: ['grafana']
+            })
+          }
+        })
+      )
+
+      const init = useStore.getState().initWebappSort()
+      useStore.getState().setWebappOpenInNewTab('server-app', true)
+      releaseGet()
+      await init
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual([
+        'grafana',
+        'server-app'
+      ])
+    })
+
+    it('keeps an in-flight off choice when toggled on then off during GET', async () => {
+      let releaseGet = () => {}
+      const gate = new Promise<void>((resolve) => {
+        releaseGet = resolve
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          if (!init?.method) await gate
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              sortMode: 'name',
+              customOrder: [],
+              lastUsed: {},
+              openInNewTab: ['grafana']
+            })
+          }
+        })
+      )
+
+      const init = useStore.getState().initWebappSort()
+      useStore.getState().setWebappOpenInNewTab('grafana', true)
+      useStore.getState().setWebappOpenInNewTab('grafana', false)
+      releaseGet()
+      await init
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual([])
+    })
+
+    it('persists an explicit empty list when disabling the last enabled app', async () => {
+      const calls = mockFetch(200, {})
+      useStore.setState({
+        webappSortSynced: true,
+        webappOpenInNewTab: ['grafana']
+      })
+
+      useStore.getState().setWebappOpenInNewTab('grafana', false)
+
+      const posted = JSON.parse(String(postCalls(calls).at(-1)?.init?.body))
+      expect(posted.openInNewTab).toEqual([])
+
+      // A second device initializing with a stale local list clears it.
+      window.localStorage.setItem(
+        WEBAPP_OPEN_IN_NEW_TAB_KEY,
+        JSON.stringify(['grafana'])
+      )
+      mockFetch(200, posted)
+
+      await useStore.getState().initWebappSort()
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual([])
     })
   })
 
