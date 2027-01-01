@@ -35,6 +35,7 @@ export interface AppInfo {
   deprecated?: boolean
   deprecationMessage?: string
   isWasm?: boolean
+  sideloaded?: { type: 'github'; repo: string }
   githubUrl?: string
   issuesUrl?: string
   requires?: string[]

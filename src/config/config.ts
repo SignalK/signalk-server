@@ -189,6 +189,7 @@ export interface Config {
      * `<sensorId>.ccrp` while leaving the original untouched. */
     gnssCorrection?: 'off' | 'replace' | 'both'
     trustProxy?: boolean | string | number
+    sideloadEnabled?: boolean
     courseApi?: {
       apiOnly?: boolean
     }

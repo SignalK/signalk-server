@@ -4,6 +4,8 @@ title: Publishing to The AppStore
 
 # Publishing to The AppStore
 
+To run a plugin without publishing it, see [Side-loading](./sideloading.md).
+
 Plugins and WebApps are available in the AppStore when they have been published to the [npm registry](https://www.npmjs.com/) with one or more of the following keywords in `package.json`:
 
 - `signalk-node-server-plugin`

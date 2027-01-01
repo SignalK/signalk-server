@@ -14,6 +14,7 @@ import PluginIcon from '../components/PluginIcon'
 import RecencyBadge from '../components/RecencyBadge'
 import UpdateAvailableBadge from '../components/UpdateAvailableBadge'
 import WasmBadge from '../components/WasmBadge'
+import SideloadBadge from '../components/SideloadBadge'
 import { projectAppInfo } from '../projectAppInfo'
 import ReadmeTab from './ReadmeTab'
 import ChangelogTab from './ChangelogTab'
@@ -30,6 +31,7 @@ interface DetailPayload {
   displayName?: string
   appIcon?: string
   installedIconUrl?: string
+  sideloaded?: { repo: string }
   screenshots: string[]
   installedScreenshotUrls?: string[]
   official: boolean
@@ -326,6 +328,10 @@ const DetailView: React.FC = () => {
                     <UpdateAvailableBadge
                       installedVersion={listEntry?.installedVersion}
                       newVersion={listEntry?.newVersion}
+                      className="plugin-detail__badge"
+                    />
+                    <SideloadBadge
+                      sideloaded={detail.sideloaded}
                       className="plugin-detail__badge"
                     />
                     <WasmBadge
