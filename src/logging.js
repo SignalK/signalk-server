@@ -2,7 +2,7 @@ const debugCore = require('debug')
 const moment = require('moment')
 const path = require('path')
 const fs = require('fs')
-const { atomicWriteFileSync } = require('./atomicWrite')
+const { atomicWriteFileSync } = require('@signalk/server-api/files')
 
 module.exports = function (app) {
   const log = []

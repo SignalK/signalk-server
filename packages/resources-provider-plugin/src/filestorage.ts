@@ -1,18 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { constants } from 'fs'
-import {
-  access,
-  mkdir,
-  readdir,
-  readFile,
-  stat,
-  unlink,
-  writeFile
-} from 'fs/promises'
+import { access, mkdir, readdir, readFile, stat } from 'fs/promises'
 import path from 'path'
 import { IResourceStore, StoreRequestParams } from './types'
 import { passFilter, processParameters } from './utils'
 import { Resource } from '@signalk/server-api'
+import {
+  atomicDeleteFile,
+  atomicWriteFile,
+  isTemporaryFile
+} from '@signalk/server-api/files'
 
 export const getUuid = (skIdentifier: string) =>
   skIdentifier.split(':').slice(-1)[0]
@@ -121,11 +118,11 @@ export class FileStore implements IResourceStore {
   }
 
   // resolve the file for a resource id, refusing ids that would escape the
-  // resource type's directory
+  // resource type's directory or take the name of a temporary file
   private resourceFile(type: string, id: string): string {
     const dir = path.resolve(this.resources[type].path)
     const file = path.resolve(dir, id)
-    if (path.dirname(file) !== dir) {
+    if (path.dirname(file) !== dir || isTemporaryFile(path.basename(file))) {
       throw new Error(`Invalid resource id ${type} ${id}`)
     }
     return file
@@ -194,6 +191,10 @@ export class FileStore implements IResourceStore {
           this.debug(`${files[f].name} is not a File => ignore.`)
           continue
         }
+        // a write in progress, or one a stopped process left behind
+        if (isTemporaryFile(files[f].name)) {
+          continue
+        }
         if (count >= fcount) {
           break
         }
@@ -248,7 +249,7 @@ export class FileStore implements IResourceStore {
     if (r.value === null) {
       // delete file
       try {
-        await unlink(p)
+        await atomicDeleteFile(p)
         this.debug(`** DELETED: ${r.type} entry ${fname} **`)
         return
       } catch (error) {
@@ -259,7 +260,7 @@ export class FileStore implements IResourceStore {
     } else {
       // add / update file
       try {
-        await writeFile(p, JSON.stringify(r.value))
+        await atomicWriteFile(p, JSON.stringify(r.value))
         this.debug(`** ${r.type} written to ${fname} **`)
         return
       } catch (error) {

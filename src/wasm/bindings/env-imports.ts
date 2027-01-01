@@ -24,7 +24,7 @@ import { socketManager, tcpSocketManager } from './socket-manager'
 import { createBleBindings } from './ble'
 import * as fs from 'fs'
 import * as path from 'path'
-import { atomicWriteOwnerOnlyFileSync } from '../../atomicWrite'
+import { atomicWriteOwnerOnlyFileSync } from '@signalk/server-api/files'
 import { hasActionHandler } from '../../put'
 import { callBufferAbi, METADATA_BUFFER_BYTES } from '../utils/buffer-abi'
 

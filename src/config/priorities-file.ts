@@ -16,7 +16,7 @@
 
 import fs from 'fs'
 import path from 'path'
-import { atomicWriteFile, atomicWriteFileSync } from '../atomicWrite'
+import { atomicWriteFile, atomicWriteFileSync } from '@signalk/server-api/files'
 import { createDebug } from '../debug'
 
 const debug = createDebug('signalk-server:priorities-file')

@@ -2,7 +2,7 @@ import { constants } from 'fs'
 import { access, mkdir, readFile } from 'fs/promises'
 import path from 'path'
 import { WithConfig } from '../app'
-import { atomicWriteFile } from '../atomicWrite'
+import { atomicWriteFile } from '@signalk/server-api/files'
 
 export const SERVERSTATEDIRNAME = 'serverState'
 
