@@ -108,7 +108,7 @@ export interface SubscribeMessage {
 type FixedPolicyOptions = {
   /**
    * - `fixed` - Collect changes for `period` milliseconds, counted from the first change, then send the latest value of each path and source among them.
-   * - `instant` - Send changes as they are received, at most once per `minPeriod` for each context. Changes arriving within `minPeriod` of the last sent message are held, the latest of each source. The next change arriving after `minPeriod` is sent at once, with any value held from another source, superseding the held value of its own source. If no new change arrives within `2 × minPeriod` of the last sent message, the held values are sent then, so the client ends on the latest state. When `minPeriod` is omitted or `0`, every change is sent at once.
+   * - `instant` - Send changes as they are received, limited per context by `minPeriod`. A change arriving within `minPeriod` of the last message sent for its context is held, the latest of each source. The next change arriving after `minPeriod` is sent at once, together with the values held from other sources, in the order they came in; it replaces the held value of its own source. If no new change arrives within `2 × minPeriod` of the last message sent, the held values are sent then, so the client ends on the latest state. With one source, messages for a context are at least `minPeriod` apart; with several, the held values of the other sources can arrive together with a new one. When `minPeriod` is omitted or `0`, every change is sent at once.
    */
   policy?: 'fixed'
 
@@ -118,7 +118,7 @@ type FixedPolicyOptions = {
   period?: number
 
   /**
-   * With policy `instant`, the shortest time in milliseconds between two messages for a path, see `instant` above.
+   * With policy `instant`, in milliseconds: how long after a message for a context further changes are held, see `instant` above.
    */
   minPeriod?: never
 }
