@@ -68,19 +68,22 @@ function limitRate(
   minPeriod: number
 ): Bacon.EventStream<NormalizedDelta> {
   return Bacon.fromBinder<NormalizedDelta>((sink) => {
+    // Bacon's scheduler, like Bacon's own time-based operators, so tests can
+    // drive the clock
+    const scheduler = Bacon.getScheduler()
     const windows = new Map<
       Context,
       {
         sentAt: number
-        timer: NodeJS.Timeout
+        timer: number
         held: Map<SourceRef, NormalizedDelta>
       }
     >()
 
     const openWindow = (context: Context) =>
       windows.set(context, {
-        sentAt: performance.now(),
-        timer: setTimeout(endWindow, 2 * minPeriod, context),
+        sentAt: scheduler.now(),
+        timer: scheduler.setTimeout(() => endWindow(context), 2 * minPeriod),
         held: new Map()
       })
 
@@ -109,7 +112,7 @@ function limitRate(
         return
       }
       const current = windows.get(context)
-      if (current && performance.now() - current.sentAt < minPeriod) {
+      if (current && scheduler.now() - current.sentAt < minPeriod) {
         // A key set again keeps its place in a Map, so it is removed first.
         current.held.delete($source)
         current.held.set($source, normalizedDelta)
@@ -117,7 +120,7 @@ function limitRate(
       }
       openWindow(context)
       if (current) {
-        clearTimeout(current.timer)
+        scheduler.clearTimeout(current.timer)
         current.held.delete($source)
         if (!sendAll(current.held)) return
       }
@@ -125,7 +128,7 @@ function limitRate(
     })
     return () => {
       unsubscribe()
-      windows.forEach(({ timer }) => clearTimeout(timer))
+      windows.forEach(({ timer }) => scheduler.clearTimeout(timer))
       windows.clear()
     }
   })

@@ -6,6 +6,7 @@ import {
   SourceRef,
   Timestamp
 } from '@signalk/server-api'
+import * as Bacon from 'baconjs'
 import { expect } from 'chai'
 import { getToPreferredDelta } from '../src/deltaPriority'
 import { StreamBundle } from '../src/streambundle'
@@ -26,7 +27,51 @@ const MIN_PERIOD = 60
 const AFTER_ONE_PERIOD = MIN_PERIOD * 1.5
 const AFTER_ALL = MIN_PERIOD * 4
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+// A clock the test moves on, for Bacon's scheduler that the limiter uses
+class TestScheduler {
+  private time = 0
+  private nextId = 1
+  private readonly timers = new Map<number, { at: number; run: () => void }>()
+
+  now = () => this.time
+  setTimeout = (run: () => void, delay: number) => {
+    const id = this.nextId++
+    this.timers.set(id, { at: this.time + delay, run })
+    return id
+  }
+  clearTimeout = (id: number) => {
+    this.timers.delete(id)
+  }
+  setInterval = (): number => {
+    throw new Error('not used')
+  }
+  clearInterval = () => undefined
+
+  advance(ms: number) {
+    const end = this.time + ms
+    for (;;) {
+      let next: [number, { at: number; run: () => void }] | undefined
+      for (const entry of this.timers) {
+        if (entry[1].at <= end && (!next || entry[1].at < next[1].at)) {
+          next = entry
+        }
+      }
+      if (!next) break
+      this.timers.delete(next[0])
+      this.time = next[1].at
+      next[1].run()
+    }
+    this.time = end
+  }
+}
+
+let clock: TestScheduler
+const realScheduler = Bacon.getScheduler()
+
+const wait = async (ms: number) => {
+  clock.advance(ms)
+  await new Promise((resolve) => setImmediate(resolve))
+}
 
 describe('SubscriptionManager minPeriod', () => {
   let bundle: StreamBundle
@@ -102,6 +147,8 @@ describe('SubscriptionManager minPeriod', () => {
     )
 
   beforeEach(() => {
+    clock = new TestScheduler()
+    Bacon.setScheduler(clock)
     bundle = new StreamBundle(SELF_ID)
     received = []
     unsubscribes = []
@@ -110,6 +157,7 @@ describe('SubscriptionManager minPeriod', () => {
   })
 
   afterEach(() => {
+    Bacon.setScheduler(realScheduler)
     unsubscribes.forEach((unsubscribe) => unsubscribe())
   })
 
