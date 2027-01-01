@@ -95,6 +95,29 @@ The server automatically detects which container runtime is being used (Docker, 
 
 Supported runtimes: `docker`, `podman`, `kubernetes`, `containerd`, `crio`, `lxc`
 
+## Vessel Identity Bootstrap
+
+On first start, when `baseDeltas.json` does not exist yet in the config directory, you can seed the vessel identity via environment variables:
+
+- `BOOTSTRAP_SIGNALK_VESSEL_ID`: 9-digit MMSI, `urn:mrn:imo:mmsi:<9-digit MMSI>`, `urn:mrn:signalk:uuid:<UUID v4>`, or bare UUID v4 (without `vessels.` prefix)
+- `BOOTSTRAP_SIGNALK_VESSEL_NAME`: optional display name for the local vessel
+
+Once `baseDeltas.json` exists, both variables are ignored so persisted vessel settings are never overwritten.
+
+```yaml
+services:
+  signalk:
+    image: cr.signalk.io/signalk/signalk-server:latest
+    environment:
+      BOOTSTRAP_SIGNALK_VESSEL_ID: urn:mrn:signalk:uuid:b7590868-1d62-47d9-989c-32321b349fb9
+      BOOTSTRAP_SIGNALK_VESSEL_NAME: Dev Boat 1
+    volumes:
+      - signalk_data:/home/node/.signalk
+
+volumes:
+  signalk_data:
+```
+
 ## GPIO
 
 The images include libgpiod's command line tools (`gpioset`, `gpioget`, `gpioinfo`, `gpiodetect`, `gpiomon`), so a plugin can switch a relay or a buzzer on a Raspberry Pi GPIO pin without a native module. They work through the kernel's GPIO character devices (`/dev/gpiochip*`), which is the only GPIO interface that works on a Raspberry Pi 5: the sysfs GPIO interface and `/dev/gpiomem`-based libraries do not support its RP1 chip. The base images do not all carry the same libgpiod major version, and `gpioset` takes different arguments across major versions, so a plugin should check `gpioset --version` before calling it.
