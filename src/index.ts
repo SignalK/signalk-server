@@ -68,6 +68,7 @@ import {
   startSecurity,
   WithSecurityStrategy
 } from './security.js'
+import { recoverReplacedSecurityConfig } from './securityBackup'
 import { setupCors } from './cors'
 import { createCrossSiteGuard, WithCrossSiteGuard } from './crossSite'
 import {
@@ -216,6 +217,7 @@ class Server {
     app.logging = require('./logging')(app)
     app.version = '0.0.1'
 
+    recoverReplacedSecurityConfig(app)
     setupCors(app, getSecurityConfig(app))
     startSecurity(app, opts ? opts.securityConfig : null)
 
