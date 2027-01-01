@@ -126,7 +126,10 @@ export interface Config {
     compressOldLogs?: boolean
     enablePluginLogging?: boolean
     loggingDirectory?: string
-    /** Master switch for the staleness enforcer */
+    /** Master switch for the staleness enforcer. Seeded `true` when the
+     * server finds no settings file at its default location and none is
+     * named (fresh installation); absent, and therefore off, on
+     * installations that predate the enforcer. */
     enforceDataTimeouts?: boolean
     /** When true, paths without an explicit numeric `meta.timeout`
      * fall back to `defaultTimeout` instead of being skipped. Default
@@ -634,12 +637,35 @@ function setSelfSettings(app: ConfigApp): boolean {
   return uuidGenerated
 }
 
+function playsBackRecordedTimestamps(app: ConfigApp): boolean {
+  return (
+    !app.argv['override-timestamps'] &&
+    Boolean(
+      app.argv.data ||
+      app.argv['sample-nmea0183-data'] ||
+      app.argv['sample-n2k-data']
+    )
+  )
+}
+
 function readSettingsFile(app: ConfigApp) {
   const settings = getSettingsFilename(app)
   if (!app.argv.s && !fs.existsSync(settings)) {
     console.log('Settings file does not exist, using empty settings')
     app.config.settings = {
       pipedProviders: []
+    }
+    // No settings file at the default location means a fresh installation:
+    // enforce staleness from the start. Installations that predate the
+    // enforcer have a settings file without the key and stay opt-in, and a
+    // path named in SIGNALK_NODE_SETTINGS is treated like one given with -s.
+    // A run that plays back recorded data with its recorded timestamps is no
+    // installation: against the current clock all of it would be stale.
+    if (
+      !process.env.SIGNALK_NODE_SETTINGS &&
+      !playsBackRecordedTimestamps(app)
+    ) {
+      app.config.settings.enforceDataTimeouts = true
     }
   } else {
     debug('Using settings file: ' + settings)
