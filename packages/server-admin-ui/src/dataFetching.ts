@@ -4,6 +4,10 @@ import {
   sanitizeGnssConfig
 } from './store/slices/gnssPositionSlice'
 import type { AppStoreState, LoginStatus } from './store/types'
+import {
+  DEPTH_API_PATH,
+  sanitizeDepthConfig
+} from './store/slices/depthSensorsSlice'
 
 declare global {
   interface Window {
@@ -108,6 +112,8 @@ export async function fetchAppStore(): Promise<void> {
   }
 }
 
+let fetchAllGeneration = 0
+
 export async function fetchAllData(): Promise<void> {
   const fetchAndSet = async <T>(
     endpoint: string,
@@ -128,6 +134,12 @@ export async function fetchAllData(): Promise<void> {
   }
 
   const state = useStore.getState()
+  // A depth answer is dropped when a later fetchAllData has started (a
+  // reconnect during page load) or when a DEPTH_SENSORS or DEPTH_SOURCES
+  // event arrived while its GET was pending: either is newer than it.
+  const generation = ++fetchAllGeneration
+  const { depthSensorsRevision, depthSourcesRevision } = state
+  const isLatest = () => generation === fetchAllGeneration
 
   // The store list is applied for the role the server answered it for,
   // so the matching login status has to be in place first.
@@ -170,6 +182,26 @@ export async function fetchAllData(): Promise<void> {
       (data: unknown) => state.setGnssSensors(sanitizeGnssConfig(data)),
       ''
     ),
-    fetchAndSet('/positionSources', state.setPositionSources)
+    fetchAndSet('/positionSources', state.setPositionSources),
+    fetchAndSet(
+      DEPTH_API_PATH,
+      (data: unknown) => {
+        if (
+          !isLatest() ||
+          useStore.getState().depthSensorsRevision !== depthSensorsRevision
+        )
+          return
+        state.setDepthSensors(sanitizeDepthConfig(data))
+      },
+      ''
+    ),
+    fetchAndSet('/depthSources', (sources: string[]) => {
+      if (
+        !isLatest() ||
+        useStore.getState().depthSourcesRevision !== depthSourcesRevision
+      )
+        return
+      state.setDepthSources(sources)
+    })
   ])
 }
