@@ -178,7 +178,8 @@ export interface Plugin {
    *
    * The router comes from the server's own _Express_, currently Express 4, whichever `@types/express` the plugin is
    * typed with, so route paths and handlers behave as Express 4 defines them. Route paths that Express 4 and 5 both
-   * read the same, such as plain paths, `:param` segments and `RegExp` routes, keep working when the server moves on.
+   * read the same, such as plain paths, `:param` segments and `RegExp` routes whose capture groups are all numbered,
+   * keep working when the server moves on. A named group can end up under another key in one of the versions.
    *
    * Routes registered directly on the router require **admin** authentication.
    * To open a route up to `readwrite` or `readonly` users, register it through
