@@ -50,11 +50,57 @@ function withFileLock(filePath, fn) {
   return done
 }
 
+// A JSON Patch that cannot apply to the stored data is the client's error:
+// a failed test or a missing target is a conflict, a malformed patch a bad
+// request. Clients can then tell a conflict from a server failure.
+function patchErrorStatus(err) {
+  if (
+    err instanceof jsonpatch.PatchTestFailed ||
+    err instanceof jsonpatch.PatchConflictError
+  ) {
+    return 409
+  }
+  if (
+    err instanceof jsonpatch.InvalidPatchError ||
+    err instanceof jsonpatch.InvalidPointerError
+  ) {
+    return 400
+  }
+  return 500
+}
+
 const DANGEROUS_PATH_SEGMENTS = ['__proto__', 'constructor', 'prototype']
 
 function isPrototypePollutionPath(pathString) {
   const segments = pathString.split(/[./]/)
   return segments.some((seg) => DANGEROUS_PATH_SEGMENTS.includes(seg))
+}
+
+const PATCH_OPERATIONS = ['add', 'remove', 'replace', 'move', 'copy', 'test']
+
+function isPatchOperationShape(patch) {
+  return (
+    patch !== null &&
+    typeof patch === 'object' &&
+    PATCH_OPERATIONS.includes(patch.op) &&
+    typeof patch.path === 'string' &&
+    (patch.from === undefined || typeof patch.from === 'string')
+  )
+}
+
+// The document a patch returns is the one saved: an operation on the root
+// path replaces the whole document, which must stay an object.
+function applyPatch(document, operations) {
+  for (const operation of operations) {
+    if (
+      (operation.op === 'add' || operation.op === 'replace') &&
+      operation.path === '' &&
+      !_.isPlainObject(operation.value)
+    ) {
+      throw new jsonpatch.InvalidPatchError('The document must be an object')
+    }
+  }
+  return jsonpatch.apply(document, operations)
 }
 
 function hasPrototypePollutionPatch(patches) {
@@ -248,11 +294,15 @@ module.exports = function (app) {
           }
           _.set(applicationData, dataPath, req.body)
         } else if (_.isArray(req.body)) {
+          if (!req.body.every(isPatchOperationShape)) {
+            res.status(400).send('invalid patch operation')
+            return
+          }
           if (hasPrototypePollutionPatch(req.body)) {
             res.status(400).send('invalid patch path')
             return
           }
-          jsonpatch.apply(applicationData, req.body)
+          applicationData = applyPatch(applicationData, req.body)
         } else {
           applicationData = req.body
         }
@@ -284,8 +334,13 @@ module.exports = function (app) {
         })
       }
     } catch (err) {
-      console.log(err)
-      res.status(500).send(err.message)
+      const status = patchErrorStatus(err)
+      if (status === 500) {
+        console.log(err)
+      } else {
+        debug('JSON Patch refused (%d): %s', status, err.message)
+      }
+      res.status(status).send(err.message)
     }
   }
 
