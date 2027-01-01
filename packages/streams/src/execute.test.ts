@@ -141,4 +141,62 @@ describe('Execute', () => {
 
     exec.pipe(createCollectingWritable())
   })
+
+  it('logs an outbound PGN that cannot be encoded, once a minute', function (done) {
+    this.timeout(5000)
+    const app = createMockApp()
+    const exec = new Execute({
+      command: 'cat',
+      app,
+      providerId: 'test-exec',
+      toChildProcess: 'nmea2000out',
+      restartOnClose: false,
+      createDebug: createDebugStub()
+    })
+    const writable = createCollectingWritable()
+    exec.pipe(writable)
+
+    const logged: string[] = []
+    const origError = console.error
+    const origNow = Date.now
+    let now = 1_000_000
+    console.error = (msg: string) => logged.push(msg)
+    Date.now = () => now
+    // A heading above 2π does not fit the field.
+    const sendBad = () =>
+      app.emit('nmea2000JsonOut', {
+        pgn: 127250,
+        dst: 255,
+        fields: { heading: 7, reference: 'True' }
+      })
+    try {
+      expect(sendBad).to.not.throw()
+      sendBad()
+      sendBad()
+      now += 60_000
+      sendBad()
+    } finally {
+      console.error = origError
+      Date.now = origNow
+    }
+
+    expect(logged).to.have.length(2)
+    expect(logged[0]).to.match(
+      /^test-exec: error sending outbound PGN 127250: .*Heading/
+    )
+    expect(logged[1]).to.match(/\(2 more not logged\)$/)
+    expect(app.providerErrors).to.deep.equal([])
+
+    app.emit('nmea2000JsonOut', {
+      pgn: 127250,
+      dst: 255,
+      fields: { heading: 1, reference: 'True' }
+    })
+    writable.on('chunk', () => {
+      if (writable.chunks.join('').includes(',127250,')) {
+        exec.end()
+        done()
+      }
+    })
+  })
 })

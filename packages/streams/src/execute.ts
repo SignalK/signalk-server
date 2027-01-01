@@ -4,6 +4,10 @@ import { pgnToActisenseSerialFormat } from '@canboat/canboatjs'
 import type { PGN } from '@canboat/ts-pgns'
 import type { CreateDebug, DebugLogger } from './types'
 
+// A plugin that sends a bad value usually keeps sending it, so the same
+// failure is logged at most this often.
+const ENCODE_FAILURE_LOG_INTERVAL_MS = 60_000
+
 interface ExecuteOptions {
   command: string
   // With args, command is the program itself and no shell parses anything,
@@ -32,12 +36,33 @@ export default class Execute extends Transform {
   private pipeTo: Writable | null = null
   private lastStartupTime = 0
   private stopped = false
+  private readonly encodeFailures = new Map<
+    string,
+    { loggedAt: number; skipped: number }
+  >()
 
   constructor(options: ExecuteOptions) {
     super({})
     this.options = options
     const createDebug = options.createDebug ?? require('debug')
     this.debug = options.debug ?? createDebug('signalk:streams:execute')
+  }
+
+  private logEncodeFailure(text: string): void {
+    const now = Date.now()
+    const entry = this.encodeFailures.get(text)
+    if (entry && now - entry.loggedAt < ENCODE_FAILURE_LOG_INTERVAL_MS) {
+      entry.skipped++
+      return
+    }
+    for (const [key, old] of this.encodeFailures) {
+      if (now - old.loggedAt >= ENCODE_FAILURE_LOG_INTERVAL_MS) {
+        this.encodeFailures.delete(key)
+      }
+    }
+    const skipped = entry?.skipped ?? 0
+    console.error(skipped > 0 ? `${text} (${skipped} more not logged)` : text)
+    this.encodeFailures.set(text, { loggedAt: now, skipped: 0 })
   }
 
   _transform(
@@ -69,7 +94,21 @@ export default class Execute extends Transform {
 
     if (stdOutEvent === 'nmea2000out') {
       this.options.app.on('nmea2000JsonOut', (pgn: PGN) => {
-        this.childProcess.stdin?.write(pgnToActisenseSerialFormat(pgn) + '\r\n')
+        // The encoder throws on values that do not fit their field, and a
+        // throw here would surface in whichever plugin emitted the PGN. It
+        // is logged rather than set as the provider's error: that status
+        // stays until the next one, and the connection itself still works.
+        let line: string
+        try {
+          line = pgnToActisenseSerialFormat(pgn)
+        } catch (err: unknown) {
+          const reason = err instanceof Error ? err.message : String(err)
+          this.logEncodeFailure(
+            `${this.options.providerId}: error sending outbound PGN ${pgn?.pgn}: ${reason}`
+          )
+          return
+        }
+        this.childProcess.stdin?.write(line + '\r\n')
       })
       this.options.app.emit('nmea2000OutAvailable')
     }
