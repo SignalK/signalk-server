@@ -1631,8 +1631,10 @@ export default class DeltaCache {
         }
         if (node) {
           for (const akey in node) {
-            if (akey !== 'meta') {
-              deltas.push(node[akey])
+            // A parent path can contain both source deltas and child paths.
+            const entry = node[akey]
+            if (akey !== 'meta' && typeof entry?.path === 'string') {
+              deltas.push(entry)
             }
           }
         }
