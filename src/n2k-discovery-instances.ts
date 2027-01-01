@@ -20,6 +20,12 @@
  * (temperature/humidity) carry an additional `source` enum that splits
  * the path as `<prefix>.<source>.<instance>.<...>`. We treat that as
  * the compound key the conflict detector already understands.
+ *
+ * PGN 130310 (legacy combined Environmental Parameters) has no source
+ * enum and no instance field at all, but its fixed fields route to
+ * disjoint SK paths (environment.water.temperature vs
+ * environment.outside.temperature/pressure), so the same leaf-path
+ * comparison distinguishes a water-temp sender from an air-temp sender.
  */
 
 // Map PGN → list of `<prefix>:<shape>` describing where in the SK tree
@@ -45,6 +51,7 @@ const PGN_TREE_PATHS: Record<
   127506: [{ prefix: 'electrical.batteries', shape: 'inst' }],
   127508: [{ prefix: 'electrical.batteries', shape: 'inst' }],
   127513: [{ prefix: 'electrical.batteries', shape: 'inst' }],
+  130310: [{ prefix: 'environment', shape: 'source-inst' }],
   130311: [{ prefix: 'environment', shape: 'source-inst' }],
   130312: [{ prefix: 'environment', shape: 'source-inst' }],
   130316: [{ prefix: 'environment', shape: 'source-inst' }]
@@ -213,7 +220,7 @@ function collectLeafPaths(
     Object.prototype.hasOwnProperty.call(node, 'values') ||
     typeof node.$source === 'string'
   if (isLeaf) {
-    for (const sourceRef of collectSources(node)) {
+    for (const sourceRef of sourcesPublishingPgn(node, pgn)) {
       let pgnMap = out[sourceRef]
       if (!pgnMap) {
         pgnMap = {}
@@ -232,4 +239,113 @@ function collectLeafPaths(
     if (k === 'meta' || k === 'timestamp') continue
     collectLeafPaths(v, `${path}.${k}`, pgn, out)
   }
+}
+
+// Several PGNs write the same environment paths, so a leaf counts for a
+// source only under the PGN that source published it with. A value whose
+// PGN is not recorded counts for every PGN, as the tree cannot tell.
+function sourcesPublishingPgn(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  leaf: any,
+  pgn: string
+): Set<string> {
+  const out = new Set<string>()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const matches = (entry: any) =>
+    entry?.pgn === undefined || String(entry.pgn) === pgn
+  if (typeof leaf.$source === 'string' && matches(leaf)) out.add(leaf.$source)
+  const values = leaf.values
+  if (values && typeof values === 'object') {
+    for (const [ref, entry] of Object.entries(values)) {
+      if (matches(entry)) out.add(ref)
+    }
+  }
+  return out
+}
+
+// The tree holds only the latest value of each source on a path, after
+// source priorities. A device sending one path with two of these PGNs, or
+// one that priorities filter out, would drop out of the keys between
+// values, so the keys also cover what each source sent recently.
+export const RECENT_SOURCE_KEY_MS = 120_000
+
+const COMPOUND_KEY_PGNS = new Set(
+  Object.entries(PGN_TREE_PATHS)
+    .filter(([, paths]) => paths.some((p) => p.shape === 'source-inst'))
+    .map(([pgn]) => Number(pgn))
+)
+const COMPOUND_KEY_PREFIX = 'environment.'
+
+interface UnfilteredUpdate {
+  $source?: string
+  source?: { pgn?: unknown }
+  values?: { path?: unknown }[]
+}
+
+export class RecentSourceKeys {
+  // sourceRef -> pgn -> path -> last seen, ms
+  private readonly seen = new Map<string, Map<string, Map<string, number>>>()
+
+  record(
+    delta: { context?: string; updates?: UnfilteredUpdate[] },
+    selfContext: string,
+    now: number
+  ): void {
+    if (delta.context !== selfContext || !delta.updates) return
+    for (const update of delta.updates) {
+      const pgn = update.source?.pgn
+      if (typeof pgn !== 'number' || !COMPOUND_KEY_PGNS.has(pgn)) continue
+      const sourceRef = update.$source
+      if (typeof sourceRef !== 'string' || !update.values) continue
+      for (const { path } of update.values) {
+        if (typeof path !== 'string' || !path.startsWith(COMPOUND_KEY_PREFIX))
+          continue
+        let byPgn = this.seen.get(sourceRef)
+        if (!byPgn) {
+          byPgn = new Map()
+          this.seen.set(sourceRef, byPgn)
+        }
+        let byPath = byPgn.get(String(pgn))
+        if (!byPath) {
+          byPath = new Map()
+          byPgn.set(String(pgn), byPath)
+        }
+        byPath.set(path, now)
+      }
+    }
+  }
+
+  keys(now: number): Record<string, Record<string, string[]>> {
+    const out: Record<string, Record<string, string[]>> = {}
+    for (const [sourceRef, byPgn] of this.seen) {
+      for (const [pgn, byPath] of byPgn) {
+        for (const [path, seenAt] of byPath) {
+          if (now - seenAt > RECENT_SOURCE_KEY_MS) byPath.delete(path)
+        }
+        if (byPath.size === 0) {
+          byPgn.delete(pgn)
+          continue
+        }
+        ;(out[sourceRef] ??= {})[pgn] = Array.from(byPath.keys()).sort()
+      }
+      if (byPgn.size === 0) this.seen.delete(sourceRef)
+    }
+    return out
+  }
+}
+
+export function mergeSourceKeys(
+  a: Record<string, Record<string, string[]>>,
+  b: Record<string, Record<string, string[]>>
+): Record<string, Record<string, string[]>> {
+  const out: Record<string, Record<string, string[]>> = {}
+  for (const keys of [a, b]) {
+    for (const [sourceRef, byPgn] of Object.entries(keys)) {
+      const dst = (out[sourceRef] ??= {})
+      for (const [pgn, paths] of Object.entries(byPgn)) {
+        dst[pgn] = Array.from(new Set([...(dst[pgn] ?? []), ...paths])).sort()
+      }
+    }
+  }
+  return out
 }
