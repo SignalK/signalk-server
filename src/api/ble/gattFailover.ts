@@ -210,20 +210,36 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
           this.options.callback(charUuid, data)
         }
       })
-      return result ? { id, result } : undefined
-    } finally {
-      if (this.openingSessionId === id) this.openingSessionId = 0
+      if (result) return { id, result }
+      this.endOpening(id)
+      return undefined
+    } catch (e) {
+      this.endOpening(id)
+      throw e
     }
+  }
+
+  // An opened session keeps passing notifications on until adopt() or
+  // dropOpened() takes over, as providers may notify in between
+  private endOpening(id: number) {
+    if (this.openingSessionId === id) this.openingSessionId = 0
+  }
+
+  private async dropOpened(id: number, session: ProviderGATTSession) {
+    this.endOpening(id)
+    await session.close()
   }
 
   private adopt(id: number, { providerId, session }: OpenedGATTSession) {
     this.session = session
     this.currentSessionId = id
+    this.endOpening(id)
     this.currentProviderId = providerId
     this.options.onProviderChange(providerId)
     session.onConnect(() => {
       if (this.session !== session) return
       this.clearFailoverTimer()
+      this.failedThisRound.clear()
       this.fire(this.connectCallbacks)
     })
     session.onDisconnect(() => {
@@ -232,6 +248,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
       this.scheduleFailover(this.options.failoverAfterMs ?? FAILOVER_AFTER_MS)
     })
     if (session.connected) {
+      this.failedThisRound.clear()
       this.fire(this.connectCallbacks)
     } else {
       this.scheduleFailover(this.options.failoverAfterMs ?? FAILOVER_AFTER_MS)
@@ -273,6 +290,11 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
     // again on its own provider: a gateway does not reconnect a session it
     // reported disconnected
     const left = this.session ? this.currentProviderId : lostProviderId
+    // A session that stayed down counts as a failed try, as a gateway hands
+    // the session back before it has connected
+    if (this.session && this.currentProviderId) {
+      this.failedThisRound.add(this.currentProviderId)
+    }
     const others = new Set(left ? [left] : [])
     let excluding: ReadonlySet<string> = new Set([
       ...others,
@@ -307,7 +329,7 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
       if (this.closed) return
       const opened = await this.openSession(excluding)
       if (this.closed) {
-        await opened?.result.session.close()
+        if (opened) await this.dropOpened(opened.id, opened.result.session)
         return
       }
       if (!opened) {
@@ -318,7 +340,6 @@ export class GATTFailoverSubscription implements GATTSubscriptionHandle {
         debug(
           `GATT failover: ${this.options.mac} from ${left ?? 'lost provider'} to ${opened.result.providerId}`
         )
-      this.failedThisRound.clear()
       this.adopt(opened.id, opened.result)
     } catch (e) {
       if (e instanceof GATTOpenError) {
