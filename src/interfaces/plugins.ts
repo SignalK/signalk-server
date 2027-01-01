@@ -53,6 +53,7 @@ import {
   SKVersion
 } from '@signalk/server-api'
 import { getLogger } from '@signalk/streams/logging'
+import { PluginRoutePermission } from '../security'
 import express, { IRouter, Request, RequestHandler, Response } from 'express'
 import { serveStaticFiles } from '../staticfiles'
 import fs from 'fs'
@@ -883,7 +884,7 @@ module.exports = (theApp: any) => {
       // since every route is reachable when security is off.
       registerPluginRoutePermissions?: (
         pluginId: string,
-        permissions: RoutePermission[]
+        permissions: PluginRoutePermission[]
       ) => void
     }
   }
@@ -893,6 +894,67 @@ module.exports = (theApp: any) => {
     pluginId: string
   ): PluginRouter {
     const pluginRouter = router as PluginRouter
+    const methods = ['get', 'post', 'put', 'patch', 'delete'] as const
+    // Unwrapped methods, for routes that access() records with their own level.
+    const direct = Object.fromEntries(
+      methods.map((m) => [m, router[m].bind(router)])
+    ) as unknown as Record<(typeof methods)[number], IRouter['get']>
+
+    // Routes registered without access() are admin-only. They are recorded in
+    // registration order because the gate uses the first recorded route that
+    // matches a request, which is the route Express dispatches to.
+    const recordAdminRoutes = (
+      verbs: readonly (typeof methods)[number][],
+      path: unknown,
+      handlers: unknown[]
+    ) => {
+      if (handlers.flat(Infinity).length === 0) {
+        return
+      }
+      const paths = Array.isArray(path) ? path : [path]
+      const adminRoutes = paths
+        .filter((p): p is string => typeof p === 'string')
+        .flatMap((p) =>
+          verbs.map((v) => ({
+            method: v.toUpperCase() as RoutePermission['method'],
+            path: p,
+            permission: 'admin' as const
+          }))
+        )
+      if (adminRoutes.length > 0) {
+        app.securityStrategy.registerPluginRoutePermissions?.(
+          pluginId,
+          adminRoutes
+        )
+      }
+    }
+
+    for (const m of methods) {
+      pluginRouter[m] = ((path: unknown, ...handlers: unknown[]) => {
+        recordAdminRoutes([m], path, handlers)
+        return (direct[m] as (...args: unknown[]) => unknown)(path, ...handlers)
+      }) as unknown as PluginRouter['get']
+    }
+
+    const directAll = router.all.bind(router) as (...args: unknown[]) => unknown
+    pluginRouter.all = ((path: unknown, ...handlers: unknown[]) => {
+      recordAdminRoutes(methods, path, handlers)
+      return directAll(path, ...handlers)
+    }) as unknown as PluginRouter['all']
+
+    const directRoute = router.route.bind(router)
+    pluginRouter.route = ((path: string) => {
+      const route = directRoute(path)
+      for (const m of [...methods, 'all'] as const) {
+        const original = route[m].bind(route) as (...args: unknown[]) => unknown
+        route[m] = ((...handlers: unknown[]) => {
+          recordAdminRoutes(m === 'all' ? methods : [m], path, handlers)
+          return original(...handlers)
+        }) as unknown as typeof route.get
+      }
+      return route
+    }) as unknown as PluginRouter['route']
+
     pluginRouter.access = (level: RouteAccessLevel): AccessScopedRouter => {
       const register = (
         method: RoutePermission['method'],
@@ -902,7 +964,7 @@ module.exports = (theApp: any) => {
         app.securityStrategy.registerPluginRoutePermissions?.(pluginId, [
           { method, path, permission: level }
         ])
-        router[method.toLowerCase() as Lowercase<RoutePermission['method']>](
+        direct[method.toLowerCase() as Lowercase<RoutePermission['method']>](
           path,
           ...handlers
         )

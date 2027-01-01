@@ -270,7 +270,7 @@ export interface SecurityStrategy {
   /** Record non-admin access levels for plugin routes (optional - only available when token security is active) */
   registerPluginRoutePermissions?: (
     pluginId: string,
-    permissions: RoutePermission[]
+    permissions: PluginRoutePermission[]
   ) => void
 
   /**

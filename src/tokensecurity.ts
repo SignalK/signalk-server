@@ -27,8 +27,7 @@ import {
   Context,
   Meta,
   Path,
-  PathValue,
-  RoutePermission
+  PathValue
 } from '@signalk/server-api'
 import ms, { StringValue } from 'ms'
 import cookieParser from 'cookie-parser'
@@ -306,7 +305,7 @@ function tokenSecurityFactory(
 
   strategy.registerPluginRoutePermissions = function (
     pluginId: string,
-    permissions: RoutePermission[]
+    permissions: PluginRoutePermission[]
   ): void {
     pluginRoutePermissions.push(...toPermissionEntries(pluginId, permissions))
   }
