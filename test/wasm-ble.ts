@@ -540,6 +540,7 @@ describe('WASM BLE plugin lifecycle', () => {
     const plugin = {
       id: PLUGIN_ID,
       packageName: PACKAGE_NAME,
+      enabled: true,
       status: 'stopped',
       configuration: {},
       instance
@@ -604,6 +605,33 @@ describe('WASM BLE plugin lifecycle', () => {
       STARTUP_QUEUE_LIMIT
     )
     expect(received[received.length - 1]).to.include({ type: 'connected' })
+  })
+
+  it('lets stop() use its devices when a disable overtook the start', async () => {
+    const bleApi = new FakeBleApi()
+    const handle = new FakeHandle()
+    let closedAtStop: boolean | undefined
+    const target: { plugin?: WasmPlugin } = {}
+    const { plugin, received } = registerPlugin(
+      bleApi,
+      () => {
+        closedAtStop = handle.closed
+        return 0
+      },
+      async () => {
+        bleApi.subscriptions[0]!.resolve(handle)
+        await flush()
+        target.plugin!.enabled = false
+      }
+    )
+    target.plugin = plugin
+
+    await startWasmPlugin({}, PLUGIN_ID)
+
+    expect(closedAtStop).to.equal(false)
+    expect(handle.closed).to.equal(true)
+    expect(received).to.have.length(0)
+    expect(plugin.status).to.equal('stopped')
   })
 
   it('releases BLE subscriptions when stop() throws', async () => {

@@ -236,8 +236,46 @@ export default function PluginConfigurationList() {
     [plugins, selectPlugin, selectedPlugin]
   )
 
+  // A failed save may still have changed the plugin, e.g. enabled it with
+  // a binary that then failed to load, so show what the server has now
+  const saveGenerations = useRef(new Map<string, number>())
+  const refreshPlugin = useCallback(async (id: string, generation: number) => {
+    // A save started since then knows better than this refresh
+    const isLatestSave = () => saveGenerations.current.get(id) === generation
+    try {
+      const response = await fetch(`${window.serverRoutesPrefix}/plugins`, {
+        credentials: 'same-origin'
+      })
+      if (response.status !== 200) {
+        return
+      }
+      const fetched = (await response.json()) as Plugin[]
+      const updated = fetched.find((plugin) => plugin.id === id)
+      if (!updated || !isLatestSave()) {
+        return
+      }
+      setPlugins((prevPlugins) => {
+        const newPlugins = prevPlugins.map((plugin) =>
+          plugin.id === id ? updated : plugin
+        )
+        useStore.getState().setPlugins(newPlugins)
+        return newPlugins
+      })
+      setSelectedPlugin((prev) => (prev && prev.id === id ? updated : prev))
+    } catch (e) {
+      console.error(e)
+    }
+  }, [])
+
   const saveData = useCallback(
     async (id: string, data: PluginData): Promise<boolean> => {
+      const generation = (saveGenerations.current.get(id) ?? 0) + 1
+      saveGenerations.current.set(id, generation)
+      // A WASM plugin listed after its binary failed to load has no schema
+      // yet; once a save loads the binary, the server has its real one
+      const failedToLoad =
+        useStore.getState().plugins.find((plugin) => plugin.id === id)
+          ?.state === 'error'
       const response = await fetch(
         `${window.serverRoutesPrefix}/plugins/${id}/config`,
         {
@@ -251,6 +289,7 @@ export default function PluginConfigurationList() {
       if (response.status !== 200) {
         console.error(response)
         alert('Saving plugin settings failed')
+        await refreshPlugin(id, generation)
         throw new Error('Save failed')
       }
 
@@ -268,9 +307,13 @@ export default function PluginConfigurationList() {
         prev && prev.id === id ? { ...prev, data } : prev
       )
 
+      if (failedToLoad) {
+        await refreshPlugin(id, generation)
+      }
+
       return true
     },
-    []
+    [refreshPlugin]
   )
 
   useEffect(() => {
@@ -578,6 +621,10 @@ function PluginConfigCard({
     error: 'text-danger'
   }
   const statusClass = statusClasses[pluginStatus?.type || ''] || ''
+  // A WASM plugin whose binary did not load says why even while disabled,
+  // as a freshly installed one is
+  const failedToLoad =
+    plugin.state === 'error' && pluginStatus?.type === 'error'
   const lastError =
     pluginStatus?.lastError && pluginStatus.lastError !== pluginStatus.message
       ? `${pluginStatus.lastErrorTimeStamp}: ${pluginStatus.lastError}`
@@ -732,7 +779,7 @@ function PluginConfigCard({
               </Row>
             </>
           )}
-          {optimisticData.enabled && (
+          {(optimisticData.enabled || failedToLoad) && (
             <Row className="mt-2">
               <Col>
                 <small>

@@ -91,6 +91,10 @@ export async function startWasmPlugin(
     await previousMutex
     debug(`Plugin ${pluginId} acquired start mutex`)
     try {
+      // Disabled while it waited for the plugins starting before it
+      if (!plugin.enabled) {
+        return
+      }
       await startWasmPluginInternal(app, plugin, pluginId)
     } finally {
       debug(`Plugin ${pluginId} releasing start mutex`)
@@ -168,6 +172,27 @@ async function startWasmPluginInternal(
 
     if (result !== 0) {
       throw new Error(`Plugin start() returned error code: ${result}`)
+    }
+
+    // Disabled while start() was suspended on an async call: the instance
+    // is stopped again before it counts as running, and the BLE events
+    // held for it are dropped
+    if (!plugin.enabled) {
+      debug(`Plugin ${pluginId} was disabled while starting, stopping it`)
+      unregisterFromServer(plugin)
+      try {
+        const stopResult = plugin.instance.exports.stop()
+        if (stopResult !== 0) {
+          debug(`Plugin stop() returned error code: ${stopResult}`)
+        }
+      } finally {
+        // After stop(), which may still write to its devices
+        closeSockets(plugin)
+        closeAllBleForPlugin(pluginId)
+      }
+      setPluginStatus(plugin, 'stopped')
+      plugin.statusMessage = 'Stopped'
+      return
     }
 
     // Update provider instance references after plugin_start() completes
@@ -473,6 +498,11 @@ export async function reloadWasmPlugin(
     if (plugin.enabled) {
       await startWasmPlugin(app, pluginId)
     }
+    // Disabled before or while it started: the earlier crash is history
+    if (plugin.status !== 'running') {
+      setPluginStatus(plugin, 'stopped')
+      plugin.errorMessage = undefined
+    }
 
     plugin.statusMessage = 'Reloaded successfully'
     debug(`Successfully reloaded WASM plugin: ${pluginId}`)
@@ -525,7 +555,9 @@ export async function handleWasmPluginCrash(
     try {
       debug(`Attempting automatic restart of ${pluginId}`)
       await reloadWasmPlugin(app, pluginId)
-      plugin.statusMessage = 'Recovered from crash'
+      if (plugin.status === 'running') {
+        plugin.statusMessage = 'Recovered from crash'
+      }
     } catch (restartError) {
       debug(`Failed to restart ${pluginId}:`, restartError)
       setPluginStatus(plugin, 'error')
