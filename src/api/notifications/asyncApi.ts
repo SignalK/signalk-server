@@ -38,7 +38,7 @@ For the REST API documentation, see OpenAPI at \`/admin/openapi/\`.
       host: 'localhost:3000',
       protocol: 'ws',
       description: 'Signal K server WebSocket endpoint',
-      pathname: '/signalk/v2/stream'
+      pathname: '/signalk/v1/stream'
     }
   },
   channels: {
