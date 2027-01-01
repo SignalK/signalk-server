@@ -1,6 +1,6 @@
 {
   "name": "@signalk/course-provider",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "Course data provider plugin for SignalK Server.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
