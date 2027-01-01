@@ -10,6 +10,7 @@ import { createDebug } from './debug'
 import {
   createRequest,
   updateRequest,
+  refuseUnnamedSource,
   Reply,
   RequestState
 } from './requestResponse'
@@ -653,11 +654,7 @@ export function putPath(
             } else if (Object.keys(handlers).length === 1) {
               handler = Object.values(handlers)[0]
             } else {
-              updateRequest(request.requestId, 'COMPLETED', {
-                statusCode: 400,
-                message:
-                  'there are multiple sources for the given path, but no source was specified in the request'
-              })
+              refuseUnnamedSource(request.requestId, Object.keys(handlers))
                 .then(resolve)
                 .catch(reject)
               return

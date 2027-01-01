@@ -284,7 +284,18 @@ export interface MetaValue {
     power?: number
   }
   zones?: Zone[]
+  /**
+   * Set while a handler takes PUT requests for the path, see
+   * {@link ServerAPI.registerPutHandler}. Clients such as the Data
+   * Browser offer to set the value of such a path.
+   */
   supportsPut?: boolean
+  /**
+   * The values the path takes. An `{ id, name }` entry stands for the
+   * value `id`, shown as `name`. Clients that set the value offer these
+   * as its choices.
+   */
+  enum?: ReadonlyArray<{ id: number; name: string } | string>
   displayUnits?: {
     category: string
     targetUnit: string

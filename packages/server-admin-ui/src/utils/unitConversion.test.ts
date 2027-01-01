@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   convertValue,
+  convertValueToSI,
   getAvailableUnits,
   type PresetDetails,
   type UnitDefinitions
@@ -69,6 +70,51 @@ describe('convertValue', () => {
       value: 10,
       unit: 'm/s'
     })
+  })
+})
+
+describe('convertValueToSI', () => {
+  it('converts back from the preset target unit', () => {
+    expect(
+      convertValueToSI(10, 'm/s', 'speed', PRESET, DEFINITIONS)
+    ).toBeCloseTo(5.14444)
+  })
+
+  it('converts back from the path-specific override unit', () => {
+    expect(
+      convertValueToSI(36, 'm/s', 'speed', PRESET, DEFINITIONS, {
+        targetUnit: 'km/h'
+      })
+    ).toBeCloseTo(10)
+  })
+
+  it('uses the inverse formula a custom unit carries', () => {
+    expect(
+      convertValueToSI(20, 'm/s', 'custom', PRESET, DEFINITIONS, {
+        formula: 'value * 2',
+        inverseFormula: 'value / 2'
+      })
+    ).toBe(10)
+  })
+
+  it('has no way back from a custom unit without an inverse formula', () => {
+    expect(
+      convertValueToSI(20, 'm/s', 'custom', PRESET, DEFINITIONS, {
+        formula: 'value * 2'
+      })
+    ).toBeNull()
+  })
+
+  it('returns a value shown in SI as it is', () => {
+    expect(convertValueToSI(3, 'm/s', 'base', PRESET, DEFINITIONS)).toBe(3)
+  })
+
+  it('has no way back without a category or a known target unit', () => {
+    expect(
+      convertValueToSI(3, 'm/s', undefined, PRESET, DEFINITIONS)
+    ).toBeNull()
+    expect(convertValueToSI(3, 'm/s', 'speed', null, DEFINITIONS)).toBeNull()
+    expect(convertValueToSI(3, 'm/s', 'speed', PRESET, null)).toBeNull()
   })
 })
 

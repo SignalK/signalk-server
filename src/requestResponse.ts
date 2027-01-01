@@ -23,6 +23,7 @@ export interface Request {
   user?: string
   message?: string
   data?: unknown
+  sources?: string[]
   percentComplete?: number
   accessIdentifier?: string
   accessDescription?: string
@@ -48,6 +49,9 @@ export interface Reply {
   put?: unknown
   delete?: unknown
   accessRequest?: AccessRequestData
+  /** The handler sources a PUT can name in `source`, when it named none
+   * for a path that several handlers serve. */
+  sources?: string[]
 }
 
 export interface UpdateOptions {
@@ -125,6 +129,9 @@ function createReply(request: Request): Reply {
   } else if (request.type === 'accessRequest') {
     reply.accessRequest = request.data as AccessRequestData
   }
+  if (request.sources) {
+    reply.sources = request.sources
+  }
   debug('createReply %j', reply)
   return reply
 }
@@ -168,6 +175,26 @@ export function updateRequest(
       request.updateCb(reply)
     }
     resolve(reply)
+  })
+}
+
+/**
+ * Refuses a PUT that named no source for a path that several handlers
+ * serve, listing the sources it can name. Kept apart from updateRequest,
+ * whose options also carry what handlers answer.
+ */
+export function refuseUnnamedSource(
+  requestId: string,
+  sources: string[]
+): Promise<Reply> {
+  const request = requests[requestId]
+  if (request) {
+    request.sources = sources
+  }
+  return updateRequest(requestId, 'COMPLETED', {
+    statusCode: 400,
+    message:
+      'there are multiple sources for the given path, but no source was specified in the request'
   })
 }
 
