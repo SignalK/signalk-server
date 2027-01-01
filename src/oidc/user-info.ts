@@ -73,3 +73,21 @@ export function extractUserInfo(idToken: string): OIDCUserInfo {
       : undefined
   }
 }
+
+/**
+ * Refuses an update of a local account that no longer carries the OIDC
+ * identity the login verified, such as a record that took over the
+ * username meanwhile, with or without an OIDC identity of its own.
+ */
+export function assertSameOIDCIdentity(
+  username: string,
+  stored: { sub?: string; issuer?: string } | undefined,
+  verified: { sub: string; issuer: string }
+): void {
+  if (stored?.sub !== verified.sub || stored?.issuer !== verified.issuer) {
+    throw new OIDCError(
+      `User ${username} no longer has the OIDC identity that signed in`,
+      'USER_IDENTITY_CHANGED'
+    )
+  }
+}

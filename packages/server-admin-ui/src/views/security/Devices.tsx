@@ -7,6 +7,7 @@ import {
   FormEvent
 } from 'react'
 import { useLoginStatus } from '../../store'
+import Alert from 'react-bootstrap/Alert'
 import Badge from 'react-bootstrap/Badge'
 import Button from 'react-bootstrap/Button'
 import Card from 'react-bootstrap/Card'
@@ -67,10 +68,22 @@ function formatExpiry(device: Device): string {
   return `${minutes}m remaining`
 }
 
+// The server may have issued the token before its answer was lost.
+const lostAnswer = (clientId: string) =>
+  `The answer to the new token for ${clientId} did not arrive. A new token may have been issued, and then the device's current token no longer works. Issue another token if the device cannot connect.`
+
 export default function Devices() {
   const loginStatus = useLoginStatus()
   const [devices, setDevices] = useState<Device[]>([])
   const [selectedDevice, setSelectedDevice] = useState<Device | null>(null)
+  const [newToken, setNewToken] = useState<{
+    clientId: string
+    token: string
+  } | null>(null)
+  // Bumped whenever the form moves on, so a token that arrives later is
+  // never shown under another device or over a newer one.
+  const tokenRequest = useRef(0)
+  const [tokenNotice, setTokenNotice] = useState<string | null>(null)
   const selectedDeviceRef = useRef<HTMLDivElement>(null)
 
   const loadDevices = useCallback(async (): Promise<Device[]> => {
@@ -158,7 +171,52 @@ export default function Devices() {
     refreshDevices()
   }
 
+  const handleNewToken = async () => {
+    if (!selectedDevice) return
+    if (
+      !confirm(
+        'Issue a new token? The device stops working with its current token until it is given the new one.'
+      )
+    ) {
+      return
+    }
+    const { clientId } = selectedDevice
+    const request = ++tokenRequest.current
+    setNewToken(null)
+    setTokenNotice(null)
+    let response: Response
+    try {
+      response = await fetch(
+        `${window.serverRoutesPrefix}/security/devices/${encodeURIComponent(clientId)}/token`,
+        {
+          method: 'POST',
+          credentials: 'include'
+        }
+      )
+    } catch {
+      setTokenNotice(lostAnswer(clientId))
+      return
+    }
+    const result = await response.json().catch(() => undefined)
+    if (!response.ok) {
+      setTokenNotice(
+        `${result?.error ?? 'Unable to issue a new token'} (${clientId})`
+      )
+    } else if (typeof result?.token !== 'string') {
+      // The token was issued, but its body broke off on the way.
+      setTokenNotice(lostAnswer(clientId))
+    } else if (request !== tokenRequest.current) {
+      setTokenNotice(
+        `The new token for ${clientId} arrived after the form moved on, so it is not shown, and the device's earlier token no longer works. Open the device and issue another one.`
+      )
+    } else {
+      setNewToken({ clientId, token: result.token })
+    }
+  }
+
   const deviceClicked = (device: Device) => {
+    tokenRequest.current++
+    setNewToken(null)
     setSelectedDevice(structuredClone(device))
     setTimeout(() => {
       selectedDeviceRef.current?.scrollIntoView()
@@ -166,8 +224,21 @@ export default function Devices() {
   }
 
   const handleCancel = () => {
+    tokenRequest.current++
+    setNewToken(null)
     setSelectedDevice(null)
   }
+
+  const tokenNoticeAlert = tokenNotice && (
+    <Alert
+      variant="warning"
+      className="mt-2"
+      dismissible
+      onClose={() => setTokenNotice(null)}
+    >
+      {tokenNotice}
+    </Alert>
+  )
 
   return (
     <div className="animated fadeIn">
@@ -179,6 +250,7 @@ export default function Devices() {
               <FontAwesomeIcon icon={faAlignJustify} /> Devices
             </Card.Header>
             <Card.Body>
+              {!selectedDevice && tokenNoticeAlert}
               <Table hover responsive bordered striped size="sm">
                 <thead>
                   <tr>
@@ -301,6 +373,13 @@ export default function Devices() {
                     </Button>
                     <Button
                       size="sm"
+                      variant="outline-info"
+                      onClick={handleNewToken}
+                    >
+                      New token
+                    </Button>
+                    <Button
+                      size="sm"
                       variant="danger"
                       className="ms-auto"
                       onClick={deleteDevice}
@@ -308,6 +387,21 @@ export default function Devices() {
                       <FontAwesomeIcon icon={faBan} /> Delete
                     </Button>
                   </div>
+                  {tokenNoticeAlert}
+                  {newToken?.clientId === selectedDevice.clientId && (
+                    <Form.Group className="mt-2">
+                      <Form.Label>
+                        New token. It is shown only once; give it to the device
+                        now.
+                      </Form.Label>
+                      <Form.Control
+                        type="text"
+                        readOnly
+                        value={newToken.token}
+                        onClick={(e) => (e.target as HTMLInputElement).select()}
+                      />
+                    </Form.Group>
+                  )}
                 </Card.Footer>
               </Card>
             </div>

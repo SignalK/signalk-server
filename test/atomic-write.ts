@@ -2,7 +2,11 @@ import { expect } from 'chai'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { atomicWriteFile, atomicWriteFileSync } from '../src/atomicWrite'
+import {
+  atomicWriteFile,
+  atomicWriteFileSync,
+  atomicWriteOwnerOnlyFile
+} from '../src/atomicWrite'
 
 describe('atomicWrite', () => {
   let dir: string
@@ -62,6 +66,21 @@ describe('atomicWrite', () => {
 
     expect(fs.readFileSync(file, 'utf8')).to.equal('second')
     expect(fs.readdirSync(missingDir)).to.deep.equal(['config.json'])
+  })
+
+  it('atomicWriteOwnerOnlyFile replaces a readable file with an owner-only one', async function () {
+    if (process.platform === 'win32') {
+      this.skip()
+    }
+    const file = path.join(dir, 'security.json')
+    fs.writeFileSync(file, 'old', { mode: 0o644 })
+    fs.chmodSync(file, 0o644)
+
+    await atomicWriteOwnerOnlyFile(file, 'new')
+
+    expect(fs.readFileSync(file, 'utf8')).to.equal('new')
+    expect(fs.statSync(file).mode & 0o777).to.equal(0o600)
+    expect(fs.readdirSync(dir)).to.deep.equal(['security.json'])
   })
 
   it('atomicWriteFileSync writes content and leaves no temp file', () => {

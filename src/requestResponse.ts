@@ -132,12 +132,7 @@ function createReply(request: Request): Reply {
 export function updateRequest(
   requestId: string,
   state: RequestState | null,
-  {
-    statusCode = null,
-    data = null,
-    message = null,
-    percentComplete = null
-  }: UpdateOptions
+  update: UpdateOptions
 ): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const request = requests[requestId]
@@ -147,28 +142,56 @@ export function updateRequest(
       return
     }
 
-    if (state) {
-      request.state = state
-    }
-    if (statusCode !== null) {
-      request.statusCode = statusCode
-    }
-    if (message) {
-      request.message = message
-    }
-    if (percentComplete !== null) {
-      request.percentComplete = percentComplete
-    }
-    if (data) {
-      request.data = data
-    }
-
-    const reply = createReply(request)
-    if (request.updateCb) {
-      request.updateCb(reply)
-    }
-    resolve(reply)
+    resolve(applyUpdate(request, state, update))
   })
+}
+
+// For a caller that holds the request itself: a client may reuse its
+// requestId meanwhile, and the reply must still reach the one that asked.
+export function completeRequest(
+  request: Request,
+  update: UpdateOptions
+): Reply {
+  // Pruning may have dropped the request while its decision was saved; a
+  // client that polls over HTTP has no other way to learn the result.
+  if (!requests[request.requestId]) {
+    request.date = new Date()
+    requests[request.requestId] = request
+  }
+  return applyUpdate(request, 'COMPLETED', update)
+}
+
+function applyUpdate(
+  request: Request,
+  state: RequestState | null,
+  {
+    statusCode = null,
+    data = null,
+    message = null,
+    percentComplete = null
+  }: UpdateOptions
+): Reply {
+  if (state) {
+    request.state = state
+  }
+  if (statusCode !== null) {
+    request.statusCode = statusCode
+  }
+  if (message) {
+    request.message = message
+  }
+  if (percentComplete !== null) {
+    request.percentComplete = percentComplete
+  }
+  if (data) {
+    request.data = data
+  }
+
+  const reply = createReply(request)
+  if (request.updateCb) {
+    request.updateCb(reply)
+  }
+  return reply
 }
 
 export function queryRequest(requestId: string): Promise<Reply> {
