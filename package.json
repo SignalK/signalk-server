@@ -194,6 +194,7 @@
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-compiler": "^19.1.0-rc.2",
     "eslint-plugin-react-hooks": "^7.1.1",
+    "express-5": "npm:express@^5.2.1",
     "globals": "^17.6.0",
     "mocha": "^11.7.6",
     "prettier": "^3.8.4",

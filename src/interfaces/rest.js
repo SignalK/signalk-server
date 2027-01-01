@@ -15,6 +15,7 @@
 */
 
 const { createDebug } = require('../debug')
+const { wildcard } = require('../wildcardRoutes')
 const debug = createDebug('signalk-server:interfaces:rest')
 const express = require('express')
 const { getMetadata } = require('@signalk/path-metadata')
@@ -166,7 +167,7 @@ module.exports = function (app) {
       }
 
       // Spec-compliant snapshot path: /signalk/v1/snapshot/...
-      app.get(snapshotPathPrefix + '*', function (req, res, next) {
+      app.get(wildcard(snapshotPathPrefix), function (req, res, next) {
         const pathStr = req.params[0] || ''
         const snapshotPath =
           pathStr.length > 0
@@ -178,7 +179,7 @@ module.exports = function (app) {
         snapshotHandler(snapshotPath, req, res, next)
       })
 
-      app.get(apiPathPrefix + '*', function (req, res, next) {
+      app.get(wildcard(apiPathPrefix), function (req, res, next) {
         let path = req.path.replace(apiPathPrefix, '')
 
         if (path === 'self') {

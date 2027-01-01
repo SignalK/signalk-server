@@ -16,6 +16,7 @@ import {
 import { IRouter, NextFunction, Request, Response } from 'express'
 import { v4 as uuidv4 } from 'uuid'
 import { WithSecurityStrategy } from '../../security'
+import { wildcard, wildcardParams } from '../../wildcardRoutes'
 
 import { Responses } from '../'
 import { validate, ValidationError } from './validate'
@@ -705,8 +706,10 @@ export class ResourcesApi {
     )
 
     // facilitate retrieval of a specific resource property
+    const propertyRoute = `${RESOURCES_API_PATH}/:resourceType/:resourceId/`
     server.get(
-      `${RESOURCES_API_PATH}/:resourceType/:resourceId/*`,
+      wildcard(propertyRoute),
+      wildcardParams(propertyRoute),
       async (req: Request, res: Response, next: NextFunction) => {
         debug(`** GET ${RESOURCES_API_PATH}/:resourceType/:resourceId/*`)
 

@@ -19,6 +19,7 @@ import { LocalBLEProvider } from './localProvider'
 import { createBluetoothSafe } from './safeBluetooth'
 import { RemoteGatewayProvider } from './remoteProvider'
 import { bleVendorName } from './bleCompanyIds'
+import { wildcard } from '../../wildcardRoutes'
 
 import {
   BLEProvider,
@@ -815,7 +816,7 @@ export class BLEApi implements IBLEApi {
     debug.enabled && debug(`Initialise ${BLE_API_PATH} endpoints`)
 
     this.app.use(
-      `${BLE_API_PATH}/*`,
+      wildcard(`${BLE_API_PATH}/`),
       (req: Request, res: Response, next: NextFunction) => {
         if (['PUT', 'POST', 'DELETE'].includes(req.method)) {
           if (

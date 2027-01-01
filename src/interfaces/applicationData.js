@@ -17,6 +17,7 @@
 const _ = require('lodash')
 import { atomicWriteFile } from '../atomicWrite'
 import { createDebug } from '../debug'
+import { wildcard, wildcardParams } from '../wildcardRoutes'
 const debug = createDebug('signalk-server:interfaces:applicationData')
 const fs = require('fs')
 const path = require('path')
@@ -65,15 +66,19 @@ function hasPrototypePollutionPatch(patches) {
   )
 }
 
+const globalDataRoute = `${prefix}/global/:appid/:version/`
 const applicationDataUrls = [
-  `${prefix}/global/:appid/:version/*`,
+  wildcard(globalDataRoute),
   `${prefix}/global/:appid/:version`
 ]
+const globalDataParams = wildcardParams(globalDataRoute)
 
+const userDataRoute = `${prefix}/user/:appid/:version/`
 const userApplicationDataUrls = [
-  `${prefix}/user/:appid/:version/*`,
+  wildcard(userDataRoute),
   `${prefix}/user/:appid/:version`
 ]
+const userDataParams = wildcardParams(userDataRoute)
 
 module.exports = function (app) {
   if (app.securityStrategy.isDummy()) {
@@ -98,19 +103,19 @@ module.exports = function (app) {
     app.securityStrategy.addWriteMiddleware(url)
   })
 
-  app.get(userApplicationDataUrls, (req, res) => {
+  app.get(userApplicationDataUrls, userDataParams, (req, res) => {
     getApplicationData(req, res, true)
   })
 
-  app.post(userApplicationDataUrls, (req, res) => {
+  app.post(userApplicationDataUrls, userDataParams, (req, res) => {
     postApplicationData(req, res, true)
   })
 
-  app.get(applicationDataUrls, (req, res) => {
+  app.get(applicationDataUrls, globalDataParams, (req, res) => {
     getApplicationData(req, res, false)
   })
 
-  app.post(applicationDataUrls, (req, res) => {
+  app.post(applicationDataUrls, globalDataParams, (req, res) => {
     postApplicationData(req, res, false)
   })
 

@@ -4,6 +4,7 @@ const debug = createDebug('signalk-server:api:weather')
 
 import { IRouter, NextFunction, Request, Response } from 'express'
 import { WithSecurityStrategy } from '../../security'
+import { wildcard } from '../../wildcardRoutes'
 
 import { Responses } from '../'
 import { SignalKMessageHub } from '../../app'
@@ -464,7 +465,7 @@ export class WeatherApi {
 
     // error response
     this.app.use(
-      `${WEATHER_API_PATH}/*`,
+      wildcard(`${WEATHER_API_PATH}/`),
       (err: any, req: Request, res: Response, next: NextFunction) => {
         debug(`** route = error path **`)
         const msg = {
