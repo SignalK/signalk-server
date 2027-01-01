@@ -223,7 +223,8 @@ describe('webappSortSlice', () => {
       expect(JSON.parse(String(postCalls(calls)[0].init?.body))).toEqual({
         sortMode: 'lastUsed',
         customOrder: [],
-        lastUsed: { a: 1 }
+        lastUsed: { a: 1 },
+        openInNewTab: []
       })
     })
   })
@@ -290,7 +291,7 @@ describe('webappSortSlice', () => {
       expect(posted.openInNewTab).toEqual(['grafana', 'node-red'])
     })
 
-    it('keeps an in-flight toggle over the server list', async () => {
+    it('applies an in-flight toggle on top of the server list', async () => {
       let releaseGet = () => {}
       const gate = new Promise<void>((resolve) => {
         releaseGet = resolve
@@ -306,18 +307,76 @@ describe('webappSortSlice', () => {
               sortMode: 'name',
               customOrder: [],
               lastUsed: {},
-              openInNewTab: ['server-app']
+              openInNewTab: ['grafana']
             })
           }
         })
       )
 
       const init = useStore.getState().initWebappSort()
-      useStore.getState().setWebappOpenInNewTab('local-app', true)
+      useStore.getState().setWebappOpenInNewTab('server-app', true)
       releaseGet()
       await init
 
-      expect(useStore.getState().webappOpenInNewTab).toEqual(['local-app'])
+      expect(useStore.getState().webappOpenInNewTab).toEqual([
+        'grafana',
+        'server-app'
+      ])
+    })
+
+    it('keeps an in-flight off choice when toggled on then off during GET', async () => {
+      let releaseGet = () => {}
+      const gate = new Promise<void>((resolve) => {
+        releaseGet = resolve
+      })
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          if (!init?.method) await gate
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              sortMode: 'name',
+              customOrder: [],
+              lastUsed: {},
+              openInNewTab: ['grafana']
+            })
+          }
+        })
+      )
+
+      const init = useStore.getState().initWebappSort()
+      useStore.getState().setWebappOpenInNewTab('grafana', true)
+      useStore.getState().setWebappOpenInNewTab('grafana', false)
+      releaseGet()
+      await init
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual([])
+    })
+
+    it('persists an explicit empty list when disabling the last enabled app', async () => {
+      const calls = mockFetch(200, {})
+      useStore.setState({
+        webappSortSynced: true,
+        webappOpenInNewTab: ['grafana']
+      })
+
+      useStore.getState().setWebappOpenInNewTab('grafana', false)
+
+      const posted = JSON.parse(String(postCalls(calls).at(-1)?.init?.body))
+      expect(posted.openInNewTab).toEqual([])
+
+      // A second device initializing with a stale local list clears it.
+      window.localStorage.setItem(
+        WEBAPP_OPEN_IN_NEW_TAB_KEY,
+        JSON.stringify(['grafana'])
+      )
+      mockFetch(200, posted)
+
+      await useStore.getState().initWebappSort()
+
+      expect(useStore.getState().webappOpenInNewTab).toEqual([])
     })
   })
 

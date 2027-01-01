@@ -1,4 +1,4 @@
-import { ReactNode } from 'react'
+import { ReactNode, useId } from 'react'
 import Card from 'react-bootstrap/Card'
 import Form from 'react-bootstrap/Form'
 import classNames from 'classnames'
@@ -126,7 +126,7 @@ export default function Webapp({
     )
   }
 
-  const switchId = `webapp-open-in-new-tab-${toSafeModuleId(webAppInfo.name)}`
+  const switchId = useId()
 
   return (
     <div className="position-relative">
@@ -138,7 +138,13 @@ export default function Webapp({
           : {})}
       >
         <Card>
-          <Card.Body className={card.style} {...attributes}>
+          <Card.Body
+            className={card.style}
+            style={
+              onOpenInNewTabChange ? { paddingBottom: '2.25rem' } : undefined
+            }
+            {...attributes}
+          >
             {blockIcon()}
             <div className={lead.classes} style={headerStyle}>
               {header}

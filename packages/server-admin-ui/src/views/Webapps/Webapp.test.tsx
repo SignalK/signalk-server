@@ -129,17 +129,22 @@ describe('Webapp', () => {
     })
 
     it('reports the per-webapp switch without following the card link', () => {
+      const onLaunch = vi.fn()
       const onOpenInNewTabChange = vi.fn()
       const { getByLabelText } = render(
         <Webapp
           webAppInfo={{ name: 'test-app' }}
+          onLaunch={onLaunch}
           onOpenInNewTabChange={onOpenInNewTabChange}
         />
       )
 
-      fireEvent.click(getByLabelText('Open in a new tab'))
+      const toggle = getByLabelText('Open in a new tab')
+      expect(toggle.closest('a')).toBeNull()
+      fireEvent.click(toggle)
 
       expect(onOpenInNewTabChange).toHaveBeenCalledWith(true)
+      expect(onLaunch).not.toHaveBeenCalled()
     })
   })
 })

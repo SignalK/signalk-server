@@ -111,34 +111,26 @@ function postServerDoc(doc: WebappSortDoc): void {
     .catch((err) => console.debug('webapp-sort sync failed:', err))
 }
 
-function sameNames(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((name, index) => name === b[index])
-}
-
-// A list the user did not touch during the GET keeps the server copy,
-// including when the server has no list yet. Reference equality is not
-// enough: each read builds a new array.
-function openInNewTabAfterGet(
-  current: string[],
+function mergeOpenInNewTab(
   local: string[],
-  server: string[] | undefined
+  server: string[] | undefined,
+  edits: Map<string, boolean>
 ): string[] {
-  if (!sameNames(current, local)) return current
-  return server ?? local
+  const next = new Set(server ?? local)
+  for (const [name, openInNewTab] of edits) {
+    if (openInNewTab) next.add(name)
+    else next.delete(name)
+  }
+  return [...next]
 }
 
 function currentDoc(state: WebappSortSliceState): WebappSortDoc {
-  const doc: WebappSortDoc = {
+  return {
     sortMode: state.webappSortMode,
     customOrder: state.webappCustomOrder,
-    lastUsed: state.webappLastUsed
+    lastUsed: state.webappLastUsed,
+    openInNewTab: state.webappOpenInNewTab
   }
-  // Omit an empty list so a user who never touches the switch keeps
-  // writing the document shape stored before the field existed.
-  if (state.webappOpenInNewTab.length > 0) {
-    doc.openInNewTab = state.webappOpenInNewTab
-  }
-  return doc
 }
 
 function persist(get: () => WebappSortSlice): void {
@@ -155,6 +147,9 @@ export const createWebappSortSlice: StateCreator<
   WebappSortSlice
 > = (set, get) => {
   const initial = readLocalDoc()
+  let initInFlight = 0
+  const pendingOpenInNewTabEdits = new Map<string, boolean>()
+
   return {
     webappSortMode: initial.sortMode,
     webappCustomOrder: initial.customOrder,
@@ -171,7 +166,16 @@ export const createWebappSortSlice: StateCreator<
         webappOpenInNewTab: local.openInNewTab ?? []
       })
 
-      const server = await fetchServerDoc()
+      initInFlight += 1
+      let server: ServerDocResult
+      let edits: Map<string, boolean>
+      try {
+        server = await fetchServerDoc()
+        edits = new Map(pendingOpenInNewTabEdits)
+      } finally {
+        initInFlight -= 1
+        if (initInFlight === 0) pendingOpenInNewTabEdits.clear()
+      }
       if (!server.available) return
 
       // The user may have changed mode/order or launched a webapp while
@@ -190,10 +194,10 @@ export const createWebappSortSlice: StateCreator<
           mergeLastUsed(local.lastUsed, current.webappLastUsed),
           server.doc?.lastUsed ?? {}
         ),
-        openInNewTab: openInNewTabAfterGet(
-          current.webappOpenInNewTab,
+        openInNewTab: mergeOpenInNewTab(
           local.openInNewTab ?? [],
-          server.doc?.openInNewTab
+          server.doc?.openInNewTab,
+          edits
         )
       }
 
@@ -225,6 +229,9 @@ export const createWebappSortSlice: StateCreator<
     },
 
     setWebappOpenInNewTab: (name, openInNewTab) => {
+      if (initInFlight > 0) {
+        pendingOpenInNewTabEdits.set(name, openInNewTab)
+      }
       const current = new Set(get().webappOpenInNewTab)
       if (openInNewTab) current.add(name)
       else current.delete(name)
