@@ -13,6 +13,7 @@ Npm Packages are:
 - @signalk/path-metadata
 - @signalk/resources-provider
 - @signalk/course-provider
+- @signalk/server-dependencies
 - signalk-server
 
 ### (1) create new server version
@@ -21,7 +22,7 @@ Npm Packages are:
 npm version major | minor | patch
 ```
 
-This will update root package.json, commit the change and create the version git tag. Then push master & the tag to Github with `git push && git push --tags` and GH Actions will take care of the rest.
+This will update root package.json, set `@signalk/server-dependencies` and the server's pin on it to the same version, commit the change and create the version git tag. Then push master & the tag to Github with `git push && git push --tags` and GH Actions will take care of the rest.
 
 _Prerelease versions_
 

@@ -33,7 +33,6 @@ import { sendZip } from './zip'
 import fs from 'fs'
 import { forIn, get, isNumber, isUndefined, set, uniq, unset } from 'lodash'
 import moment from 'moment'
-import ncpI from 'ncp'
 import os from 'os'
 import path from 'path'
 import unzipper from 'unzipper'
@@ -57,6 +56,7 @@ import { handleAdminUICORSOrigin } from './cors'
 import { createDebug, listKnownDebugs } from './debug'
 import { PluginManager } from './interfaces/plugins'
 import { getAuthor, Package, restoreModules } from './modules'
+import { queueNpmJob } from './npm-work'
 import { getHttpPort, getSslPort } from './ports'
 import { queryRequest } from './requestResponse'
 import {
@@ -299,7 +299,6 @@ function validateAgainst(
   }
   return { ok: true, value: body }
 }
-const ncp = ncpI.ncp
 const defaultSecurityStrategy = './tokensecurity'
 const skPrefix = '/signalk/v1'
 
@@ -2459,26 +2458,15 @@ module.exports = function (
     'package.json',
     'baseDeltas.json'
   ]
-  function listSafeRestoreFiles(restorePath: string): Promise<string[]> {
-    return new Promise((resolve, reject) => {
-      readdir(restorePath)
-        .catch(reject)
-        .then((filenames: string[] | void) => {
-          const goodFiles =
-            filenames?.filter((name) => safeFiles.indexOf(name) !== -1) || []
-          filenames?.forEach((name) => {
-            try {
-              const stats = fs.lstatSync(path.join(restorePath, name))
-              if (stats.isDirectory()) {
-                goodFiles.push(name + '/')
-              }
-              resolve(goodFiles)
-            } catch (err) {
-              reject(err)
-            }
-          })
-        })
-    })
+  async function listSafeRestoreFiles(restorePath: string): Promise<string[]> {
+    const filenames: string[] = await readdir(restorePath)
+    const goodFiles = filenames.filter((name) => safeFiles.indexOf(name) !== -1)
+    for (const name of filenames) {
+      if (fs.lstatSync(path.join(restorePath, name)).isDirectory()) {
+        goodFiles.push(name + '/')
+      }
+    }
+    return goodFiles
   }
 
   function sendRestoreStatus(
@@ -2519,38 +2507,46 @@ module.exports = function (
       res.status(202).send()
     }
 
-    listSafeRestoreFiles(restoreFilePath!)
-      .then((files) => {
-        const wanted = files.filter((name) => {
-          return req.body[name]
-        })
+    // fs.promises.cp settles only once every file is written, also over
+    // files that are already there
+    const copy = async (name: string) => {
+      const target = path.join(app.config.configPath, name)
+      await fs.promises.cp(path.join(restoreFilePath!, name), target, {
+        recursive: true,
+        force: true
+      })
+      if (name === SECRET_KEY_FILENAME) {
+        fs.chmodSync(target, '600')
+      }
+    }
 
-        let hasError = false
-        for (let i = 0; i < wanted.length; i++) {
-          const name = wanted[i]
-          sendRestoreStatus(
-            'Copying Files',
-            `Copying ${name}`,
-            i / wanted.length
+    // npm in the config directory runs one job at a time, so a restore
+    // neither overlaps an App Store install nor the server dependencies one;
+    // it holds that turn until its files are copied and npm has finished
+    const restore = async () => {
+      try {
+        const files = await listSafeRestoreFiles(restoreFilePath!)
+        const wanted = files.filter((name) => req.body[name])
+        let copied = 0
+        // Every copy settles before the turn ends, also after one has failed
+        const copies = await Promise.allSettled(
+          wanted.map((name) =>
+            copy(name).then(() => {
+              copied++
+              sendRestoreStatus(
+                'Copying Files',
+                `Copied ${name}`,
+                copied / wanted.length
+              )
+            })
           )
-          ncp(
-            path.join(restoreFilePath!, name),
-            path.join(app.config.configPath, name),
-            { stopOnErr: true },
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (err: any) => {
-              if (err) {
-                sendRestoreStatus('error', err.message, null)
-                hasError = true
-              } else if (name === SECRET_KEY_FILENAME) {
-                fs.chmodSync(path.join(app.config.configPath, name), '600')
-              }
-            }
-          )
+        )
+        const failed = copies.find((c) => c.status === 'rejected')
+        if (failed) {
+          throw failed.reason
         }
-        if (!hasError) {
-          sendRestoreStatus('Installing Plugins', '', 1)
-
+        sendRestoreStatus('Installing Plugins', '', 1)
+        await new Promise<void>((resolve) => {
           restoreModules(
             app.config,
             (output) => {
@@ -2558,19 +2554,30 @@ module.exports = function (
               console.log(`stdout: ${output}`)
             },
             (output) => {
-              //sendRestoreStatus('Error', `${output}`, 1)
               console.error(`stderr: ${output}`)
             },
             () => {
               sendRestoreStatus('Complete', 'Please restart', 1)
+              resolve()
             }
           )
-        }
-      })
-      .catch((err) => {
+        })
+      } catch (err) {
         console.error(err)
-        sendRestoreStatus('error', err.message, null)
-      })
+        sendRestoreStatus(
+          'error',
+          err instanceof Error ? err.message : String(err),
+          null
+        )
+      }
+    }
+    if (queueNpmJob(app.config.configPath, restore).queued) {
+      sendRestoreStatus(
+        'Waiting',
+        'Waiting for the App Store to finish installing',
+        0
+      )
+    }
   })
 
   app.post(
