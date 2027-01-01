@@ -1892,6 +1892,13 @@ function tokenSecurityFactory(
       return
     }
 
+    // request.clientRequest is the message as the client sent it, so only
+    // the approver's choice decides the permission granted.
+    if (status === 'approved' && !VALID_PERMISSIONS.has(body.permissions)) {
+      cb(new Error('Invalid permissions value'), theConfig)
+      return
+    }
+
     const permissionPart = request.requestedPermissions
       ? request.permissions
       : 'any'
@@ -1917,13 +1924,6 @@ function tokenSecurityFactory(
 
     let approved: boolean
     if (status === 'approved') {
-      if (
-        !request.clientRequest.requestedPermissions &&
-        !VALID_PERMISSIONS.has(body.permissions)
-      ) {
-        cb(new Error('Invalid permissions value'), theConfig)
-        return
-      }
       if (request.clientRequest.accessRequest.clientId) {
         const payload: JWTPayload = { device: identifier }
         const jwtOptions: SignOptions = {}
@@ -1945,14 +1945,10 @@ function tokenSecurityFactory(
 
         theConfig.devices.push({
           clientId: request.accessIdentifier,
-          permissions: !request.clientRequest.requestedPermissions
-            ? body.permissions
-            : request.permissions,
+          permissions: body.permissions,
           config: body.config,
           description: request.accessDescription,
-          requestedPermissions: request.clientRequest.requestedPermissions
-            ? 'true'
-            : '',
+          requestedPermissions: '',
           tokenExpiry: decoded?.exp
         })
         request.token = token
