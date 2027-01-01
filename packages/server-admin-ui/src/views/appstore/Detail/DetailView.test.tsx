@@ -79,7 +79,10 @@ let originalServerRoutesPrefix: string | undefined
 
 beforeEach(() => {
   vi.restoreAllMocks()
-  useStore.setState({ loginStatus: { authenticationRequired: false } })
+  useStore.setState({
+    loginStatus: { authenticationRequired: false },
+    appStore: { updates: [], installed: [], available: [], installing: [] }
+  })
   originalServerRoutesPrefix = (
     window as unknown as { serverRoutesPrefix?: string }
   ).serverRoutesPrefix
@@ -203,6 +206,54 @@ describe('DetailView', () => {
     expect(
       screen.queryByRole('button', { name: /Install required plugins/ })
     ).toBeNull()
+  })
+
+  it('counts a dependency installed since the last restart as installed', async () => {
+    useStore.setState({
+      appStore: {
+        updates: [],
+        installed: [],
+        available: [],
+        installing: [
+          { name: 'dep1', pendingVersion: '1.0.0' },
+          { name: 'signalk-example', pendingVersion: '1.2.3' }
+        ]
+      }
+    })
+    mockFetch(
+      samplePayload({
+        requires: [{ name: 'dep1', installed: false }]
+      })
+    )
+    renderDetail('signalk-example')
+    await screen.findByText('Installed (pending restart)')
+    expect(screen.queryByText('Not installed')).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: /Install required plugins/ })
+    ).toBeNull()
+  })
+
+  it('still lists a dependency whose install failed as not installed', async () => {
+    useStore.setState({
+      appStore: {
+        updates: [],
+        installed: [],
+        available: [],
+        installing: [
+          { name: 'dep1', pendingVersion: '1.0.0', installFailed: true }
+        ]
+      }
+    })
+    mockFetch(
+      samplePayload({
+        requires: [{ name: 'dep1', installed: false }]
+      })
+    )
+    renderDetail('signalk-example')
+    await screen.findByText('Not installed')
+    expect(
+      screen.getByRole('button', { name: /Install required plugins/ })
+    ).toBeDefined()
   })
 
   it('renders hero screenshot when screenshots provided', async () => {

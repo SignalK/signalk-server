@@ -19,7 +19,10 @@ import ReadmeTab from './ReadmeTab'
 import ChangelogTab from './ChangelogTab'
 import IndicatorsTab, { IndicatorResult } from './IndicatorsTab'
 import { type PluginCi } from './PluginCiMatrix'
-import DependenciesSection, { DependencyReference } from './DependenciesSection'
+import DependenciesSection, {
+  DependencyReference,
+  InstallState
+} from './DependenciesSection'
 import ScreenshotLightbox from './ScreenshotLightbox'
 import WarningBox from '../Apps/WarningBox'
 import '../appStore.scss'
@@ -87,12 +90,19 @@ const DetailView: React.FC = () => {
   const readOnly = !useIsAdmin()
 
   const installingByName = useMemo(() => {
-    const map: Record<string, { isInstalling: boolean; isWaiting: boolean }> =
-      {}
+    const map: Record<string, InstallState> = {}
     for (const i of appStore.installing) {
       map[i.name] = {
         isInstalling: !!i.isInstalling,
-        isWaiting: !!i.isWaiting
+        isWaiting: !!i.isWaiting,
+        // The detail's dependency flags come from the plugins the server has
+        // loaded, so one installed since the last restart reads as missing.
+        awaitsRestart:
+          !i.isInstalling &&
+          !i.isWaiting &&
+          !i.isRemoving &&
+          !i.isRemove &&
+          !i.installFailed
       }
     }
     return map
@@ -204,7 +214,9 @@ const DetailView: React.FC = () => {
   }
 
   const detail = state.detail
-  const missingRequired = detail.requires.filter((d) => !d.installed)
+  const missingRequired = detail.requires.filter(
+    (d) => !d.installed && !installingByName[d.name]?.awaitsRestart
+  )
   // Prefer installedScreenshotUrls (served by the local server mount, always
   // works for installed plugins) over the unpkg-CDN screenshots (which may
   // 404 when signalk.screenshots paths aren't tarball-relative).

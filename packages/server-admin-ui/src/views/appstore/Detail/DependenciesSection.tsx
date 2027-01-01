@@ -13,24 +13,30 @@ export interface DependencyReference {
   installed?: boolean
 }
 
+export interface InstallState {
+  isInstalling: boolean
+  isWaiting: boolean
+  // Installed by an operation that finished since the last restart.
+  awaitsRestart: boolean
+}
+
 interface DependenciesSectionProps {
   title: string
   tone: 'required' | 'recommended'
   deps: DependencyReference[]
-  installingByName?: Record<
-    string,
-    { isInstalling: boolean; isWaiting: boolean }
-  >
+  installingByName?: Record<string, InstallState>
 }
 
-type InstallStatus = 'installing' | 'waiting' | 'installed' | 'not-installed'
+type InstallStatus =
+  'installing' | 'waiting' | 'awaits-restart' | 'installed' | 'not-installed'
 
 function getInstallStatus(
-  busy: { isInstalling: boolean; isWaiting: boolean } | undefined,
+  operation: InstallState | undefined,
   installed: boolean | undefined
 ): InstallStatus | undefined {
-  if (busy?.isInstalling) return 'installing'
-  if (busy?.isWaiting) return 'waiting'
+  if (operation?.isInstalling) return 'installing'
+  if (operation?.isWaiting) return 'waiting'
+  if (operation?.awaitsRestart) return 'awaits-restart'
   if (installed === undefined) return undefined
   return installed ? 'installed' : 'not-installed'
 }
@@ -82,6 +88,11 @@ const DependenciesSection: React.FC<DependenciesSectionProps> = ({
                   </div>
                   {status === 'installed' && (
                     <small className="text-success">Installed</small>
+                  )}
+                  {status === 'awaits-restart' && (
+                    <small className="text-success">
+                      Installed (pending restart)
+                    </small>
                   )}
                   {status === 'not-installed' && (
                     <small className="text-muted">Not installed</small>
