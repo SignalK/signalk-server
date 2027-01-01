@@ -176,6 +176,10 @@ export interface Plugin {
    *
    * The router will be mounted at `/plugins/<pluginId>` and you can use standard _Express_ _(`.get()` `.post()` `.use()`, etc)_ methods to add HTTP path handlers.
    *
+   * The router comes from the server's own _Express_, currently Express 4, whichever `@types/express` the plugin is
+   * typed with, so route paths and handlers behave as Express 4 defines them. Route paths that Express 4 and 5 both
+   * read the same, such as plain paths, `:param` segments and `RegExp` routes, keep working when the server moves on.
+   *
    * Routes registered directly on the router require **admin** authentication.
    * To open a route up to `readwrite` or `readonly` users, register it through
    * {@link PluginRouter.access}:
