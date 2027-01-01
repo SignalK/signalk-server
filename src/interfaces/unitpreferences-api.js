@@ -5,6 +5,7 @@ const { atomicWriteFileSync } = require('../atomicWrite')
 const busboy = require('busboy')
 const { compile } = require('mathjs')
 const { createDebug } = require('../debug')
+const { wildcard } = require('../wildcardRoutes')
 const debug = createDebug('signalk-server:unitpreferences-api')
 
 /**
@@ -472,7 +473,7 @@ module.exports = function (app) {
   })
 
   // GET /signalk/v1/unitpreferences/default-category/:path
-  router.get('/default-category/*', (req, res) => {
+  router.get(wildcard('/default-category/'), (req, res) => {
     try {
       const signalkPath = req.params[0]
       const category = getDefaultCategory(signalkPath)

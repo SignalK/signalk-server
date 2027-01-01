@@ -4,6 +4,7 @@ const debug = createDebug('signalk-server:api:autopilot')
 
 import { IRouter, NextFunction, Request, Response } from 'express'
 import { WithSecurityStrategy } from '../../security'
+import { wildcard } from '../../wildcardRoutes'
 
 import { Responses } from '../'
 import { SignalKMessageHub } from '../../app'
@@ -205,7 +206,7 @@ export class AutopilotApi {
     debug(`** Initialise ${AUTOPILOT_API_PATH} endpoints. **`)
 
     this.server.use(
-      `${AUTOPILOT_API_PATH}/*`,
+      wildcard(`${AUTOPILOT_API_PATH}/`),
       (req: Request, res: Response, next: NextFunction) => {
         debug(`Autopilot path`, req.method, req.params)
         try {
@@ -690,7 +691,7 @@ export class AutopilotApi {
 
     // error response
     this.server.use(
-      `${AUTOPILOT_API_PATH}/*`,
+      wildcard(`${AUTOPILOT_API_PATH}/`),
       (err: any, req: Request, res: Response, next: NextFunction) => {
         const msg = {
           state: err.state ?? 'FAILED',

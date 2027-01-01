@@ -385,7 +385,9 @@ export async function unloadWasmPlugin(
               if (typeof routePath === 'string') {
                 return !routePath.startsWith(path)
               } else if (Array.isArray(routePath)) {
-                return !routePath.some((p) => p.startsWith(path))
+                return !routePath.some(
+                  (p) => typeof p === 'string' && p.startsWith(path)
+                )
               }
               return true
             }

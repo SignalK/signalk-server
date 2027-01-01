@@ -88,6 +88,7 @@ import { SERVERROUTESPREFIX } from './constants'
 import { ICallback } from './types'
 import { ServerApp, SignalKMessageHub, WithConfig } from './app'
 import { wildcardMatcher } from './wildcard'
+import { wildcard } from './wildcardRoutes'
 
 const MAX_RATE_LIMIT_WINDOW_MS = 2 ** 31 - 1
 
@@ -234,8 +235,8 @@ interface TokenSecurityStrategy extends SecurityStrategy {
   login: (name: string, password: string) => Promise<LoginResponse>
   supportsLogin: () => boolean
   getAuthRequiredString: () => string
-  addAdminWriteMiddleware: (path: string) => void
-  addWriteMiddleware: (path: string) => void
+  addAdminWriteMiddleware: (path: string | RegExp) => void
+  addWriteMiddleware: (path: string | RegExp) => void
   anyACLs: () => boolean
   checkACL: (
     id: string,
@@ -922,27 +923,27 @@ function tokenSecurityFactory(
 
     const no_redir = http_authorize(false)
     app.use(
-      '/signalk/v1/api/*',
+      wildcard('/signalk/v1/api/'),
       function (req: Request, res: Response, next: NextFunction) {
         no_redir(req, res, next)
       }
     )
     app.use(
-      '/signalk/v1/snapshot/*',
+      wildcard('/signalk/v1/snapshot/'),
       function (req: Request, res: Response, next: NextFunction) {
         no_redir(req, res, next)
       }
     )
     app.use(
-      '/signalk/v2/api/*',
+      wildcard('/signalk/v2/api/'),
       function (req: Request, res: Response, next: NextFunction) {
         no_redir(req, res, next)
       }
     )
-    app.put('/signalk/v1/*', writeAuthenticationMiddleware())
-    app.put('/signalk/v2/*', writeAuthenticationMiddleware())
-    app.post('/signalk/v2/*', writeAuthenticationMiddleware())
-    app.delete('/signalk/v2/*', writeAuthenticationMiddleware())
+    app.put(wildcard('/signalk/v1/'), writeAuthenticationMiddleware())
+    app.put(wildcard('/signalk/v2/'), writeAuthenticationMiddleware())
+    app.post(wildcard('/signalk/v2/'), writeAuthenticationMiddleware())
+    app.delete(wildcard('/signalk/v2/'), writeAuthenticationMiddleware())
   }
 
   function login(
@@ -1042,19 +1043,19 @@ function tokenSecurityFactory(
   strategy.supportsLogin = (): boolean => true
   strategy.login = login
 
-  strategy.addAdminMiddleware = function (aPath: string): void {
+  strategy.addAdminMiddleware = function (aPath: string | RegExp): void {
     app.use(aPath, http_authorize(false))
     app.use(aPath, adminAuthenticationMiddleware(false))
   }
 
-  strategy.addAdminWriteMiddleware = function (aPath: string): void {
+  strategy.addAdminWriteMiddleware = function (aPath: string | RegExp): void {
     app.use(aPath, http_authorize(false))
     app.put(aPath, adminAuthenticationMiddleware(false))
     app.post(aPath, adminAuthenticationMiddleware(false))
     app.delete(aPath, adminAuthenticationMiddleware(false))
   }
 
-  strategy.addWriteMiddleware = function (aPath: string): void {
+  strategy.addWriteMiddleware = function (aPath: string | RegExp): void {
     app.use(aPath, http_authorize(false))
     app.put(aPath, writeAuthenticationMiddleware())
     app.post(aPath, writeAuthenticationMiddleware())

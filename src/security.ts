@@ -263,9 +263,9 @@ export interface SecurityStrategy {
     path: string
   ) => boolean
 
-  addAdminMiddleware: (path: string) => void
-  addAdminWriteMiddleware: (path: string) => void
-  addWriteMiddleware: (path: string) => void
+  addAdminMiddleware: (path: string | RegExp) => void
+  addAdminWriteMiddleware: (path: string | RegExp) => void
+  addWriteMiddleware: (path: string | RegExp) => void
 
   /** Record non-admin access levels for plugin routes (optional - only available when token security is active) */
   registerPluginRoutePermissions?: (

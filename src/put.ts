@@ -24,6 +24,7 @@ import {
 } from './unitpreferences'
 import { DisplayUnitsMetadata } from './unitpreferences/types'
 import { WithSecurityStrategy } from './security'
+import { wildcard } from './wildcardRoutes'
 import type { ResourcesApi } from './api/resources'
 import { ValidationError } from './api/resources/validate'
 
@@ -165,7 +166,7 @@ export function start(app: PutApp): void {
   app.registerActionHandler = registerActionHandler
   app.deRegisterActionHandler = deRegisterActionHandler
 
-  app.delete(apiPathPrefix + '*', function (req: SkRequest, res: Response) {
+  app.delete(wildcard(apiPathPrefix), function (req: SkRequest, res: Response) {
     let path = String(req.path).replace(apiPathPrefix, '')
 
     path = path.replace(/\/$/, '').replace(/\//g, '.')
@@ -191,7 +192,7 @@ export function start(app: PutApp): void {
       })
   })
 
-  app.put(apiPathPrefix + '*', function (req: SkRequest, res: Response) {
+  app.put(wildcard(apiPathPrefix), function (req: SkRequest, res: Response) {
     let path = String(req.path).replace(apiPathPrefix, '')
 
     const value = req.body as PutBody
