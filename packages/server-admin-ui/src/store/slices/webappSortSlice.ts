@@ -5,6 +5,7 @@ import {
   WEBAPP_SORT_MODES,
   WebappCustomOrderSchema,
   WebappLastUsedSchema,
+  WebappOpenInNewTabSchema,
   WebappSortDocSchema,
   type WebappSortDoc,
   type WebappSortMode
@@ -19,6 +20,7 @@ import {
 export const WEBAPP_SORT_MODE_KEY = 'signalk.webapps.sortMode'
 export const WEBAPP_CUSTOM_ORDER_KEY = 'signalk.webapps.customOrder'
 export const WEBAPP_LAST_USED_KEY = 'signalk.webapps.lastUsed'
+export const WEBAPP_OPEN_IN_NEW_TAB_KEY = 'signalk.webapps.openInNewTab'
 
 const APPLICATION_DATA_URL =
   '/signalk/v1/applicationData/user/webapp-sort/1.0.0'
@@ -27,6 +29,7 @@ export interface WebappSortSliceState {
   webappSortMode: WebappSortMode
   webappCustomOrder: string[]
   webappLastUsed: Record<string, number>
+  webappOpenInNewTab: string[]
   // applicationData reachable this session (security enabled and the GET
   // in initWebappSort answered) — gates the fire-and-forget POSTs.
   webappSortSynced: boolean
@@ -36,6 +39,7 @@ export interface WebappSortSliceActions {
   initWebappSort: () => Promise<void>
   setWebappSortMode: (mode: WebappSortMode) => void
   setWebappCustomOrder: (order: string[]) => void
+  setWebappOpenInNewTab: (name: string, openInNewTab: boolean) => void
   recordWebappLaunch: (name: string) => void
 }
 
@@ -47,10 +51,14 @@ export type WebappSortSlice = WebappSortSliceState & WebappSortSliceActions
 function readLocalDoc(): WebappSortDoc {
   const rawOrder = readJson(WEBAPP_CUSTOM_ORDER_KEY)
   const rawLastUsed = readJson(WEBAPP_LAST_USED_KEY)
+  const rawOpenInNewTab = readJson(WEBAPP_OPEN_IN_NEW_TAB_KEY)
   return {
     sortMode: readString(WEBAPP_SORT_MODE_KEY, WEBAPP_SORT_MODES, 'name'),
     customOrder: Check(WebappCustomOrderSchema, rawOrder) ? rawOrder : [],
-    lastUsed: Check(WebappLastUsedSchema, rawLastUsed) ? rawLastUsed : {}
+    lastUsed: Check(WebappLastUsedSchema, rawLastUsed) ? rawLastUsed : {},
+    openInNewTab: Check(WebappOpenInNewTabSchema, rawOpenInNewTab)
+      ? rawOpenInNewTab
+      : []
   }
 }
 
@@ -58,6 +66,7 @@ function writeLocalDoc(doc: WebappSortDoc): void {
   writeString(WEBAPP_SORT_MODE_KEY, doc.sortMode)
   writeJson(WEBAPP_CUSTOM_ORDER_KEY, doc.customOrder)
   writeJson(WEBAPP_LAST_USED_KEY, doc.lastUsed)
+  writeJson(WEBAPP_OPEN_IN_NEW_TAB_KEY, doc.openInNewTab ?? [])
 }
 
 interface ServerDocResult {
@@ -102,6 +111,43 @@ function postServerDoc(doc: WebappSortDoc): void {
     .catch((err) => console.debug('webapp-sort sync failed:', err))
 }
 
+function sameNames(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((name, index) => name === b[index])
+}
+
+// A list the user did not touch during the GET keeps the server copy,
+// including when the server has no list yet. Reference equality is not
+// enough: each read builds a new array.
+function openInNewTabAfterGet(
+  current: string[],
+  local: string[],
+  server: string[] | undefined
+): string[] {
+  if (!sameNames(current, local)) return current
+  return server ?? local
+}
+
+function currentDoc(state: WebappSortSliceState): WebappSortDoc {
+  const doc: WebappSortDoc = {
+    sortMode: state.webappSortMode,
+    customOrder: state.webappCustomOrder,
+    lastUsed: state.webappLastUsed
+  }
+  // Omit an empty list so a user who never touches the switch keeps
+  // writing the document shape stored before the field existed.
+  if (state.webappOpenInNewTab.length > 0) {
+    doc.openInNewTab = state.webappOpenInNewTab
+  }
+  return doc
+}
+
+function persist(get: () => WebappSortSlice): void {
+  const state = get()
+  const doc = currentDoc(state)
+  writeLocalDoc(doc)
+  if (state.webappSortSynced) postServerDoc(doc)
+}
+
 export const createWebappSortSlice: StateCreator<
   WebappSortSlice,
   [],
@@ -113,6 +159,7 @@ export const createWebappSortSlice: StateCreator<
     webappSortMode: initial.sortMode,
     webappCustomOrder: initial.customOrder,
     webappLastUsed: initial.lastUsed,
+    webappOpenInNewTab: initial.openInNewTab ?? [],
     webappSortSynced: false,
 
     initWebappSort: async () => {
@@ -120,7 +167,8 @@ export const createWebappSortSlice: StateCreator<
       set({
         webappSortMode: local.sortMode,
         webappCustomOrder: local.customOrder,
-        webappLastUsed: local.lastUsed
+        webappLastUsed: local.lastUsed,
+        webappOpenInNewTab: local.openInNewTab ?? []
       })
 
       const server = await fetchServerDoc()
@@ -141,6 +189,11 @@ export const createWebappSortSlice: StateCreator<
         lastUsed: mergeLastUsed(
           mergeLastUsed(local.lastUsed, current.webappLastUsed),
           server.doc?.lastUsed ?? {}
+        ),
+        openInNewTab: openInNewTabAfterGet(
+          current.webappOpenInNewTab,
+          local.openInNewTab ?? [],
+          server.doc?.openInNewTab
         )
       }
 
@@ -148,6 +201,7 @@ export const createWebappSortSlice: StateCreator<
         webappSortMode: merged.sortMode,
         webappCustomOrder: merged.customOrder,
         webappLastUsed: merged.lastUsed,
+        webappOpenInNewTab: merged.openInNewTab ?? [],
         webappSortSynced: true
       })
       writeLocalDoc(merged)
@@ -162,26 +216,20 @@ export const createWebappSortSlice: StateCreator<
 
     setWebappSortMode: (mode) => {
       set({ webappSortMode: mode })
-      const { webappCustomOrder, webappLastUsed, webappSortSynced } = get()
-      const doc: WebappSortDoc = {
-        sortMode: mode,
-        customOrder: webappCustomOrder,
-        lastUsed: webappLastUsed
-      }
-      writeLocalDoc(doc)
-      if (webappSortSynced) postServerDoc(doc)
+      persist(get)
     },
 
     setWebappCustomOrder: (order) => {
       set({ webappCustomOrder: order })
-      const { webappSortMode, webappLastUsed, webappSortSynced } = get()
-      const doc: WebappSortDoc = {
-        sortMode: webappSortMode,
-        customOrder: order,
-        lastUsed: webappLastUsed
-      }
-      writeLocalDoc(doc)
-      if (webappSortSynced) postServerDoc(doc)
+      persist(get)
+    },
+
+    setWebappOpenInNewTab: (name, openInNewTab) => {
+      const current = new Set(get().webappOpenInNewTab)
+      if (openInNewTab) current.add(name)
+      else current.delete(name)
+      set({ webappOpenInNewTab: [...current] })
+      persist(get)
     },
 
     // localStorage only: the click navigates away immediately, so the

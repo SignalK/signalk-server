@@ -12,7 +12,8 @@ import {
   useStore,
   useWebappSortMode,
   useWebappCustomOrder,
-  useWebappLastUsed
+  useWebappLastUsed,
+  useWebappOpenInNewTab
 } from '../../store'
 import { fetchWebapps } from '../../actions'
 import Card from 'react-bootstrap/Card'
@@ -71,12 +72,19 @@ interface AddonPanelProps {
 interface SortableWebappColProps {
   webAppInfo: WebAppInfo
   onLaunch: () => void
+  openInNewTab: boolean
+  onOpenInNewTabChange: (openInNewTab: boolean) => void
 }
 
 // In custom mode each grid cell becomes sortable. The card itself stays a
 // plain link — dragging happens only via the grip handle, so a drag can
 // never be misread as a navigation (and vice versa).
-function SortableWebappCol({ webAppInfo, onLaunch }: SortableWebappColProps) {
+function SortableWebappCol({
+  webAppInfo,
+  onLaunch,
+  openInNewTab,
+  onOpenInNewTabChange
+}: SortableWebappColProps) {
   const {
     attributes,
     listeners,
@@ -122,7 +130,12 @@ function SortableWebappCol({ webAppInfo, onLaunch }: SortableWebappColProps) {
       >
         <FontAwesomeIcon icon={faGripVertical} />
       </button>
-      <Webapp webAppInfo={webAppInfo} onLaunch={onLaunch} />
+      <Webapp
+        webAppInfo={webAppInfo}
+        onLaunch={onLaunch}
+        openInNewTab={openInNewTab}
+        onOpenInNewTabChange={onOpenInNewTabChange}
+      />
     </Col>
   )
 }
@@ -133,9 +146,11 @@ export default function Webapps() {
   const sortMode = useWebappSortMode()
   const customOrder = useWebappCustomOrder()
   const lastUsed = useWebappLastUsed()
+  const openInNewTab = useWebappOpenInNewTab()
   const initWebappSort = useStore((s) => s.initWebappSort)
   const setWebappSortMode = useStore((s) => s.setWebappSortMode)
   const setWebappCustomOrder = useStore((s) => s.setWebappCustomOrder)
+  const setWebappOpenInNewTab = useStore((s) => s.setWebappOpenInNewTab)
   const recordWebappLaunch = useStore((s) => s.recordWebappLaunch)
 
   useEffect(() => {
@@ -228,12 +243,20 @@ export default function Webapps() {
             key={webAppInfo.name}
             webAppInfo={webAppInfo}
             onLaunch={() => recordWebappLaunch(webAppInfo.name)}
+            openInNewTab={openInNewTab.includes(webAppInfo.name)}
+            onOpenInNewTabChange={(next) =>
+              setWebappOpenInNewTab(webAppInfo.name, next)
+            }
           />
         ) : (
           <Col xs="12" md="12" lg="6" xl="4" key={webAppInfo.name}>
             <Webapp
               webAppInfo={webAppInfo}
               onLaunch={() => recordWebappLaunch(webAppInfo.name)}
+              openInNewTab={openInNewTab.includes(webAppInfo.name)}
+              onOpenInNewTabChange={(next) =>
+                setWebappOpenInNewTab(webAppInfo.name, next)
+              }
             />
           </Col>
         )

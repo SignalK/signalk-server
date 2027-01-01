@@ -219,6 +219,10 @@ export function useWebappLastUsed() {
   return useStore((s) => s.webappLastUsed)
 }
 
+export function useWebappOpenInNewTab() {
+  return useStore((s) => s.webappOpenInNewTab)
+}
+
 export function usePlugins() {
   return useStore((s) => s.plugins)
 }

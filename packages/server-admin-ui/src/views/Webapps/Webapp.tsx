@@ -1,5 +1,6 @@
 import { ReactNode } from 'react'
 import Card from 'react-bootstrap/Card'
+import Form from 'react-bootstrap/Form'
 import classNames from 'classnames'
 import { monogramFor } from '../../utils/monogram'
 import { toSafeModuleId } from './dynamicutilities'
@@ -57,6 +58,8 @@ interface WebAppInfo {
 interface WebappProps {
   webAppInfo: WebAppInfo
   onLaunch?: () => void
+  openInNewTab?: boolean
+  onOpenInNewTabChange?: (openInNewTab: boolean) => void
   children?: ReactNode
 }
 
@@ -69,6 +72,8 @@ export function urlToWebapp(webAppInfo: WebAppInfo): string {
 export default function Webapp({
   webAppInfo,
   onLaunch,
+  openInNewTab = false,
+  onOpenInNewTabChange,
   ...attributes
 }: WebappProps) {
   const padding = { card: 'p-3', icon: 'p-3' }
@@ -121,19 +126,40 @@ export default function Webapp({
     )
   }
 
+  const switchId = `webapp-open-in-new-tab-${toSafeModuleId(webAppInfo.name)}`
+
   return (
-    <a href={url} onClick={onLaunch}>
-      <Card>
-        <Card.Body className={card.style} {...attributes}>
-          {blockIcon()}
-          <div className={lead.classes} style={headerStyle}>
-            {header}
-          </div>
-          <div className="text-muted font-xs" style={descriptionStyle}>
-            {webAppInfo.description}
-          </div>
-        </Card.Body>
-      </Card>
-    </a>
+    <div className="position-relative">
+      <a
+        href={url}
+        onClick={onLaunch}
+        {...(openInNewTab
+          ? { target: '_blank', rel: 'noopener noreferrer' }
+          : {})}
+      >
+        <Card>
+          <Card.Body className={card.style} {...attributes}>
+            {blockIcon()}
+            <div className={lead.classes} style={headerStyle}>
+              {header}
+            </div>
+            <div className="text-muted font-xs" style={descriptionStyle}>
+              {webAppInfo.description}
+            </div>
+          </Card.Body>
+        </Card>
+      </a>
+      {onOpenInNewTabChange && (
+        <Form.Check
+          type="switch"
+          id={switchId}
+          className="position-absolute"
+          style={{ bottom: '0.5rem', right: '1.25rem' }}
+          checked={openInNewTab}
+          onChange={(e) => onOpenInNewTabChange(e.target.checked)}
+          label="Open in a new tab"
+        />
+      )}
+    </div>
   )
 }

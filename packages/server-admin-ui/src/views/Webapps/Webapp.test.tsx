@@ -109,5 +109,37 @@ describe('Webapp', () => {
 
       expect(onLaunch).toHaveBeenCalledTimes(1)
     })
+
+    it('opens in the same tab unless the switch is on', () => {
+      const { container } = render(<Webapp webAppInfo={{ name: 'test-app' }} />)
+
+      const link = container.querySelector('a') as HTMLAnchorElement
+      expect(link).not.toHaveAttribute('target')
+      expect(link).not.toHaveAttribute('rel')
+    })
+
+    it('opens in a new tab when openInNewTab is set', () => {
+      const { container } = render(
+        <Webapp webAppInfo={{ name: 'test-app' }} openInNewTab />
+      )
+
+      const link = container.querySelector('a') as HTMLAnchorElement
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    })
+
+    it('reports the per-webapp switch without following the card link', () => {
+      const onOpenInNewTabChange = vi.fn()
+      const { getByLabelText } = render(
+        <Webapp
+          webAppInfo={{ name: 'test-app' }}
+          onOpenInNewTabChange={onOpenInNewTabChange}
+        />
+      )
+
+      fireEvent.click(getByLabelText('Open in a new tab'))
+
+      expect(onOpenInNewTabChange).toHaveBeenCalledWith(true)
+    })
   })
 })

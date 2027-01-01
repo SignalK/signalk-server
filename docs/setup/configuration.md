@@ -172,6 +172,8 @@ The sort selector at the top right of the list offers three orders:
 
 The last selected order becomes your standard view and is restored on your next visit. It is remembered per browser; on servers with security enabled it is additionally stored per user, so it follows your login across devices.
 
+Each card has an **Open in a new tab** switch, off unless you turn it on. With it on, that webapp's link on this page opens beside the Admin UI instead of replacing it. The choice is remembered the same way as the sort order, and it does not change how the webapp is opened from anywhere else.
+
 ## Trouble shooting and the Server Log
 
 If things are not working as expected after installing a plugin or webapp, select _Server -> Server Log_ to view the server's log. If the errors logged there are not providing the information required, you can enable debugging for individual components and plugins by toggling the switch to activate them.
