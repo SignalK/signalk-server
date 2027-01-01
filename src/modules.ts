@@ -444,7 +444,7 @@ export function restoreModules(
   onErr: (err: Error) => void,
   onClose: (code: number) => any
 ) {
-  runNpm(config, null, null, 'remove', onData, onErr, onClose)
+  runNpm(config, null, null, 'install', onData, onErr, onClose)
 }
 
 // An npm package name: an optional scope and URL-safe lowercase characters.
