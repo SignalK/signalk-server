@@ -691,6 +691,26 @@ describe('Local BLE provider GATT link loss', () => {
     expect(bus.deviceListeners()).to.equal(0)
   })
 
+  it('gives up on a subscribeGATT() whose services never resolve on a live link', async function () {
+    this.timeout(SETUP_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    bus.servicesResolved = false
+    mock.timers.enable({ apis: ['setTimeout'] })
+
+    const error = await connectPastDeadlines(provider, () =>
+      provider!.subscribeGATT(
+        { mac: MAC, service: SERVICE_UUID },
+        () => undefined
+      )
+    )
+
+    expect(error?.message).to.match(/resolving services of .* timed out/)
+    expect(bus.disconnectCalls).to.equal(1)
+    expect(bus.deviceListeners()).to.equal(0)
+  })
+
   it('does not start waiting for ServicesResolved once connectGATT() has given up', async function () {
     this.timeout(SETUP_TEST_TIMEOUT_MS)
     const started = await startProvider()

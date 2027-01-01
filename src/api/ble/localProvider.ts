@@ -743,11 +743,13 @@ export class LocalBLEProvider {
     }
 
     // 4. Discover service — node-ble waits for ServicesResolved without a
-    // timeout, which never comes once the link is gone
-    const gattServer = await Promise.race([
-      session.device.gatt(),
-      link.lost
-    ]).finally(resume)
+    // timeout, which never comes once the link is gone, nor from a device
+    // that stays connected but never finishes service discovery
+    const gattServer = await this.resolveServices(
+      session.device,
+      link.lost,
+      mac
+    ).finally(resume)
     session.gattServer = gattServer
     const service = await gattServer.getPrimaryService(descriptor.service)
 
