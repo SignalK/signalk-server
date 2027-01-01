@@ -31,7 +31,11 @@ function asReadonlyUser() {
 
 describe('PathDisplayName', () => {
   beforeEach(() => {
-    useStore.setState({ signalkMeta: {}, loginStatus: {} })
+    useStore.setState({
+      signalkMeta: {},
+      loginStatus: {},
+      labelSuggestions: {}
+    })
   })
 
   afterEach(() => {
@@ -53,6 +57,13 @@ describe('PathDisplayName', () => {
     )
     expect(getByText('Freshwater STB')).toBeInTheDocument()
     expect(queryByRole('button')).toBeNull()
+  })
+
+  it('treats a whitespace-only displayName as no name', () => {
+    asReadonlyUser()
+    setMeta({ [PATH]: { displayName: ' ' } })
+    const { container } = render(<PathDisplayName context="self" path={PATH} />)
+    expect(container.firstChild).toBeNull()
   })
 
   it('renders nothing without a name for a non-editing user', () => {
@@ -147,6 +158,27 @@ describe('PathDisplayName', () => {
       )
     )
     expect(await findByText('Save failed')).toBeInTheDocument()
+  })
+
+  it('restores a blank stored displayName when the PUT is rejected', async () => {
+    asAdmin()
+    setMeta({ [PATH]: { displayName: ' ' } })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: false, status: 401 }))
+    )
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const { getByRole, findByText } = render(
+      <PathDisplayName context="self" path={PATH} />
+    )
+    fireEvent.click(getByRole('button'))
+    const input = getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'New name' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    expect(await findByText('Save failed')).toBeInTheDocument()
+    expect(useStore.getState().signalkMeta['self'][PATH].displayName).toBe(' ')
   })
 
   it('URL-encodes path segments in the PUT request', () => {
@@ -331,5 +363,60 @@ describe('PathDisplayName', () => {
       expect.objectContaining({ body: JSON.stringify({ value: null }) })
     )
     expect(useStore.getState().signalkMeta['self'][PATH].displayName).toBeNull()
+  })
+
+  describe('bus label suggestions', () => {
+    const SWITCH = 'electrical.switches.bank.215.1.state'
+
+    it('applies a suggestion with one click', () => {
+      asAdmin()
+      setMeta({})
+      useStore.setState({
+        labelSuggestions: { [SWITCH]: ['ER Port Highwater'] }
+      })
+      const fetchMock = vi.fn(async () => ({ ok: true, status: 200 }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const { getByText } = render(
+        <PathDisplayName context="self" path={SWITCH} />
+      )
+      fireEvent.click(getByText('ER Port Highwater'))
+
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/signalk/v1/api/vessels/self/electrical/switches/bank/215/1/state/meta/displayName',
+        expect.objectContaining({
+          method: 'PUT',
+          body: JSON.stringify({ value: 'ER Port Highwater' })
+        })
+      )
+      expect(useStore.getState().signalkMeta['self'][SWITCH].displayName).toBe(
+        'ER Port Highwater'
+      )
+    })
+
+    it('offers nothing once the path has a name', () => {
+      asAdmin()
+      setMeta({ [SWITCH]: { displayName: 'Engine room bilge' } })
+      useStore.setState({
+        labelSuggestions: { [SWITCH]: ['ER Port Highwater'] }
+      })
+      const { getByText, queryByText } = render(
+        <PathDisplayName context="self" path={SWITCH} />
+      )
+      expect(getByText('Engine room bilge')).toBeInTheDocument()
+      expect(queryByText('ER Port Highwater')).toBeNull()
+    })
+
+    it('offers nothing to a user who cannot write meta', () => {
+      asReadonlyUser()
+      setMeta({})
+      useStore.setState({
+        labelSuggestions: { [SWITCH]: ['ER Port Highwater'] }
+      })
+      const { container } = render(
+        <PathDisplayName context="self" path={SWITCH} />
+      )
+      expect(container.firstChild).toBeNull()
+    })
   })
 })
