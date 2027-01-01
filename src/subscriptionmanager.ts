@@ -54,7 +54,7 @@ interface BusesMap {
 }
 
 /**
- * Rate limits the values of `stream` per context. A value goes out at once
+ * Rate limits the values of `stream`, one path's bus, per context. A value goes out at once
  * when `minPeriod` ms have passed since the last one sent; of those that come
  * earlier the latest of each source is held. The held values go out, in the
  * order they came in, with the next value that comes after `minPeriod`, or
