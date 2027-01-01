@@ -380,6 +380,8 @@ describe('GATTFailoverSubscription', () => {
     const opened: { providerId: string; session: FakeSession }[] = []
     let available = [...providers]
     let rejecting: string[] = []
+    // providers that hand back a session that never connects
+    let silent: string[] = []
     const attempts: string[] = []
     let closeDone: Promise<void> | undefined
     const subscription = new GATTFailoverSubscription({
@@ -394,7 +396,7 @@ describe('GATTFailoverSubscription', () => {
         if (rejecting.includes(providerId)) {
           throw new GATTOpenError(providerId, new Error('Connect refused'))
         }
-        const session = fakeSession(true, closeDone)
+        const session = fakeSession(!silent.includes(providerId), closeDone)
         opened.push({ providerId, session })
         return { providerId, session: session.handle }
       },
@@ -414,6 +416,9 @@ describe('GATTFailoverSubscription', () => {
       },
       setRejecting: (list: string[]) => {
         rejecting = list
+      },
+      setSilent: (list: string[]) => {
+        silent = list
       },
       setCloseDone: (done: Promise<void>) => {
         closeDone = done
@@ -490,6 +495,56 @@ describe('GATTFailoverSubscription', () => {
 
     expect(attempts.slice(1)).to.deep.equal([...refusing, 'farthest'])
     expect(subscription.connected).to.equal(true)
+    await subscription.close()
+  })
+
+  it('gives a working provider a turn when those ranked above it open sessions that never connect', async () => {
+    const { subscription, attempts, setAvailable, setSilent } =
+      makeSubscription()
+    await subscription.start()
+    setAvailable(['silent1', 'silent2', 'working'])
+    setSilent(['silent1', 'silent2'])
+
+    subscription.providerLost(true)
+    await waitFor(() => subscription.connected)
+
+    expect(subscription.providerId).to.equal('working')
+    expect(attempts.slice(1)).to.deep.equal(['silent1', 'silent2', 'working'])
+    await subscription.close()
+  })
+
+  it('passes on notifications that arrive between opening a session and taking it over', async () => {
+    const HOPS = 10
+    let notified = 0
+    const subscription = new GATTFailoverSubscription({
+      mac: MAC,
+      failover: true,
+      hasProvider: () => true,
+      canReopenOn: () => true,
+      open: async (_excluding, notify) => {
+        // one notification after each number of microtask hops, so one of
+        // them lands after open() has returned and before the session is used
+        for (let hops = 0; hops <= HOPS; hops++) {
+          let chain = Promise.resolve()
+          for (let i = 0; i < hops; i++) chain = chain.then(() => undefined)
+          void chain.then(() => notify('2a37', Buffer.from([1])))
+        }
+        return { providerId: 'near', session: fakeSession(true).handle }
+      },
+      accepts: () => true,
+      callback: () => {
+        notified++
+      },
+      onProviderChange: () => undefined,
+      onClose: () => undefined,
+      failoverAfterMs: SHORT_MS,
+      retryMs: SHORT_MS
+    })
+
+    await subscription.start()
+    await tick()
+
+    expect(notified).to.equal(HOPS + 1)
     await subscription.close()
   })
 
