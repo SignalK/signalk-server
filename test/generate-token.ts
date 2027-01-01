@@ -61,6 +61,38 @@ describe('signalk-generate-token', () => {
     expect(payload.id).to.equal('admin')
   })
 
+  it("carries the token version of the user's account", () => {
+    fs.writeFileSync(
+      securityPath,
+      JSON.stringify({
+        secretKey: 'jsonkey',
+        users: [{ username: 'admin', type: 'admin', tokenVersion: 42 }]
+      })
+    )
+
+    const payload = jwt.verify(
+      generate(securityPath),
+      'jsonkey'
+    ) as jwt.JwtPayload
+    expect(payload.ver).to.equal(42)
+  })
+
+  it('leaves the version out for an account that has none', () => {
+    fs.writeFileSync(
+      securityPath,
+      JSON.stringify({
+        secretKey: 'jsonkey',
+        users: [{ username: 'admin', type: 'admin' }]
+      })
+    )
+
+    const payload = jwt.verify(
+      generate(securityPath),
+      'jsonkey'
+    ) as jwt.JwtPayload
+    expect(payload).to.not.have.property('ver')
+  })
+
   it('exits non-zero without printing a token when no key exists', () => {
     fs.writeFileSync(securityPath, JSON.stringify({ users: [] }))
 

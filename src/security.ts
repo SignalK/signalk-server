@@ -97,6 +97,9 @@ export interface User {
   type: string
   password?: string
   oidc?: OIDCUserIdentifier
+  // Set when the account is created; tokens must carry it. Accounts made
+  // by older servers have none, and their tokens carry none.
+  tokenVersion?: number
 }
 export interface UserData {
   userId: string
