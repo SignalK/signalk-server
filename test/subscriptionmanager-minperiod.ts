@@ -8,7 +8,10 @@ import {
 } from '@signalk/server-api'
 import * as Bacon from 'baconjs'
 import { expect } from 'chai'
-import { getToPreferredDelta } from '../src/deltaPriority'
+import {
+  getToPreferredDelta,
+  PriorityResolutionConfig
+} from '../src/deltaPriority'
 import { StreamBundle } from '../src/streambundle'
 import SubscriptionManager from '../src/subscriptionmanager'
 
@@ -111,7 +114,8 @@ describe('SubscriptionManager minPeriod', () => {
   const subscribe = (
     sourcePolicy: 'preferred' | 'all' = 'preferred',
     excludeSources?: SourceRef[],
-    minPeriod = MIN_PERIOD
+    minPeriod = MIN_PERIOD,
+    priorities: PriorityResolutionConfig = {}
   ) => {
     new SubscriptionManager({
       streambundle: bundle,
@@ -126,7 +130,10 @@ describe('SubscriptionManager minPeriod', () => {
       },
       signalk: { root: {} },
       buildSubscriptionEngine: (refs: string[]) =>
-        getToPreferredDelta({ excludeIdentities: new Set(refs) })
+        getToPreferredDelta({
+          ...priorities,
+          excludeIdentities: new Set(refs)
+        })
     }).subscribe(
       {
         context: ALL_CONTEXTS,
@@ -276,6 +283,45 @@ describe('SubscriptionManager minPeriod', () => {
 
     await wait(AFTER_ALL)
     expect(values()).to.deep.equal([1, 2, 3])
+  })
+
+  it('applies source priority when a value arrives, not when it is sent', async () => {
+    const FALLBACK = MIN_PERIOD / 2
+    const TICK = 10
+    // The priority engine reads the wall clock; follow the test clock.
+    const RealDate = Date
+    const start = RealDate.now()
+    class ClockDate extends RealDate {
+      constructor(...args: [] | [number]) {
+        if (args.length === 0) super(start + clock.now())
+        else super(...args)
+      }
+      static now() {
+        return start + clock.now()
+      }
+    }
+    globalThis.Date = ClockDate as DateConstructor
+    try {
+      subscribe('preferred', [EXCLUDED_SOURCE], MIN_PERIOD, {
+        overrides: {
+          [SOG_PATH]: [
+            { sourceRef: SOURCE_A, timeout: 0 },
+            { sourceRef: SOURCE_B, timeout: FALLBACK }
+          ]
+        }
+      })
+
+      for (let tick = 1; tick <= 20; tick++) {
+        send(tick, { $source: SOURCE_A })
+        send(-tick, { $source: SOURCE_B })
+        await wait(TICK)
+      }
+      await wait(AFTER_ALL)
+    } finally {
+      globalThis.Date = RealDate
+    }
+    expect(values().filter((value) => Number(value) < 0)).to.deep.equal([])
+    expect(values().at(-1)).to.equal(20)
   })
 
   it('passes meta deltas at once, without touching the waiting value', async () => {

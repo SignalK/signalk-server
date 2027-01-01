@@ -584,6 +584,20 @@ function handleSubscribeRow(
               ) as Bacon.EventStream<NormalizedDelta>
           )
       }
+      if (perSubEngine) {
+        // The engine judges source fallback by when a value arrives, so it
+        // runs before minPeriod or period can hold the value back.
+        const engine = perSubEngine
+        filteredBus = (filteredBus ?? bus.filter(filter)).filter(
+          (normalizedDelta: NormalizedDelta) =>
+            runPerSubEngine(
+              engine,
+              toDelta(normalizedDelta),
+              new Date(),
+              selfContext ?? ''
+            ) !== null
+        )
+      }
       if (subscribeRow.minPeriod) {
         if (subscribeRow.policy && subscribeRow.policy !== 'instant') {
           errorCallback(
@@ -644,28 +658,7 @@ function handleSubscribeRow(
           `Only 'instant' and 'fixed' policies supported, ignoring policy ${subscribeRow.policy}`
         )
       }
-      // With a per-subscription priority engine in play, run each
-      // delta through the engine before delivering. The engine carries
-      // the user's saved priority groups/overrides minus the excluded
-      // sources, so the subscriber sees a single priority-resolved
-      // value per path with the cascade respected — the same shape
-      // the global preferred-only bus would deliver, but with the
-      // plugin's own (or otherwise excluded) sources removed from the
-      // candidate set.
-      if (perSubEngine) {
-        const engineStream = (filteredBus ?? bus.filter(filter))
-          .map(toDelta)
-          .flatMap((delta: Delta) => {
-            const filtered = runPerSubEngine(
-              perSubEngine,
-              delta,
-              new Date(),
-              selfContext ?? ''
-            )
-            return filtered ? Bacon.once(filtered) : Bacon.never()
-          }) as Bacon.EventStream<Delta>
-        unsubscribes.push(engineStream.onValue(callback))
-      } else if (filteredBus) {
+      if (filteredBus) {
         unsubscribes.push(filteredBus.map(toDelta).onValue(callback))
       } else {
         // Plain row: no stages needed. Returning the callback's result keeps
