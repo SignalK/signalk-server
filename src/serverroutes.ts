@@ -388,6 +388,7 @@ interface App
   activateSourcePriorities: () => void
   streambundle: StreamBundle
   interfaces: { ws?: Pick<WsApi, 'getClients'> }
+  getLoginStatus?: (req: Request) => object
 }
 
 interface ModuleInfo {
@@ -614,7 +615,9 @@ module.exports = function (
     return given.length === expected.length && timingSafeEqual(given, expected)
   }
 
-  const getLoginStatus = (req: Request, res: Response) => {
+  // The server events WebSocket sends the same status, so the Admin UI gets
+  // one answer whichever of the two it hears last.
+  const loginStatusFor = (req: Request) => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const result: any = app.securityStrategy.getLoginStatus(req)
     result.securityWasEnabled = securityWasEnabled
@@ -624,9 +627,13 @@ module.exports = function (
     if (needsSetupCode(req)) {
       result.securitySetupCodeRequired = true
     }
+    return result
+  }
+  app.getLoginStatus = loginStatusFor
 
+  const getLoginStatus = (req: Request, res: Response) => {
     setNoCache(res)
-    res.json(result)
+    res.json(loginStatusFor(req))
   }
 
   app.get(

@@ -2,6 +2,7 @@ import { expect } from 'chai'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import WebSocket from 'ws'
 import { freeport, SERVER_START_TIMEOUT } from './ts-servertestutilities'
 import { startServerP } from './servertestutilities'
 
@@ -136,5 +137,80 @@ describe('Setup code for the first admin account', function () {
     })
     expect(res.status).to.equal(200)
     expect(await res.text()).to.equal('Security enabled')
+  })
+})
+
+describe('Setup code on a secured server without users', function () {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let server: any
+  let port: number
+  let configDir: string
+  const originalConfigDir = process.env.SIGNALK_NODE_CONFIG_DIR
+
+  before(async function () {
+    this.timeout(SERVER_START_TIMEOUT)
+    configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sk-setup-code-ws-'))
+    port = await freeport()
+    server = await startServerP(
+      port,
+      false,
+      {
+        settings: {
+          trustProxy: true,
+          security: { strategy: './tokensecurity' }
+        }
+      },
+      undefined,
+      configDir
+    )
+  })
+
+  after(async function () {
+    await server.stop()
+    fs.rmSync(configDir, { recursive: true, force: true })
+    if (originalConfigDir === undefined) {
+      delete process.env.SIGNALK_NODE_CONFIG_DIR
+    } else {
+      process.env.SIGNALK_NODE_CONFIG_DIR = originalConfigDir
+    }
+  })
+
+  const wsLoginStatusFrom = (address: string) =>
+    new Promise((resolve, reject) => {
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${port}/signalk/v1/stream?serverevents=all&subscribe=none`,
+        { headers: { 'X-Forwarded-For': address } }
+      )
+      ws.on('message', (raw) => {
+        const message = JSON.parse(raw.toString())
+        if (message.type === 'RECEIVE_LOGIN_STATUS') {
+          ws.close()
+          resolve(message.data)
+        }
+      })
+      ws.on('error', reject)
+    })
+
+  it('tells internet visitors over the WebSocket too', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const status: any = await wsLoginStatusFrom(INTERNET_ADDRESS)
+    expect(status.noUsers).to.equal(true)
+    expect(status.securitySetupCodeRequired).to.equal(true)
+  })
+
+  it('does not tell LAN visitors over the WebSocket', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const status: any = await wsLoginStatusFrom(LAN_ADDRESS)
+    expect(status.noUsers).to.equal(true)
+    expect(status.securitySetupCodeRequired).to.equal(undefined)
+  })
+
+  it('sends the WebSocket the status the REST route sends', async () => {
+    const rest = await (
+      await fetch(`http://127.0.0.1:${port}/skServer/loginStatus`, {
+        headers: { 'X-Forwarded-For': INTERNET_ADDRESS }
+      })
+    ).json()
+    expect(await wsLoginStatusFrom(INTERNET_ADDRESS)).to.deep.equal(rest)
   })
 })

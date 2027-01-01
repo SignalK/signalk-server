@@ -110,7 +110,7 @@ export function startServerEvents(
   if (app.securityStrategy.canAuthorizeWS()) {
     writeIfAllowed({
       type: 'RECEIVE_LOGIN_STATUS',
-      data: app.securityStrategy.getLoginStatus(spark.request)
+      data: app.getLoginStatus(spark.request)
     })
   }
   writeIfAllowed({
