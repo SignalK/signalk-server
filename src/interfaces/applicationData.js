@@ -20,7 +20,7 @@ import { createDebug } from '../debug'
 const debug = createDebug('signalk-server:interfaces:applicationData')
 const fs = require('fs')
 const path = require('path')
-const jsonpatch = require('json-patch')
+const jsonpatch = require('fast-json-patch')
 const semver = require('semver')
 const { saveUserPreferences } = require('../unitpreferences')
 
@@ -54,18 +54,15 @@ function withFileLock(filePath, fn) {
 // a failed test or a missing target is a conflict, a malformed patch a bad
 // request. Clients can then tell a conflict from a server failure.
 function patchErrorStatus(err) {
-  if (
-    err instanceof jsonpatch.PatchTestFailed ||
-    err instanceof jsonpatch.PatchConflictError
-  ) {
-    return 409
-  }
-  if (
-    err instanceof jsonpatch.InvalidPatchError ||
-    err instanceof jsonpatch.InvalidPointerError
-  ) {
-    return 400
-  }
+  const conflicts = [
+    'TEST_OPERATION_FAILED',
+    'OPERATION_PATH_UNRESOLVABLE',
+    'OPERATION_FROM_UNRESOLVABLE',
+    'OPERATION_PATH_CANNOT_ADD'
+  ]
+  if (conflicts.includes(err.name)) return 409
+  // 400: the request itself is wrong
+  if (err instanceof jsonpatch.JsonPatchError) return 400
   return 500
 }
 
@@ -88,6 +85,20 @@ function isPatchOperationShape(patch) {
   )
 }
 
+// An array position must be a number, or "-" for the end
+function hasInvalidArrayIndex(document, path) {
+  let current = document
+  for (const part of String(path).split('/').slice(1)) {
+    // "~1" means "/" and "~0" means "~" inside a path
+    const key = part.replace(/~1/g, '/').replace(/~0/g, '~')
+    if (Array.isArray(current) && !/^(\d+|-)$/.test(key)) {
+      return true
+    }
+    current = current?.[key]
+  }
+  return false
+}
+
 // The document a patch returns is the one saved: an operation on the root
 // path replaces the whole document, which must stay an object.
 function applyPatch(document, operations) {
@@ -97,10 +108,41 @@ function applyPatch(document, operations) {
       operation.path === '' &&
       !_.isPlainObject(operation.value)
     ) {
-      throw new jsonpatch.InvalidPatchError('The document must be an object')
+      throw new jsonpatch.JsonPatchError(
+        'The document must be an object',
+        'OPERATION_VALUE_REQUIRED'
+      )
+    }
+
+    // RFC 6902 §4.4: a value cannot be moved into one of its own children
+    if (
+      operation.op === 'move' &&
+      String(operation.path).startsWith(operation.from + '/')
+    ) {
+      throw new jsonpatch.JsonPatchError(
+        'Cannot move a value into its own child',
+        'OPERATION_PATH_INVALID'
+      )
+    }
+
+    if (
+      hasInvalidArrayIndex(document, operation.path) ||
+      hasInvalidArrayIndex(document, operation.from)
+    ) {
+      throw new jsonpatch.JsonPatchError(
+        'Invalid array index',
+        'OPERATION_PATH_ILLEGAL_ARRAY_INDEX'
+      )
     }
   }
-  return jsonpatch.apply(document, operations)
+  const result = jsonpatch.applyPatch(document, operations, true).newDocument
+  if (!_.isPlainObject(result)) {
+    throw new jsonpatch.JsonPatchError(
+      'The document must be an object',
+      'OPERATION_VALUE_REQUIRED'
+    )
+  }
+  return result
 }
 
 function hasPrototypePollutionPatch(patches) {
@@ -340,7 +382,7 @@ module.exports = function (app) {
       } else {
         debug('JSON Patch refused (%d): %s', status, err.message)
       }
-      res.status(status).send(err.message)
+      res.status(status).send(String(err.message).split('\n')[0])
     }
   }
 

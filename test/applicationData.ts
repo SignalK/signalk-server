@@ -420,6 +420,65 @@ describe('Application Data', () => {
       result.status.should.equal(200)
       readUserData(test, 'writeuser').should.jsonEqual(replaced)
     })
+
+    const save = async (document: object) => {
+      const result = await patch(document as object[])
+      result.status.should.equal(200)
+    }
+
+    // Case 1: a path through a number
+    it('answers 409 to a path through a number', async function () {
+      for (const operation of [
+        { op: 'add', path: '/something/child', value: 1 },
+        { op: 'remove', path: '/something/child' },
+        { op: 'copy', from: '/something/child', path: '/copied' }
+      ]) {
+        const result = await patch([operation])
+        result.status.should.equal(409)
+      }
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+
+    // Case 2: copy or move to the root path
+    it('replaces the document on copy or move to the root', async function () {
+      for (const op of ['copy', 'move']) {
+        await save({ something: { a: 1 } })
+        const result = await patch([{ op, from: '/something', path: '' }])
+        result.status.should.equal(200)
+        readUserData(test, 'writeuser').should.jsonEqual({ a: 1 })
+      }
+    })
+
+    // Case 3: move into its own child
+    it('answers 400 to a move into its own child', async function () {
+      const document = { arr: [{ a: 1 }, { b: 2 }] }
+      await save(document)
+      const result = await patch([
+        { op: 'move', from: '/arr/0', path: '/arr/0/x' }
+      ])
+      result.status.should.equal(400)
+      readUserData(test, 'writeuser').should.jsonEqual(document)
+    })
+
+    // Case 4: invalid array index after a conflict
+    it('answers 400 to an invalid index after a conflict', async function () {
+      const document = { arr: [1, 2] }
+      await save(document)
+      const result = await patch([
+        { op: 'test', path: '/arr/0', value: 99 },
+        { op: 'add', path: '/arr/abc', value: 3 }
+      ])
+      result.status.should.equal(400)
+      readUserData(test, 'writeuser').should.jsonEqual(document)
+    })
+
+    it('answers 400 to a copy or move that leaves no object', async function () {
+      for (const op of ['copy', 'move']) {
+        const result = await patch([{ op, from: '/something', path: '' }])
+        result.status.should.equal(400)
+      }
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
   })
 
   it('rejects prototype pollution via path in add', async function () {
