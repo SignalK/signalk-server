@@ -617,7 +617,8 @@ export class LocalBLEProvider {
     try {
       await this.executeGATTLifecycle(session)
     } catch (e: any) {
-      this.closeSession(session)
+      // A caller that tries again at once must not meet the old link
+      await settleWithin(this.closeSession(session), CLOSE_SETTLE_TIMEOUT_MS)
       this.sessions.delete(mac)
       throw e
     }
@@ -716,11 +717,7 @@ export class LocalBLEProvider {
         resume()
         // closeSession() only disconnects a link it knows to be up, and this
         // one came up after it ran
-        try {
-          await device.disconnect()
-        } catch (_e) {
-          // ignore
-        }
+        await this.abandonDevice(device, mac)
         return undefined
       }
       session.connected = true
@@ -904,10 +901,8 @@ export class LocalBLEProvider {
           // report, nor a reason for a second reconnect chain
           session.removeDisconnectListener?.()
           session.removeDisconnectListener = undefined
-          try {
-            await session.device?.disconnect?.()
-          } catch (_e) {
-            // ignore cleanup errors
+          if (session.device) {
+            await this.abandonDevice(session.device, mac)
           }
           if (!session.closed) {
             const nextDelay = Math.min(

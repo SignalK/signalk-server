@@ -40,6 +40,9 @@ const SETUP_TEST_TIMEOUT_MS = 5000
 // The provider's deadline for each connectGATT() setup step, run down on
 // mocked timers by the tests that run into it
 const SETUP_DEADLINE_MS = 60000
+// The provider's reconnect backoff: 5 s, then 10 s
+const FIRST_RECONNECT_MS = 5000
+const SECOND_RECONNECT_MS = 10000
 // A hung Connect and its hung cleanup Disconnect each take one deadline
 const DEADLINE_ROUNDS = 4
 const WRITE_INTERVAL_MS = 10
@@ -317,6 +320,10 @@ const initProvider = async (bus: FakeBus, adapter: object) => {
 
 // Runs a connectGATT() on mocked timers, advancing them past the provider's
 // setup deadline each time its pending D-Bus work has had a chance to arm one
+const flushImmediates = async () => {
+  for (let j = 0; j < 20; j++) await new Promise((r) => setImmediate(r))
+}
+
 const connectPastDeadlines = async (
   provider: LocalBLEProvider,
   connect: () => Promise<unknown> = () => provider.connectGATT(MAC)
@@ -565,6 +572,74 @@ describe('Local BLE provider GATT link loss', () => {
     await closing
   })
 
+  it('frees the connect queue when the Disconnect of a link that came up after close is never answered', async function () {
+    this.timeout(RECONNECT_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    const held = bus.holdConnect()
+    bus.loseLink()
+    await held.connecting
+
+    mock.timers.enable({ apis: ['setTimeout'] })
+    const closing = handle.close()
+    bus.hangDisconnect = true
+    bus.stopHoldingConnect()
+    held.release()
+    await flushImmediates()
+    mock.timers.tick(SETUP_DEADLINE_MS)
+    await closing
+
+    bus.hangDisconnect = false
+    let subscribed = false
+    const next = provider
+      .subscribeGATT({ mac: MAC, service: SERVICE_UUID }, () => undefined)
+      .then((h) => {
+        subscribed = true
+        return h
+      })
+    await flushImmediates()
+    expect(subscribed).to.equal(true)
+    await (await next).close()
+  })
+
+  it('keeps reconnecting when the Disconnect after a failed reconnect is never answered', async function () {
+    this.timeout(RECONNECT_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID, notify: [NOTIFY_UUID] },
+      () => undefined
+    )
+    let connects = 0
+    bus.onConnect = () => connects++
+    bus.onStartNotify = () => {
+      throw new Error('ATT error 0x0e')
+    }
+    bus.hangDisconnect = true
+    mock.timers.enable({ apis: ['setTimeout'] })
+    bus.loseLink()
+    mock.timers.tick(FIRST_RECONNECT_MS)
+    await flushImmediates()
+    expect(connects).to.equal(1)
+    expect(bus.disconnectCalls).to.equal(1)
+
+    mock.timers.tick(SETUP_DEADLINE_MS)
+    await flushImmediates()
+    mock.timers.tick(SECOND_RECONNECT_MS)
+    await flushImmediates()
+    expect(connects).to.equal(2)
+
+    const closing = handle.close()
+    mock.timers.tick(CLOSE_SETTLE_MS)
+    await closing
+  })
+
   it('closes a session only once a reconnect whose Connect fails has cleaned up', async function () {
     this.timeout(RECONNECT_TEST_TIMEOUT_MS)
     const started = await startProvider()
@@ -709,6 +784,38 @@ describe('Local BLE provider GATT link loss', () => {
     expect(error?.message).to.match(/resolving services of .* timed out/)
     expect(bus.disconnectCalls).to.equal(1)
     expect(bus.deviceListeners()).to.equal(0)
+  })
+
+  it('fails a subscribeGATT() that gave up on its services only once its link is let go', async function () {
+    this.timeout(SETUP_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    bus.servicesResolved = false
+    const releaseDisconnect = bus.holdDisconnect()
+    mock.timers.enable({ apis: ['setTimeout'] })
+
+    let failed = false
+    const outcome = provider
+      .subscribeGATT({ mac: MAC, service: SERVICE_UUID }, () => undefined)
+      .then(
+        () => undefined,
+        (e: Error) => {
+          failed = true
+          return e
+        }
+      )
+    for (let i = 0; i < DEADLINE_ROUNDS; i++) {
+      await flushImmediates()
+      if (bus.disconnectCalls > 0) break
+      mock.timers.tick(SETUP_DEADLINE_MS)
+    }
+    expect(bus.disconnectCalls).to.equal(1)
+    expect(failed).to.equal(false)
+
+    releaseDisconnect()
+    const error = await outcome
+    expect(error?.message).to.match(/resolving services of .* timed out/)
   })
 
   it('does not start waiting for ServicesResolved once connectGATT() has given up', async function () {
