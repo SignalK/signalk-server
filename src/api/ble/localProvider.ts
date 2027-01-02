@@ -37,6 +37,9 @@ const GATT_CONNECT_TIMEOUT_MS = 30000
 // Until connectGATT() settles, the BLE API keeps the device reserved for the
 // caller, and releaseGATTDevice() cannot free it.
 const GATT_SETUP_TIMEOUT_MS = 60000
+// How long closing a subscription waits for its device to be let go; a
+// disconnect that never settles must not hold up whoever waits on close()
+const CLOSE_SETTLE_TIMEOUT_MS = 10000
 // GATT reconnect exponential backoff bounds
 const RECONNECT_BACKOFF_BASE_MS = 5000
 const RECONNECT_BACKOFF_MAX_MS = 60000
@@ -96,6 +99,11 @@ interface LocalGATTSession {
   disconnectCallbacks: Array<() => void>
   reconnectTimer?: ReturnType<typeof setTimeout>
   removeDisconnectListener?: () => void
+  // The connect step of the lifecycle while it runs
+  connecting?: Promise<unknown>
+  // Reconnect attempts that have not settled, the cleanup after a failure
+  // included; an attempt may start while an earlier one still cleans up
+  reconnects: Set<Promise<void>>
 }
 
 // ---------------------------------------------------------------------------
@@ -113,6 +121,19 @@ interface WritableCharacteristic {
  * writeValue() defaults to a "reliable" (prepared) write, which many
  * peripherals reject with ATT error 0x0e.
  */
+const noop = () => undefined
+
+function settleWithin(promise: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, ms)
+    timer.unref()
+  })
+  return Promise.race([promise.then(noop, noop), timeout]).finally(() =>
+    clearTimeout(timer)
+  )
+}
+
 function writeCharacteristic(
   char: WritableCharacteristic,
   data: Buffer,
@@ -587,7 +608,8 @@ export class LocalBLEProvider {
       pollTimers: [],
       periodicWriteTimers: [],
       connectCallbacks: [],
-      disconnectCallbacks: []
+      disconnectCallbacks: [],
+      reconnects: new Set()
     }
 
     this.sessions.set(mac, session)
@@ -595,6 +617,8 @@ export class LocalBLEProvider {
     try {
       await this.executeGATTLifecycle(session)
     } catch (e: any) {
+      // A caller that tries again at once must not meet the old link
+      await this.endFailedAttempt(session, mac)
       this.closeSession(session)
       this.sessions.delete(mac)
       throw e
@@ -621,10 +645,21 @@ export class LocalBLEProvider {
         const char = await service.getCharacteristic(charUuid)
         await writeCharacteristic(char, data, withResponse)
       },
+      // Resolves once the device is free for another provider: an attempt
+      // to connect has settled and the link is down, or the wait ran out
       close: async () => {
         session.closed = true
-        this.closeSession(session)
+        const disconnecting = this.closeSession(session)
         this.sessions.delete(mac)
+        await settleWithin(
+          Promise.allSettled([
+            disconnecting,
+            session.connecting,
+            ...session.reconnects
+          ]),
+          CLOSE_SETTLE_TIMEOUT_MS
+        )
+        session.device?.helper.removeListeners()
       },
       get connected() {
         return session.connected
@@ -649,7 +684,7 @@ export class LocalBLEProvider {
     let resumeDiscovery: (() => Promise<void>) | undefined
     const resume = () => void resumeDiscovery?.()
 
-    const link = await this.connectQueue.enqueue(async () => {
+    const connecting = this.connectQueue.enqueue(async () => {
       if (session.closed) return undefined
 
       debug.enabled && debug(`GATT connecting to ${mac}`)
@@ -663,21 +698,28 @@ export class LocalBLEProvider {
       // 2. Connect — node-ble only emits 'disconnect' for a device connected
       // through connect()
       resumeDiscovery = await this.pauseDiscovery()
-      try {
-        await device.connect()
-      } catch (e) {
+      if (session.closed) {
         resume()
+        return undefined
+      }
+      // Bounded: a Connect call BlueZ never answers would otherwise hold
+      // this queue, and every session waiting behind it, forever
+      const connectingDevice = device.connect()
+      try {
+        await this.withSetupDeadline(connectingDevice, `connecting to ${mac}`)
+      } catch (e) {
+        // Once given up on, the call's own outcome no longer matters
+        connectingDevice.catch(() => undefined)
+        resume()
+        // Makes BlueZ abandon the pending Connect
+        await this.abandonDevice(device, mac)
         throw e
       }
       if (session.closed) {
         resume()
         // closeSession() only disconnects a link it knows to be up, and this
         // one came up after it ran
-        try {
-          await device.disconnect()
-        } catch (_e) {
-          // ignore
-        }
+        await this.abandonDevice(device, mac)
         return undefined
       }
       session.connected = true
@@ -689,6 +731,10 @@ export class LocalBLEProvider {
       // Wrapped: enqueue() would otherwise adopt, and wait on, the promise
       return { lost }
     })
+    session.connecting = connecting
+    const link = await connecting.finally(() => {
+      if (session.connecting === connecting) session.connecting = undefined
+    })
 
     if (!link || session.closed) {
       resume()
@@ -696,11 +742,13 @@ export class LocalBLEProvider {
     }
 
     // 4. Discover service — node-ble waits for ServicesResolved without a
-    // timeout, which never comes once the link is gone
-    const gattServer = await Promise.race([
-      session.device.gatt(),
-      link.lost
-    ]).finally(resume)
+    // timeout, which never comes once the link is gone, nor from a device
+    // that stays connected but never finishes service discovery
+    const gattServer = await this.resolveServices(
+      session.device,
+      link.lost,
+      mac
+    ).finally(resume)
     session.gattServer = gattServer
     const service = await gattServer.getPrimaryService(descriptor.service)
 
@@ -828,41 +876,34 @@ export class LocalBLEProvider {
         if (session.reconnectTimer) {
           clearTimeout(session.reconnectTimer)
         }
-        session.reconnectTimer = setTimeout(async () => {
+        session.reconnectTimer = setTimeout(() => {
           if (session.closed) return
-          debug.enabled &&
-            debug(`GATT reconnecting to ${mac} (attempt ${attempt})`)
-          try {
-            // executeGATTLifecycle fires connectCallbacks itself on success
-            await this.executeGATTLifecycle(session)
-          } catch (e: any) {
-            debug.enabled &&
-              debug(`GATT reconnect failed for ${mac}: ${e.message}`)
-            // A failed attempt may leave a partial connection behind
-            // (connected flag set, poll timers armed); tear it down so
-            // state does not accumulate across retries
-            session.connected = false
-            this.clearSessionTimers(session)
-            // Disconnecting a link that is still up is not a link loss to
-            // report, nor a reason for a second reconnect chain
-            session.removeDisconnectListener?.()
-            session.removeDisconnectListener = undefined
-            try {
-              await session.device?.disconnect?.()
-            } catch (_e) {
-              // ignore cleanup errors
-            }
-            if (!session.closed) {
-              const nextDelay = Math.min(
-                RECONNECT_BACKOFF_BASE_MS * Math.pow(2, attempt),
-                RECONNECT_BACKOFF_MAX_MS
-              )
-              debug.enabled &&
-                debug(`GATT retry ${mac} in ${nextDelay / 1000}s`)
-              attemptReconnect(attempt + 1)
-            }
-          }
+          const reconnecting = reconnect(attempt)
+          session.reconnects.add(reconnecting)
+          void reconnecting.finally(() => {
+            session.reconnects.delete(reconnecting)
+          })
         }, delay)
+      }
+      const reconnect = async (attempt: number): Promise<void> => {
+        debug.enabled &&
+          debug(`GATT reconnecting to ${mac} (attempt ${attempt})`)
+        try {
+          // executeGATTLifecycle fires connectCallbacks itself on success
+          await this.executeGATTLifecycle(session)
+        } catch (e: any) {
+          debug.enabled &&
+            debug(`GATT reconnect failed for ${mac}: ${e.message}`)
+          await this.endFailedAttempt(session, mac)
+          if (!session.closed) {
+            const nextDelay = Math.min(
+              RECONNECT_BACKOFF_BASE_MS * Math.pow(2, attempt),
+              RECONNECT_BACKOFF_MAX_MS
+            )
+            debug.enabled && debug(`GATT retry ${mac} in ${nextDelay / 1000}s`)
+            attemptReconnect(attempt + 1)
+          }
+        }
       }
       attemptReconnect(1)
     }
@@ -889,7 +930,8 @@ export class LocalBLEProvider {
     session.periodicWriteTimers = []
   }
 
-  private closeSession(session: LocalGATTSession) {
+  /** @returns when the disconnect it started has settled */
+  private closeSession(session: LocalGATTSession): Promise<void> {
     session.closed = true
     this.clearSessionTimers(session)
     if (session.reconnectTimer) {
@@ -899,18 +941,22 @@ export class LocalBLEProvider {
       session.removeDisconnectListener()
       session.removeDisconnectListener = undefined
     }
+    let disconnecting = Promise.resolve()
     if (session.device && session.connected) {
       try {
         // device.disconnect() may return a promise that rejects asynchronously
-        Promise.resolve(session.device.disconnect()).catch((e: any) => {
-          debug.enabled &&
-            debug(`device.disconnect() failed: ${e?.message ?? e}`)
-        })
+        disconnecting = Promise.resolve(session.device.disconnect()).catch(
+          (e: any) => {
+            debug.enabled &&
+              debug(`device.disconnect() failed: ${e?.message ?? e}`)
+          }
+        )
       } catch (e: any) {
         debug.enabled && debug(`device.disconnect() threw: ${e?.message ?? e}`)
       }
     }
     session.connected = false
+    return disconnecting
   }
 
   // -------------------------------------------------------------------------
@@ -1176,6 +1222,33 @@ export class LocalBLEProvider {
       givenUp = true
       device.helper.removeListener('PropertiesChanged', onChange)
     }
+  }
+
+  // Who lets go of a session's device: while the session is open, the path
+  // that ends an attempt disconnects it. Once the session is closed only
+  // closeSession() does, or, for a link that comes up after close, the
+  // connect step inside the connect queue: any later Disconnect could take
+  // down a new session's link to the same device. node-ble drops a Device's
+  // listeners only once a Disconnect is answered, so whoever lets go of the
+  // device drops them after the bounded wait.
+  private async endFailedAttempt(
+    session: LocalGATTSession,
+    mac: string
+  ): Promise<void> {
+    // A failed attempt may leave a partial connection behind (connected flag
+    // set, poll timers armed). A link that never came up, or went, was let
+    // go already.
+    const linkUp = session.connected
+    session.connected = false
+    this.clearSessionTimers(session)
+    // Disconnecting a link that is still up is not a link loss to report,
+    // nor a reason for a second reconnect chain
+    session.removeDisconnectListener?.()
+    session.removeDisconnectListener = undefined
+    const device = session.device
+    if (!device) return
+    if (linkUp && !session.closed) await this.abandonDevice(device, mac)
+    device.helper.removeListeners()
   }
 
   // Cleanup after a failed setup, bounded as well: it runs while the connect
