@@ -59,6 +59,37 @@ Generate **both** `.br` and `.gz` sidecars: browsers only advertise brotli suppo
 
 Make sure sidecars are always regenerated together with the files they accompany: a stale sidecar takes precedence over a fresh plain file.
 
+## Dynamic Webapps Provided by a Plugin
+
+A normally installed webapp module adds an entry to the Webapps list and serves
+its files automatically, usually from the package's `public` directory, at
+`/<package-name>/`.
+
+A plugin can register multiple webapps at runtime. Each one appears as a
+separate entry in the Webapps list, linking to `/plugins/<pluginId>/webapps/<id>/`.
+The plugin needs neither the `signalk-webapp` keyword nor a default webapp.
+
+Registration does not serve files. The plugin must handle each URL and its
+resources through `registerWithRouter()` with the appropriate access permissions.
+See the {@link @signalk/server-api!ServerAPI.registerWebapp | registration contract}
+for a code example, input rules and lifecycle behavior.
+
+If the plugin also provides a normal webapp, its `public/webapps/<id>/` directory
+is served at `/<package-name>/webapps/<id>/`, separate from the dynamic route.
+
+Reusing an id updates the same entry. Entries use the registering package's
+version, license and author. They can be withdrawn individually and are removed
+when the plugin stops, including a failed start. No server restart is needed;
+reopen or refresh the Webapps page to fetch the updated list.
+
+### Example: Navico MFD apps
+
+The [Navico MFD Apps prototype](https://github.com/macjl/signalk-navico-mfd-app)
+registers one webapp for each app it discovers on the network. With no apps
+discovered, the plugin has no entries in the Webapps list. If it discovers two
+apps, the list shows two entries. When an app stops announcing itself, the
+plugin removes its entry after a timeout.
+
 ## Application Data: Storing Webapp Data on the Server
 
 Application Data is only supported if security is turned on. It supports two namespaces, one for _global data_ and one for _user specific data_. For example, a client might want to store boat specific gauge configuration globally so that other users have access to it. Otherwise, it could use the user area to store user specific preferences.
