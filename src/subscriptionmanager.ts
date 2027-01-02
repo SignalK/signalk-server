@@ -49,6 +49,11 @@ import {
 } from './unsubscribe-message'
 const debug = createDebug('signalk-server:subscriptionmanager')
 
+// Node runs a timer with a longer delay after 1 ms
+const MAX_TIMER_DELAY_MS = 2147483647
+// limitRate waits 2 * minPeriod at most
+const MAX_MIN_PERIOD_MS = Math.floor(MAX_TIMER_DELAY_MS / 2)
+
 interface BusesMap {
   [path: Path]: Bacon.Bus<NormalizedDelta>
 }
@@ -604,8 +609,14 @@ function handleSubscribeRow(
             `minPeriod assumes policy 'instant', ignoring policy ${subscribeRow.policy}`
           )
         }
-        const minPeriodValue = Number(subscribeRow.minPeriod)
+        let minPeriodValue = Number(subscribeRow.minPeriod)
         debug('minPeriod:' + subscribeRow.minPeriod)
+        if (minPeriodValue > MAX_MIN_PERIOD_MS) {
+          errorCallback(
+            `minPeriod ${subscribeRow.minPeriod} is too long, using ${MAX_MIN_PERIOD_MS}`
+          )
+          minPeriodValue = MAX_MIN_PERIOD_MS
+        }
         if (isNaN(minPeriodValue)) {
           errorCallback(
             `invalid minPeriod value '${subscribeRow.minPeriod}', ignoring`
@@ -632,7 +643,13 @@ function handleSubscribeRow(
           )
         } else if (key !== '') {
           // we can not apply period for empty path subscriptions
-          const interval = Number(subscribeRow.period) || 1000
+          let interval = Number(subscribeRow.period) || 1000
+          if (interval > MAX_TIMER_DELAY_MS) {
+            errorCallback(
+              `period ${subscribeRow.period} is too long, using ${MAX_TIMER_DELAY_MS}`
+            )
+            interval = MAX_TIMER_DELAY_MS
+          }
           filteredBus = (filteredBus ?? bus.filter(filter))
             .bufferWithTime(interval)
             .flatMapLatest((bufferedValues: any) => {
@@ -642,6 +659,9 @@ function handleSubscribeRow(
                   (value) =>
                     value.context + ':' + value.$source + ':' + value.path
                 )
+                // in the order they came in, so a source that took over
+                // within the period is sent last
+                .reverse()
                 .value()
               return Bacon.fromArray(uniqueValues)
             })

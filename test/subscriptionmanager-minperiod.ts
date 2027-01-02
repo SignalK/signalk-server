@@ -30,6 +30,8 @@ const MIN_PERIOD = 60
 const AFTER_ONE_PERIOD = MIN_PERIOD * 1.5
 const AFTER_ALL = MIN_PERIOD * 4
 
+const NODE_MAX_TIMER_DELAY_MS = 2147483647
+
 // A clock the test moves on, for Bacon's scheduler that the limiter uses
 class TestScheduler {
   private time = 0
@@ -39,7 +41,9 @@ class TestScheduler {
   now = () => this.time
   setTimeout = (run: () => void, delay: number) => {
     const id = this.nextId++
-    this.timers.set(id, { at: this.time + delay, run })
+    // as Node does with a delay it cannot hold
+    const due = delay > NODE_MAX_TIMER_DELAY_MS ? 1 : delay
+    this.timers.set(id, { at: this.time + due, run })
     return id
   }
   clearTimeout = (id: number) => {
@@ -76,9 +80,31 @@ const wait = async (ms: number) => {
   await new Promise((resolve) => setImmediate(resolve))
 }
 
+// The priority engine reads the wall clock; this makes it follow the test clock
+const withClockDate = async (run: () => Promise<void>) => {
+  const RealDate = Date
+  const start = RealDate.now()
+  class ClockDate extends RealDate {
+    constructor(...args: [] | [number]) {
+      if (args.length === 0) super(start + clock.now())
+      else super(...args)
+    }
+    static now() {
+      return start + clock.now()
+    }
+  }
+  globalThis.Date = ClockDate as DateConstructor
+  try {
+    await run()
+  } finally {
+    globalThis.Date = RealDate
+  }
+}
+
 describe('SubscriptionManager minPeriod', () => {
   let bundle: StreamBundle
   let received: Delta[]
+  let errors: string[]
   let unsubscribes: Array<() => void>
 
   // index.ts emits `unfilteredDelta` before `delta`, and registers
@@ -115,7 +141,10 @@ describe('SubscriptionManager minPeriod', () => {
     sourcePolicy: 'preferred' | 'all' = 'preferred',
     excludeSources?: SourceRef[],
     minPeriod = MIN_PERIOD,
-    priorities: PriorityResolutionConfig = {}
+    priorities: PriorityResolutionConfig = {},
+    timing:
+      | { policy?: 'instant'; minPeriod?: number }
+      | { policy: 'fixed'; period?: number } = { minPeriod }
   ) => {
     new SubscriptionManager({
       streambundle: bundle,
@@ -137,10 +166,10 @@ describe('SubscriptionManager minPeriod', () => {
     }).subscribe(
       {
         context: ALL_CONTEXTS,
-        subscribe: [{ path: SOG_PATH, minPeriod }]
+        subscribe: [{ path: SOG_PATH, ...timing }]
       },
       unsubscribes,
-      () => undefined,
+      (error: unknown) => errors.push(String(error)),
       (delta: Delta) => received.push(delta),
       undefined,
       sourcePolicy,
@@ -158,6 +187,7 @@ describe('SubscriptionManager minPeriod', () => {
     Bacon.setScheduler(clock)
     bundle = new StreamBundle(SELF_ID)
     received = []
+    errors = []
     unsubscribes = []
     // seed the path so the initial pass over the bus map sees it
     send(0)
@@ -288,20 +318,7 @@ describe('SubscriptionManager minPeriod', () => {
   it('applies source priority when a value arrives, not when it is sent', async () => {
     const FALLBACK = MIN_PERIOD / 2
     const TICK = 10
-    // The priority engine reads the wall clock; follow the test clock.
-    const RealDate = Date
-    const start = RealDate.now()
-    class ClockDate extends RealDate {
-      constructor(...args: [] | [number]) {
-        if (args.length === 0) super(start + clock.now())
-        else super(...args)
-      }
-      static now() {
-        return start + clock.now()
-      }
-    }
-    globalThis.Date = ClockDate as DateConstructor
-    try {
+    await withClockDate(async () => {
       subscribe('preferred', [EXCLUDED_SOURCE], MIN_PERIOD, {
         overrides: {
           [SOG_PATH]: [
@@ -317,11 +334,71 @@ describe('SubscriptionManager minPeriod', () => {
         await wait(TICK)
       }
       await wait(AFTER_ALL)
-    } finally {
-      globalThis.Date = RealDate
-    }
+    })
     expect(values().filter((value) => Number(value) < 0)).to.deep.equal([])
     expect(values().at(-1)).to.equal(20)
+  })
+
+  it('ends a fixed period on the source that took over within it', async () => {
+    const PERIOD = 100
+    const FALLBACK = PERIOD / 4
+    await withClockDate(async () => {
+      subscribe(
+        'preferred',
+        [EXCLUDED_SOURCE],
+        MIN_PERIOD,
+        {
+          overrides: {
+            [SOG_PATH]: [
+              { sourceRef: SOURCE_A, timeout: 0 },
+              { sourceRef: SOURCE_B, timeout: FALLBACK }
+            ]
+          }
+        },
+        { policy: 'fixed', period: PERIOD }
+      )
+
+      send(1, { $source: SOURCE_A })
+      await wait(FALLBACK * 2)
+      // A has been quiet for longer than B's timeout, so B takes over
+      send(-1, { $source: SOURCE_B })
+      await wait(1)
+      send(2, { $source: SOURCE_A })
+      await wait(PERIOD)
+    })
+    expect(values().at(-1)).to.equal(2)
+  })
+
+  it('keeps limiting with a minPeriod too long for a timer', async () => {
+    subscribe('preferred', undefined, Number.MAX_SAFE_INTEGER)
+
+    send(1)
+    send(2)
+    await wait(AFTER_ALL)
+
+    expect(values()).to.deep.equal([1])
+    expect(errors).to.have.length(1)
+    expect(errors[0]).to.match(/minPeriod .* is too long/)
+  })
+
+  it('keeps collecting with a period too long for a timer', async () => {
+    subscribe(
+      'preferred',
+      undefined,
+      MIN_PERIOD,
+      {},
+      {
+        policy: 'fixed',
+        period: Number.MAX_SAFE_INTEGER
+      }
+    )
+
+    send(1)
+    await wait(AFTER_ALL)
+
+    expect(values()).to.deep.equal([])
+    expect(errors).to.have.length(1)
+    expect(errors[0]).to.match(/period .* is too long/)
   })
 
   it('passes meta deltas at once, without touching the waiting value', async () => {
