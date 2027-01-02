@@ -16,6 +16,7 @@
  */
 
 import {
+  Context,
   SubscriptionManager as ISubscriptionManager,
   Unsubscribes,
   NormalizedDelta,
@@ -48,8 +49,94 @@ import {
 } from './unsubscribe-message'
 const debug = createDebug('signalk-server:subscriptionmanager')
 
+// Node runs a timer with a longer delay after 1 ms
+const MAX_TIMER_DELAY_MS = 2147483647
+// limitRate waits 2 * minPeriod at most
+const MAX_MIN_PERIOD_MS = Math.floor(MAX_TIMER_DELAY_MS / 2)
+
 interface BusesMap {
   [path: Path]: Bacon.Bus<NormalizedDelta>
+}
+
+/**
+ * Rate limits the values of `stream`, one path's bus, per context. A value goes out at once
+ * when `minPeriod` ms have passed since the last one sent; of those that come
+ * earlier the latest of each source is held. The held values go out, in the
+ * order they came in, with the next value that comes after `minPeriod`, or
+ * `2 * minPeriod` ms after the last one sent if none does. A source that keeps
+ * sending thus gets its values through without delay, and the subscriber ends
+ * up with the current value whichever source it is from.
+ * Meta deltas pass unlimited: each may carry other fields than the last.
+ */
+function limitRate(
+  stream: Bacon.EventStream<NormalizedDelta>,
+  minPeriod: number
+): Bacon.EventStream<NormalizedDelta> {
+  return Bacon.fromBinder<NormalizedDelta>((sink) => {
+    // Bacon's scheduler, like Bacon's own time-based operators, so tests can
+    // drive the clock
+    const scheduler = Bacon.getScheduler()
+    const windows = new Map<
+      Context,
+      {
+        sentAt: number
+        timer: number
+        held: Map<SourceRef, NormalizedDelta>
+      }
+    >()
+
+    const openWindow = (context: Context) =>
+      windows.set(context, {
+        sentAt: scheduler.now(),
+        timer: scheduler.setTimeout(() => endWindow(context), 2 * minPeriod),
+        held: new Map()
+      })
+
+    // false once the subscriber wants no more
+    const sendAll = (held: Map<SourceRef, NormalizedDelta>) => {
+      for (const normalizedDelta of held.values()) {
+        if (sink(normalizedDelta) === Bacon.noMore) return false
+      }
+      return true
+    }
+
+    const endWindow = (context: Context) => {
+      const held = windows.get(context)?.held
+      if (!held || held.size === 0) {
+        windows.delete(context)
+        return
+      }
+      openWindow(context)
+      sendAll(held)
+    }
+
+    const unsubscribe = stream.onValue((normalizedDelta) => {
+      const { context, $source, isMeta } = normalizedDelta
+      if (isMeta) {
+        sink(normalizedDelta)
+        return
+      }
+      const current = windows.get(context)
+      if (current && scheduler.now() - current.sentAt < minPeriod) {
+        // A key set again keeps its place in a Map, so it is removed first.
+        current.held.delete($source)
+        current.held.set($source, normalizedDelta)
+        return
+      }
+      openWindow(context)
+      if (current) {
+        scheduler.clearTimeout(current.timer)
+        current.held.delete($source)
+        if (!sendAll(current.held)) return
+      }
+      sink(normalizedDelta)
+    })
+    return () => {
+      unsubscribe()
+      windows.forEach(({ timer }) => scheduler.clearTimeout(timer))
+      windows.clear()
+    }
+  })
 }
 
 // Run a delta through a per-subscription priority engine and return
@@ -502,14 +589,34 @@ function handleSubscribeRow(
               ) as Bacon.EventStream<NormalizedDelta>
           )
       }
+      if (perSubEngine) {
+        // The engine judges source fallback by when a value arrives, so it
+        // runs before minPeriod or period can hold the value back.
+        const engine = perSubEngine
+        filteredBus = (filteredBus ?? bus.filter(filter)).filter(
+          (normalizedDelta: NormalizedDelta) =>
+            runPerSubEngine(
+              engine,
+              toDelta(normalizedDelta),
+              new Date(),
+              selfContext ?? ''
+            ) !== null
+        )
+      }
       if (subscribeRow.minPeriod) {
         if (subscribeRow.policy && subscribeRow.policy !== 'instant') {
           errorCallback(
             `minPeriod assumes policy 'instant', ignoring policy ${subscribeRow.policy}`
           )
         }
-        const minPeriodValue = Number(subscribeRow.minPeriod)
+        let minPeriodValue = Number(subscribeRow.minPeriod)
         debug('minPeriod:' + subscribeRow.minPeriod)
+        if (minPeriodValue > MAX_MIN_PERIOD_MS) {
+          errorCallback(
+            `minPeriod ${subscribeRow.minPeriod} is too long, using ${MAX_MIN_PERIOD_MS}`
+          )
+          minPeriodValue = MAX_MIN_PERIOD_MS
+        }
         if (isNaN(minPeriodValue)) {
           errorCallback(
             `invalid minPeriod value '${subscribeRow.minPeriod}', ignoring`
@@ -517,11 +624,12 @@ function handleSubscribeRow(
         } else if (key !== '') {
           // Timing policies are not applied on the '' bus (flattened rows
           // included): the stream carries values for multiple paths, so a
-          // shared debounce would drop values of one path because another
+          // shared limit would hold back values of one path because another
           // path delivered first. Root identity data also arrives on AIS
           // static-report cadence, far slower than any practical period.
-          debug('debouncing')
-          filteredBus = (filteredBus ?? bus.filter(filter)).debounceImmediate(
+          debug('limiting rate')
+          filteredBus = limitRate(
+            filteredBus ?? bus.filter(filter),
             minPeriodValue
           )
         }
@@ -535,7 +643,13 @@ function handleSubscribeRow(
           )
         } else if (key !== '') {
           // we can not apply period for empty path subscriptions
-          const interval = Number(subscribeRow.period) || 1000
+          let interval = Number(subscribeRow.period) || 1000
+          if (interval > MAX_TIMER_DELAY_MS) {
+            errorCallback(
+              `period ${subscribeRow.period} is too long, using ${MAX_TIMER_DELAY_MS}`
+            )
+            interval = MAX_TIMER_DELAY_MS
+          }
           filteredBus = (filteredBus ?? bus.filter(filter))
             .bufferWithTime(interval)
             .flatMapLatest((bufferedValues: any) => {
@@ -545,6 +659,9 @@ function handleSubscribeRow(
                   (value) =>
                     value.context + ':' + value.$source + ':' + value.path
                 )
+                // in the order they came in, so a source that took over
+                // within the period is sent last
+                .reverse()
                 .value()
               return Bacon.fromArray(uniqueValues)
             })
@@ -561,28 +678,7 @@ function handleSubscribeRow(
           `Only 'instant' and 'fixed' policies supported, ignoring policy ${subscribeRow.policy}`
         )
       }
-      // With a per-subscription priority engine in play, run each
-      // delta through the engine before delivering. The engine carries
-      // the user's saved priority groups/overrides minus the excluded
-      // sources, so the subscriber sees a single priority-resolved
-      // value per path with the cascade respected — the same shape
-      // the global preferred-only bus would deliver, but with the
-      // plugin's own (or otherwise excluded) sources removed from the
-      // candidate set.
-      if (perSubEngine) {
-        const engineStream = (filteredBus ?? bus.filter(filter))
-          .map(toDelta)
-          .flatMap((delta: Delta) => {
-            const filtered = runPerSubEngine(
-              perSubEngine,
-              delta,
-              new Date(),
-              selfContext ?? ''
-            )
-            return filtered ? Bacon.once(filtered) : Bacon.never()
-          }) as Bacon.EventStream<Delta>
-        unsubscribes.push(engineStream.onValue(callback))
-      } else if (filteredBus) {
+      if (filteredBus) {
         unsubscribes.push(filteredBus.map(toDelta).onValue(callback))
       } else {
         // Plain row: no stages needed. Returning the callback's result keeps

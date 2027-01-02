@@ -123,6 +123,24 @@ The final argument is a function that will be called every time an update is rec
 
 In the `stop()` method each subcription in the `unsubscribes` array is _unsubscribed_ and the resources released.
 
+### How often values arrive: `policy`, `period` and `minPeriod`
+
+Each entry in `subscribe` can set how often its values are delivered. The same options apply to subscriptions over WebSocket.
+
+- **`instant`** (the default): Sends changes as they are received, limited by `minPeriod` milliseconds for each path of each context on its own, so with `context: '*'` one vessel's updates never hold back another's, and with a wildcard path such as `navigation.*` one path never holds back another. A change arriving within `minPeriod` of the last message sent for its path and context is held: the latest of each source, in the order they came in. The next change that arrives after `minPeriod` is sent at once, together with the values held from other sources; it replaces the held value of its own source. If no new change arrives within `2 × minPeriod` of the last message sent, the held values are sent then, so the subscriber always ends on the latest state. With a single source, messages for a path and context are at least `minPeriod` apart; those of different paths can arrive back to back. With several sources (for example `sourcePolicy: 'all'`), the held values of the other sources can arrive together with a new one. When `minPeriod` is omitted or `0`, every change is sent at once.
+- **`fixed`**: Collects changes for `period` milliseconds, counted from the first change, and then sends the latest value of each path and source among them, in the order they came in. Without `period` a default applies (see `SubscriptionOptions`). Meta deltas wait in the same collection as values. Nothing is sent while nothing changes.
+
+`minPeriod` belongs to `instant` and `period` to `fixed`. A row that sets `minPeriod` with another policy is treated as `instant`, and one that sets `period` with `instant` gets every change; both report an error through the error callback. Under `instant`, meta deltas are never held back. With `excludeSources`, source priority is applied to each value as it arrives, before `minPeriod` or `period` can hold it. Neither policy limits the cached values sent when a subscription starts, nor values of the vessel's root such as `name`. `SubscriptionOptions` gives the longest `minPeriod` and `period`; a longer one is cut to that and reported through the error callback.
+
+```javascript
+subscribe: [
+  // for each vessel and source, at most one value every 200 ms, always ending on the current value
+  { path: 'navigation.speedOverGround', minPeriod: 200 },
+  // the latest position once every 10 seconds
+  { path: 'navigation.position', policy: 'fixed', period: 10000 }
+]
+```
+
 ### Ending a single subscription
 
 `subscribe()` returns a function that ends that subscription alone, for a plugin that changes what it listens to while it runs:
