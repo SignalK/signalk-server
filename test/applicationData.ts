@@ -341,6 +341,146 @@ describe('Application Data', () => {
     }
   })
 
+  describe('json patch that cannot apply', () => {
+    const [test] = tests
+    const userUrl = () =>
+      `${url}/signalk/v1/applicationData/user/${test.appid}/${test.version}`
+
+    const patch = (operations: object[]) =>
+      fetch(userUrl(), {
+        method: 'POST',
+        headers: { ...writeHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(operations)
+      })
+
+    beforeEach(async () => {
+      const result = await fetch(userUrl(), {
+        method: 'POST',
+        headers: { ...writeHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(test.settings)
+      })
+      result.status.should.equal(200)
+    })
+
+    it('answers 409 to a failed test and changes nothing', async function () {
+      const result = await patch([
+        { op: 'test', path: '/something', value: test.settings.something + 1 },
+        { op: 'replace', path: '/something', value: 0 }
+      ])
+      result.status.should.equal(409)
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+
+    it('answers 409 to a missing target and changes nothing', async function () {
+      const result = await patch([
+        { op: 'replace', path: '/something', value: 0 },
+        { op: 'remove', path: '/missing' }
+      ])
+      result.status.should.equal(409)
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+
+    it('answers 400 to a malformed patch', async function () {
+      const result = await patch([{ op: 'rename', path: '/something' }])
+      result.status.should.equal(400)
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+
+    it('answers 400 to an operation of the wrong shape', async function () {
+      for (const operation of [
+        null,
+        { op: 'replace', path: 1, value: 0 },
+        { op: 'copy', from: 1, path: '/copied' }
+      ]) {
+        const result = await patch([operation as object])
+        result.status.should.equal(400)
+      }
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+
+    it('answers 400 to an operation json-patch does not support', async function () {
+      for (const op of ['toString', 'constructor']) {
+        const result = await patch([{ op, path: '/something' }])
+        result.status.should.equal(400)
+      }
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+
+    it('answers 400 to a root document that is not an object', async function () {
+      for (const value of [5, null, []]) {
+        const result = await patch([{ op: 'replace', path: '', value }])
+        result.status.should.equal(400)
+      }
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+
+    it('saves a whole document replaced at the root path', async function () {
+      const replaced = { replaced: true }
+      const result = await patch([{ op: 'replace', path: '', value: replaced }])
+      result.status.should.equal(200)
+      readUserData(test, 'writeuser').should.jsonEqual(replaced)
+    })
+
+    const save = async (document: object) => {
+      const result = await patch(document as object[])
+      result.status.should.equal(200)
+    }
+
+    // Case 1: a path through a number
+    it('answers 409 to a path through a number', async function () {
+      for (const operation of [
+        { op: 'add', path: '/something/child', value: 1 },
+        { op: 'remove', path: '/something/child' },
+        { op: 'copy', from: '/something/child', path: '/copied' }
+      ]) {
+        const result = await patch([operation])
+        result.status.should.equal(409)
+      }
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+
+    // Case 2: copy or move to the root path
+    it('replaces the document on copy or move to the root', async function () {
+      for (const op of ['copy', 'move']) {
+        await save({ something: { a: 1 } })
+        const result = await patch([{ op, from: '/something', path: '' }])
+        result.status.should.equal(200)
+        readUserData(test, 'writeuser').should.jsonEqual({ a: 1 })
+      }
+    })
+
+    // Case 3: move into its own child
+    it('answers 400 to a move into its own child', async function () {
+      const document = { arr: [{ a: 1 }, { b: 2 }] }
+      await save(document)
+      const result = await patch([
+        { op: 'move', from: '/arr/0', path: '/arr/0/x' }
+      ])
+      result.status.should.equal(400)
+      readUserData(test, 'writeuser').should.jsonEqual(document)
+    })
+
+    // Case 4: invalid array index after a conflict
+    it('answers 400 to an invalid index after a conflict', async function () {
+      const document = { arr: [1, 2] }
+      await save(document)
+      const result = await patch([
+        { op: 'test', path: '/arr/0', value: 99 },
+        { op: 'add', path: '/arr/abc', value: 3 }
+      ])
+      result.status.should.equal(400)
+      readUserData(test, 'writeuser').should.jsonEqual(document)
+    })
+
+    it('answers 400 to a copy or move that leaves no object', async function () {
+      for (const op of ['copy', 'move']) {
+        const result = await patch([{ op, from: '/something', path: '' }])
+        result.status.should.equal(400)
+      }
+      readUserData(test, 'writeuser').should.jsonEqual(test.settings)
+    })
+  })
+
   it('rejects prototype pollution via path in add', async function () {
     const result = await fetch(
       `${url}/signalk/v1/applicationData/global/${APP_ID}/${APP_VERSION}`,

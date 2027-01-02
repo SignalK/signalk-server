@@ -20,7 +20,7 @@ import { createDebug } from '../debug'
 const debug = createDebug('signalk-server:interfaces:applicationData')
 const fs = require('fs')
 const path = require('path')
-const jsonpatch = require('json-patch')
+const jsonpatch = require('fast-json-patch')
 const semver = require('semver')
 const { saveUserPreferences } = require('../unitpreferences')
 
@@ -50,11 +50,99 @@ function withFileLock(filePath, fn) {
   return done
 }
 
+// A JSON Patch that cannot apply to the stored data is the client's error:
+// a failed test or a missing target is a conflict, a malformed patch a bad
+// request. Clients can then tell a conflict from a server failure.
+function patchErrorStatus(err) {
+  const conflicts = [
+    'TEST_OPERATION_FAILED',
+    'OPERATION_PATH_UNRESOLVABLE',
+    'OPERATION_FROM_UNRESOLVABLE',
+    'OPERATION_PATH_CANNOT_ADD'
+  ]
+  if (conflicts.includes(err.name)) return 409
+  // 400: the request itself is wrong
+  if (err instanceof jsonpatch.JsonPatchError) return 400
+  return 500
+}
+
 const DANGEROUS_PATH_SEGMENTS = ['__proto__', 'constructor', 'prototype']
 
 function isPrototypePollutionPath(pathString) {
   const segments = pathString.split(/[./]/)
   return segments.some((seg) => DANGEROUS_PATH_SEGMENTS.includes(seg))
+}
+
+const PATCH_OPERATIONS = ['add', 'remove', 'replace', 'move', 'copy', 'test']
+
+function isPatchOperationShape(patch) {
+  return (
+    patch !== null &&
+    typeof patch === 'object' &&
+    PATCH_OPERATIONS.includes(patch.op) &&
+    typeof patch.path === 'string' &&
+    (patch.from === undefined || typeof patch.from === 'string')
+  )
+}
+
+// An array position must be a number, or "-" for the end
+function hasInvalidArrayIndex(document, path) {
+  let current = document
+  for (const part of String(path).split('/').slice(1)) {
+    // "~1" means "/" and "~0" means "~" inside a path
+    const key = part.replace(/~1/g, '/').replace(/~0/g, '~')
+    if (Array.isArray(current) && !/^(\d+|-)$/.test(key)) {
+      return true
+    }
+    current = current?.[key]
+  }
+  return false
+}
+
+// The document a patch returns is the one saved: an operation on the root
+// path replaces the whole document, which must stay an object.
+function applyPatch(document, operations) {
+  for (const operation of operations) {
+    if (
+      (operation.op === 'add' || operation.op === 'replace') &&
+      operation.path === '' &&
+      !_.isPlainObject(operation.value)
+    ) {
+      throw new jsonpatch.JsonPatchError(
+        'The document must be an object',
+        'OPERATION_VALUE_REQUIRED'
+      )
+    }
+
+    // RFC 6902 §4.4: a value cannot be moved into one of its own children
+    if (
+      operation.op === 'move' &&
+      String(operation.path).startsWith(operation.from + '/')
+    ) {
+      throw new jsonpatch.JsonPatchError(
+        'Cannot move a value into its own child',
+        'OPERATION_PATH_INVALID'
+      )
+    }
+
+    if (
+      hasInvalidArrayIndex(document, operation.path) ||
+      hasInvalidArrayIndex(document, operation.from)
+    ) {
+      throw new jsonpatch.JsonPatchError(
+        'Invalid array index',
+        'OPERATION_PATH_ILLEGAL_ARRAY_INDEX'
+      )
+    }
+  }
+  const result = jsonpatch.applyPatch(document, operations, true).newDocument
+  if (!_.isPlainObject(result)) {
+    throw new jsonpatch.JsonPatchError(
+      'The document must be an object',
+      'OPERATION_VALUE_REQUIRED'
+    )
+  }
+  return result
 }
 
 function hasPrototypePollutionPatch(patches) {
@@ -248,11 +336,15 @@ module.exports = function (app) {
           }
           _.set(applicationData, dataPath, req.body)
         } else if (_.isArray(req.body)) {
+          if (!req.body.every(isPatchOperationShape)) {
+            res.status(400).send('invalid patch operation')
+            return
+          }
           if (hasPrototypePollutionPatch(req.body)) {
             res.status(400).send('invalid patch path')
             return
           }
-          jsonpatch.apply(applicationData, req.body)
+          applicationData = applyPatch(applicationData, req.body)
         } else {
           applicationData = req.body
         }
@@ -284,8 +376,13 @@ module.exports = function (app) {
         })
       }
     } catch (err) {
-      console.log(err)
-      res.status(500).send(err.message)
+      const status = patchErrorStatus(err)
+      if (status === 500) {
+        console.log(err)
+      } else {
+        debug('JSON Patch refused (%d): %s', status, err.message)
+      }
+      res.status(status).send(String(err.message).split('\n')[0])
     }
   }
 
