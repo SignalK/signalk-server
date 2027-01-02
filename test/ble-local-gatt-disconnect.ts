@@ -607,6 +607,34 @@ describe('Local BLE provider GATT link loss', () => {
     await (await next).close()
   })
 
+  it('leaves the device alone when a reconnect closed during service discovery gives up', async function () {
+    this.timeout(SETUP_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    const handle = await provider.subscribeGATT(
+      { mac: MAC, service: SERVICE_UUID },
+      () => undefined
+    )
+    bus.servicesResolved = false
+    mock.timers.enable({ apis: ['setTimeout'] })
+    bus.loseLink()
+    mock.timers.tick(FIRST_RECONNECT_MS)
+    await flushImmediates()
+
+    const closing = handle.close()
+    await flushImmediates()
+    mock.timers.tick(CLOSE_SETTLE_MS)
+    await closing
+    expect(bus.disconnectCalls).to.equal(1)
+
+    // By now another session may have the device
+    mock.timers.tick(SETUP_DEADLINE_MS)
+    await flushImmediates()
+    expect(bus.disconnectCalls).to.equal(1)
+    expect(bus.deviceListeners()).to.equal(0)
+  })
+
   it('keeps reconnecting when the Disconnect after a failed reconnect is never answered', async function () {
     this.timeout(RECONNECT_TEST_TIMEOUT_MS)
     const started = await startProvider()
@@ -816,6 +844,27 @@ describe('Local BLE provider GATT link loss', () => {
     releaseDisconnect()
     const error = await outcome
     expect(error?.message).to.match(/resolving services of .* timed out/)
+  })
+
+  it('drops the device listeners of a failed subscribeGATT() whose Disconnect is never answered', async function () {
+    this.timeout(SETUP_TEST_TIMEOUT_MS)
+    const started = await startProvider()
+    provider = started.provider
+    const { bus } = started
+    bus.servicesResolved = false
+    bus.hangDisconnect = true
+    mock.timers.enable({ apis: ['setTimeout'] })
+
+    const error = await connectPastDeadlines(provider, () =>
+      provider!.subscribeGATT(
+        { mac: MAC, service: SERVICE_UUID },
+        () => undefined
+      )
+    )
+
+    expect(error?.message).to.match(/resolving services of .* timed out/)
+    expect(bus.disconnectCalls).to.equal(1)
+    expect(bus.deviceListeners()).to.equal(0)
   })
 
   it('does not start waiting for ServicesResolved once connectGATT() has given up', async function () {

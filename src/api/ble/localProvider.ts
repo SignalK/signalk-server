@@ -618,7 +618,8 @@ export class LocalBLEProvider {
       await this.executeGATTLifecycle(session)
     } catch (e: any) {
       // A caller that tries again at once must not meet the old link
-      await settleWithin(this.closeSession(session), CLOSE_SETTLE_TIMEOUT_MS)
+      await this.endFailedAttempt(session, mac)
+      this.closeSession(session)
       this.sessions.delete(mac)
       throw e
     }
@@ -658,6 +659,7 @@ export class LocalBLEProvider {
           ]),
           CLOSE_SETTLE_TIMEOUT_MS
         )
+        session.device?.helper.removeListeners()
       },
       get connected() {
         return session.connected
@@ -892,18 +894,7 @@ export class LocalBLEProvider {
         } catch (e: any) {
           debug.enabled &&
             debug(`GATT reconnect failed for ${mac}: ${e.message}`)
-          // A failed attempt may leave a partial connection behind
-          // (connected flag set, poll timers armed); tear it down so
-          // state does not accumulate across retries
-          session.connected = false
-          this.clearSessionTimers(session)
-          // Disconnecting a link that is still up is not a link loss to
-          // report, nor a reason for a second reconnect chain
-          session.removeDisconnectListener?.()
-          session.removeDisconnectListener = undefined
-          if (session.device) {
-            await this.abandonDevice(session.device, mac)
-          }
+          await this.endFailedAttempt(session, mac)
           if (!session.closed) {
             const nextDelay = Math.min(
               RECONNECT_BACKOFF_BASE_MS * Math.pow(2, attempt),
@@ -1231,6 +1222,33 @@ export class LocalBLEProvider {
       givenUp = true
       device.helper.removeListener('PropertiesChanged', onChange)
     }
+  }
+
+  // Who lets go of a session's device: while the session is open, the path
+  // that ends an attempt disconnects it. Once the session is closed only
+  // closeSession() does, or, for a link that comes up after close, the
+  // connect step inside the connect queue: any later Disconnect could take
+  // down a new session's link to the same device. node-ble drops a Device's
+  // listeners only once a Disconnect is answered, so whoever lets go of the
+  // device drops them after the bounded wait.
+  private async endFailedAttempt(
+    session: LocalGATTSession,
+    mac: string
+  ): Promise<void> {
+    // A failed attempt may leave a partial connection behind (connected flag
+    // set, poll timers armed). A link that never came up, or went, was let
+    // go already.
+    const linkUp = session.connected
+    session.connected = false
+    this.clearSessionTimers(session)
+    // Disconnecting a link that is still up is not a link loss to report,
+    // nor a reason for a second reconnect chain
+    session.removeDisconnectListener?.()
+    session.removeDisconnectListener = undefined
+    const device = session.device
+    if (!device) return
+    if (linkUp && !session.closed) await this.abandonDevice(device, mac)
+    device.helper.removeListeners()
   }
 
   // Cleanup after a failed setup, bounded as well: it runs while the connect
