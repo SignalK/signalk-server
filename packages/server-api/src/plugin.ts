@@ -181,6 +181,11 @@ export interface Plugin {
    * read the same, such as plain paths, `:param` segments and `RegExp` routes whose capture groups are all numbered,
    * keep working when the server moves on. A named group can end up under another key in one of the versions.
    *
+   * The router's types come from the plugin's own `@types/express` when it declares one, 4 or 5. Without one, a fresh
+   * install takes the newest the range allows, the Express 5 types, in which a `req.params` value can be
+   * `string | string[]`. Declare `"@types/express": "^4.17.25"` in `devDependencies` to type handlers as Express 4
+   * runs them.
+   *
    * Routes registered directly on the router require **admin** authentication.
    * To open a route up to `readwrite` or `readonly` users, register it through
    * {@link PluginRouter.access}:
